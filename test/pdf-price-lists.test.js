@@ -137,3 +137,72 @@ test('does not put a title without a box into the names below it', async () => {
   ]);
   assert.deepEqual(table.columns, ['Article', 'Length', 'Table price Oak', 'Table price Birch', 'Table price White']);
 });
+
+const white = (x, y, text, size = 8) => ['path', `1 g BT /F1 ${size} Tf 1 0 0 1 ${x} ${792 - y} Tm (${text}) Tj ET 0 g`];
+
+test('leaves out white text on white paper, and keeps white text on a colored box or a picture', async () => {
+  const xs = [80, 160, 330, 420], names = ['Article', 'Name', 'Unit', 'Price'];
+  const rows = [['K-100', 'Wall hook', 'pc', '4.10'], ['K-200', 'Door hook', 'pc', '5.20'], ['K-300', 'Coat rail', 'set', '9.90'], ['K-400', 'Towel rail', 'set', '12.40'], ['K-500', 'Shoe rack', 'pc', '31.00']];
+  const body = [...rows.flatMap((row, index) => line(130 + index * 24, xs, row)), ...rows.flatMap((_, index) => [white(50, 130 + index * 24, `${231 + index * 2}`), white(50, 142 + index * 24, `${232 + index * 2}`)])];
+  const [plain] = await read([...line(110, xs, names), ...body]);
+  assert.deepEqual(plain.columns, names);
+  assert.deepEqual(cells(plain), rows);
+  // PDF.js leaves out the picture itself, so only its place is known.
+  const picture = ['path', `q 420 0 0 18 60 ${792 - 115} cm BI /W 2 /H 2 /CS /G /BPC 8 ID \0\0\0\0 EI Q`];
+  for (const under of [['b', 60, 98, 420, 18, 0.2], picture]) {
+    const [table] = await read([under, ...names.map((name, index) => white(xs[index], 110, name)), ...body]);
+    assert.deepEqual(table.columns, names);
+    assert.deepEqual(cells(table), rows);
+  }
+});
+
+test('reads columns without a border at the open sides of a table and between two borders', async () => {
+  const top = 90, ys = [126, 156, 186, 216, 246, 276, 306];
+  const rows = [['2.1.100', 'Apples, red', 'kg', '0,40', '0,45', '0,43', '-2,0%', '3,1%'], ['2.1.105', 'Apples, green', 'kg', '0,52', '0,55', '0,53', '0,0%', '2,0%'], ['2.1.110', 'Pears', 'kg', '0,63', '0,66', '0,64', '-4,1%', '-7,2%'],
+    ['2.1.115', 'Plums', 'kg', '0,74', '0,78', '0,76', '-2,9%', '-1,6%'], ['2.1.120', 'Cherries, sweet', 'kg', '1,90', '2,40', '2,10', '4,7%', '3,8%'], ['2.1.125', 'Nuts in shells', 'kg', '3,10', '3,30', '3,20', '1,5%', '0,0%']];
+  const [table] = await read([
+    ...ys.map(y => ['l', 40, y, 560, y]), ...[300, 440, 500].map(x => ['l', x, top, x, 306]),
+    ['t', 45, 110, 'Code and name of the product'], ['t', 255, 110, 'Unit'], ['t', 350, 100, 'June 2026'], ['t', 450, 110, 'Month'], ['t', 510, 110, 'Year'], ...line(120, [310, 355, 402], ['lowest', 'highest', 'mean']),
+    ...rows.flatMap(([code, name, unit, ...values], index) => [['t', 45, 138 + index * 30, code], ...line(148 + index * 30, [45, 255, 313, 360, 404, 450, 510], [name, unit, ...values])])
+  ]);
+  assert.deepEqual(table.columns, ['Code and name of the product', 'Unit', 'June 2026 lowest', 'June 2026 highest', 'June 2026 mean', 'Month', 'Year']);
+  assert.deepEqual(cells(table), rows.map(([code, name, ...rest]) => [`${code} ${name}`, ...rest]));
+});
+
+test('does not take a small box beside a name for the borders of a column', async () => {
+  const xs = [50, 130, 280, 420, 500], text = [55, 135, 315, 425], ys = [100, 130, 150, 170, 190, 210];
+  const rows = [['96052', 'Panel 13+100', 'Lot of 10', '373'], ['96037', 'Panel 13+120', 'Lot of 8', '388'], ['95979', 'Panel 13+140', 'Lot of 8', '403'], ['96159', 'Panel 13+160', 'Lot of 6', '418']];
+  const [table] = await read([
+    ...ruled(xs, ys), ...ruled([288, 308], [112, 127]), ['t', 290, 121, 'BAG', 6],
+    ...line(114, text, ['Code', 'Product', 'Sold as', 'Weight']), ...rows.flatMap((row, index) => line(143 + index * 20, [55, 135, 300, 425], row))
+  ]);
+  assert.equal(table.columns.length, 4);
+  assert.deepEqual(cells(table), rows);
+});
+
+test('gives the label of a group to all its names if the names stand low in the same box', async () => {
+  const xs = [50, 130, 210, 270, 330, 410], text = [55, 135, 215, 275, 335], ys = [100, 140, 160, 180, 200, 220];
+  const rows = [['99681', '23', '26', '0,71', '31,20'], ['99682', '31', '19', '0,71', '22,80'], ['99684', '52', '11', '0,69', '13,20'], ['99902', '80', '7', '0,67', '8,40']];
+  const [table] = await read([
+    ...ys.map(y => ['l', 50, y, 410, y]), ['l', 210, 124, 410, 124], ...xs.map((x, index) => ['l', x, index === 3 || index === 4 ? 124 : 100, x, 220]),
+    ...line(112, [55, 135, 272], ['Code', 'Thickness', 'Sold in packs of']), ...line(134, text, ['', '(mm)', 'Panels', 'm3', 'm2']), ...rows.flatMap((row, index) => line(153 + index * 20, text, row))
+  ]);
+  assert.deepEqual(table.columns, ['Code', 'Thickness (mm)', 'Sold in packs of Panels', 'Sold in packs of m3', 'Sold in packs of m2']);
+  assert.deepEqual(cells(table), rows);
+});
+
+test('reads turned text in a merged cell, and names in two rows of boxes', async () => {
+  const xs = [50, 90, 160, 210, 260, 310, 360], text = [55, 95, 165, 215, 265, 315];
+  const turned = (x, y, value) => ['path', `BT /F2 8 Tf 0 1 -1 0 ${x} ${792 - y} Tm (${value}) Tj ET`];
+  const rows = [['S2A', '252,11', '310,10', '254,41', '312,92'], ['S2B', '354,03', '435,46', '361,43', '444,56'], ['S3A', '185,34', '227,97', '185,34', '227,97'], ['S4', '155,00', '190,65', '135,00', '166,05'], ['M1', '165,41', '203,45', '165,41', '203,45']];
+  const ys = [160, 180, 200, 220, 240, 300];
+  const [table] = await read([
+    ['l', 50, 100, 360, 100], ['l', 160, 140, 360, 140], ['l', 50, 160, 360, 160], ...ys.slice(1, 4).map(y => ['l', 90, y, 360, y]), ['l', 50, 240, 360, 240], ['l', 50, 300, 360, 300],
+    ...xs.map((x, index) => ['l', x, index === 3 || index === 5 ? 140 : 100, x, 300]),
+    ['t', 55, 132, 'Sort'], ['t', 100, 126, 'Trade'], ['t', 97, 136, 'group'], ['t', 196, 114, 'Pine,'], ['t', 180, 124, 'Weymouth pine'], ['t', 298, 120, 'Spruce'], ...line(153, text, ['', '', 'net', 'gross', 'net', 'gross']),
+    turned(68, 225, 'Medium S'), turned(80, 210, '(m3)'), turned(68, 292, 'Small M'), turned(80, 280, '(m3)'),
+    ...rows.flatMap((row, index) => line([174, 194, 214, 234, 272][index], text.slice(1), row))
+  ]);
+  assert.deepEqual(table.columns, ['Sort', 'Trade group', 'Pine, Weymouth pine net', 'Pine, Weymouth pine gross', 'Spruce net', 'Spruce gross']);
+  assert.deepEqual(cells(table), rows.map((row, index) => [index < 4 ? 'Medium S (m3)' : 'Small M (m3)', ...row]));
+});

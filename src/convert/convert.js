@@ -6,6 +6,7 @@ import { wordXmlToMarkdown, markdownTable, stripInertOfficeXml, decodeEntities }
 import { dropPrefix, parseSharedStrings, parseStyles, readWorksheet } from './xlsx.js';
 import { pageLines, pageToMarkdown } from '../pdf-tables.js';
 import { collectRules } from '../pdf-rules.js';
+import { unseenText, withoutUnseen } from '../pdf-unseen.js';
 import { splitRow } from './markdown-tables.js';
 import { detectEmbeddedMedia } from './officeMedia.js';
 
@@ -188,7 +189,7 @@ const drawnPages = (bytes, limits) => openPdf(bytes, limits, { stopAtErrors: fal
     const operators = await page.getOperatorList();
     const { fnArray, argsArray } = operators;
     const { width, height } = page.getViewport({ scale: 1 });
-    pages.push({ rules: collectRules(operators, OPS, upright(page), { width, height }), hidden: fnArray.some((fn, index) => fn === OPS.setTextRenderingMode && [3, 7].includes(argsArray[index]?.[0])) });
+    pages.push({ rules: collectRules(operators, OPS, upright(page), { width, height }), unseen: unseenText(operators, OPS, upright(page)), hidden: fnArray.some((fn, index) => fn === OPS.setTextRenderingMode && [3, 7].includes(argsArray[index]?.[0])) });
     page.cleanup();
   }
   return pages;
@@ -204,7 +205,7 @@ const pdf = (bytes, limits, warnings, drawn) => openPdf(bytes, limits, {}, async
   for (let number = 1; number <= document.numPages; number++) {
     const page = await document.getPage(number);
     const content = await page.getTextContent();
-    const { text, tableCount, heads: found, unread, last } = pageToMarkdown(uprightItems(content.items, page), previous, drawn[number - 1]?.rules);
+    const { text, tableCount, heads: found, unread, last } = pageToMarkdown(withoutUnseen(uprightItems(content.items, page), drawn[number - 1]?.unseen ?? []), previous, drawn[number - 1]?.rules);
     previous = last;
     if (unread) warnings.push(`Page ${number} has ${unread} lines in columns that were not read as a table. Compare it with the original.`);
     if (tableCount) tablePages.push(number);

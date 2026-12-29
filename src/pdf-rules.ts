@@ -202,6 +202,7 @@ export function findGrids({ across, down }: PageRules): Grid[] {
     // Marked text has a colored box of its own inside the cell. Its edges stand close to a border and are not borders.
     const covered = x.map(at => down.filter(line => Math.abs(line.at - at) <= 4).reduce((sum, line) => sum + line.to - line.from, 0));
     const inner = x.filter((at, index) => covered[index]! < (top - bottom) * 0.5 && x.some((other, place) => Math.abs(other - at) <= MARGIN && covered[place]! >= (top - bottom) * 0.8));
+    inner.push(...marks(x, covered.map(length => length < (top - bottom) * 0.2), { across, down }));
     const isInner = (at: number): boolean => inner.some(edge => Math.abs(edge - at) <= 1);
     const borders = x.filter(at => !inner.includes(at));
     if (borders.length < 3) continue;
@@ -209,6 +210,19 @@ export function findGrids({ across, down }: PageRules): Grid[] {
     grids.push({ x: borders, across: kept.sort((a, b) => b.at - a.at), down: down.filter(line => !isInner(line.at)), left: borders[0]!, right: borders.at(-1)!, top, bottom });
   }
   return withoutPageFrames(grids).sort((a, b) => b.top - a.top);
+}
+
+/** The sides of a small box, such as an icon, that stands alone between two borders and touches none of them. `low` tells which borders are short. */
+function marks(x: number[], low: boolean[], { across, down }: { across: Rule[]; down: Rule[] }): number[] {
+  return x.flatMap((x0, index) => {
+    const x1 = x[index + 1], before = x[index - 1], after = x[index + 2];
+    if (!low[index] || !low[index + 1] || before === undefined || x1 === undefined || after === undefined) return [];
+    const sides = [x0, x1].map(at => down.filter(line => Math.abs(line.at - at) <= 1)), [side] = sides[0]!;
+    if (!side || sides.some(lines => lines.length !== 1 || Math.abs(lines[0]!.from - side.from) > 1 || Math.abs(lines[0]!.to - side.to) > 1)) return [];
+    const closed = [side.from, side.to].every(y => across.some(line => Math.abs(line.at - y) <= NEAR && Math.abs(line.from - x0) <= 1.5 && Math.abs(line.to - x1) <= 1.5));
+    const alone = [before, after].every(at => down.some(line => Math.abs(line.at - at) <= 1 && line.from < side.from && line.to > side.to));
+    return closed && alone ? [x0, x1] : [];
+  });
 }
 
 /** Colored bars at the edges of a page can look like a table as large as the page. The tables of the page then stand in one of its columns. */

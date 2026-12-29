@@ -66,7 +66,7 @@ function toFragments(items: TextItem[]): Fragment[] {
 }
 
 /** Turned text. `at` is the x of its lower end, or of its middle if it stands upright. */
-interface Turned { order: number; text: string; at: number; bottom: number; top: number; h: number }
+interface Turned { order: number; text: string; at: number; bottom: number; top: number; h: number; upright: boolean; falls: boolean }
 
 /** The names of narrow columns can be turned, so that they stand over the column or lean to one side. */
 function turnedTexts(items: TextItem[]): Turned[] {
@@ -77,7 +77,7 @@ function turnedTexts(items: TextItem[]): Turned[] {
     const size = Math.hypot(a, b), length = item.width || 0, h = Math.abs(item.height) || size;
     const x1 = x + a / size * length, y1 = y + b / size * length;
     const upright = Math.abs(a) < Math.abs(b) * 0.1;
-    return [{ order, text: item.str.trim(), at: upright ? x - Math.sign(b) * h * 0.35 : b > 0 ? x : x1, bottom: Math.min(y, y1), top: Math.max(y, y1), h }];
+    return [{ order, text: item.str.trim(), at: upright ? x - Math.sign(b) * h * 0.35 : b > 0 ? x : x1, bottom: Math.min(y, y1), top: Math.max(y, y1), h, upright, falls: b < 0 }];
   });
 }
 
@@ -375,6 +375,12 @@ function rowsInBand(cells: Fragment[][], top: number, bottom: number, dividers: 
 }
 
 /** A cell with more pieces of text than this is not one merged cell. */
+/** A copy of the text of a merged cell for one of its rows. The lines of the text keep their order. */
+function centredIn(text: Fragment[], top: number, bottom: number): Fragment[] {
+  const ys = text.map(middle), shift = (top + bottom) / 2 - (Math.max(...ys) + Math.min(...ys)) / 2;
+  return text.map(fragment => ({ ...fragment, y: fragment.y + shift }));
+}
+
 const MOST_MERGED = 100;
 /** `open` tells for each column that there is no border over the cell. */
 interface Band { top: number; bottom: number; cells: Fragment[][]; spans: Map<number, number>; open: boolean[] }
@@ -403,7 +409,7 @@ function spreadMerged(bands: Band[], blank: boolean[][]): void {
     if (run.length < 2 || blank.slice(start, end).some(band => band[column]) || !text.length || text.length > MOST_MERGED || records(start, end) || !run[0]!.cells.some((list, index) => index !== column && list.length)) return false;
     const centre = (run[0]!.top + run.at(-1)!.bottom) / 2;
     if (Math.abs((Math.max(...text.map(middle)) + Math.min(...text.map(middle))) / 2 - centre) > text[0]!.h * 0.8) return false;
-    for (const band of run) band.cells[column] = text.map(fragment => ({ ...fragment, y: fragment.y - centre + (band.top + band.bottom) / 2 }));
+    for (const band of run) band.cells[column] = centredIn(text, band.top, band.bottom);
     return true;
   };
   const later: [column: number, start: number, end: number][] = [];
@@ -425,28 +431,90 @@ function spreadMerged(bands: Band[], blank: boolean[][]): void {
 
 /**
  * Borders can stand around some of the columns only, for example around a colored column. The texts
- * of the other columns then stand side by side between two borders, on almost every line.
+ * of the other columns then stand side by side between two borders, on almost every line or in almost
+ * every row. `top` is where the border starts, because the label of a group can stand above it.
  */
-function undrawnBorders(grid: Grid, inside: Fragment[]): number[] {
+function undrawnBorders(grid: Grid, inside: Fragment[]): { at: number; top: number }[] {
   return grid.x.slice(1).flatMap((x1, index) => {
     const x0 = grid.x[index]!;
-    const lines = groupLines(inside.filter(fragment => fragment.x0 > x0 - 2 && fragment.x1 < x1 + 2));
-    if (lines.length < 5 || lines.filter(line => line.segments.length >= 3).length < lines.length * 0.8 || lines[0]!.segments.length < 3) return [];
+    const all = groupLines(inside.filter(fragment => fragment.x0 > x0 - 2 && fragment.x1 < x1 + 2));
+    const first = all.findIndex(line => line.segments.length >= 3), lines = all.slice(Math.max(first, 0));
+    if (lines.length < 5) return [];
+    if (first < 0 || first > 3 || all.slice(0, first).some(line => line.segments.length > 1) || lines.filter(line => line.segments.length >= 3).length < lines.length * 0.8) return twoColumns(grid, all);
     const columns = columnsFromGaps(lines);
     if (columns.length < 3 || aligned(lines, columns) < lines.length * 0.95) return [];
-    return columns.slice(1).map((column, at) => (columns[at]!.x1 + column.x0) / 2);
+    const top = first ? (all[first - 1]!.y + lines[0]!.y + lines[0]!.h) / 2 : grid.top;
+    return columns.slice(1).map((column, at) => ({ at: (columns[at]!.x1 + column.x0) / 2, top }));
   });
 }
 
-function gridBlock(drawnGrid: Grid, fragments: Fragment[], firstBand: number, across: Rule[]): Block | null {
-  let grid = drawnGrid;
+/** The border between two texts that stand side by side in the names of the columns and in almost every row, with a wide gap between them. */
+function twoColumns(grid: Grid, lines: Line[]): { at: number; top: number }[] {
+  const columns = occupied(lines.flatMap(line => line.segments), lines[0]!.h * 2, 0);
+  if (columns.length !== 2) return [];
+  const [left, right] = columns as [Span, Span], at = (left.x1 + right.x0) / 2;
+  const levels = grid.across.filter(line => line.from < left.x0 && line.to > right.x1).map(line => line.at);
+  const rows = new Map<number, [boolean, boolean]>();
+  for (const line of lines) {
+    const row = levels.filter(level => level > line.y + line.h * 0.4).length, sides = rows.get(row) ?? [false, false];
+    for (const segment of line.segments) sides[segment.x1 < at ? 0 : 1] = true;
+    rows.set(row, sides);
+  }
+  const sides = [...rows.values()];
+  return sides.length >= 5 && sides[0]!.every(Boolean) && sides.filter(row => row.every(Boolean)).length >= sides.length * 0.9 ? [{ at, top: grid.top }] : [];
+}
+
+/** The lines between the rows can go on after the last border. The table then has a column without a border at its outer side. */
+function withOpenSides(grid: Grid, fragments: Fragment[]): Grid {
+  const long = grid.across.filter(line => line.to - line.from >= (grid.right - grid.left) * 0.9);
+  if (long.length < 4) return grid;
+  const from = percentile(long.map(line => line.from), 0.5), to = percentile(long.map(line => line.to), 0.5);
+  const inRows = fragments.filter(fragment => middle(fragment) < long[0]!.at && middle(fragment) > long.at(-1)!.at);
+  const isOpen = (x0: number, x1: number, end: (line: Rule) => number, at: number): boolean => x1 - x0 > 12
+    && long.filter(line => Math.abs(end(line) - at) <= 3).length >= long.length * 0.8
+    && groupLines(inRows.filter(fragment => fragment.x0 > x0 - 2 && fragment.x1 < x1 + 2)).length >= (long.length - 1) * 0.6;
+  const x = [...isOpen(from, grid.left, line => line.from, from) ? [from] : [], ...grid.x, ...isOpen(grid.right, to, line => line.to, to) ? [to] : []];
+  if (x.length === grid.x.length) return grid;
+  const outer = x.filter(at => !grid.x.includes(at)).map(at => ({ at, from: grid.bottom, to: grid.top }));
+  return { ...grid, x, left: x[0]!, right: x.at(-1)!, down: [...grid.down, ...outer] };
+}
+
+/** Turned text in a merged cell is the value of each row that the cell covers. The numbers beside a drawing are its dimensions. */
+function fillTurned(bands: Band[], columns: Span[], turned: Turned[]): void {
+  for (const [column, { x0, x1 }] of columns.entries()) {
+    const own = turned.filter(({ at, upright, h }) => upright && at > x0 && at < x1 && h < x1 - x0);
+    if (!own.length) continue;
+    for (let from = 0; from < bands.length;) {
+      let to = from + 1;
+      while (to < bands.length && bands[to]!.open[column]) to += 1;
+      const run = bands.slice(from, to), top = run[0]!.top, bottom = run.at(-1)!.bottom;
+      const text = own.filter(name => name.top < top + 2 && name.bottom > bottom - 2);
+      if (text.some(name => /\p{L}{3}/u.test(name.text)) && run.every(({ cells }) => !cells[column]!.length) && run.some(({ cells }) => values(cells.map(joinText)) > 0)) {
+        text.sort((a, b) => (Math.abs(a.at - b.at) > a.h * 0.5 ? a.at - b.at : a.bottom - b.bottom) * (a.falls ? -1 : 1));
+        const cell = text.map((name, line): Fragment => ({ order: name.order, text: name.text, x0: x0 + 1, x1: x1 - 1, y: (top + bottom) / 2 - line * name.h * 1.2, h: name.h, font: 'turned' }));
+        for (const band of run) if (band.cells.some(list => list.length)) band.cells[column] = centredIn(cell, band.top, band.bottom);
+      }
+      from = to;
+    }
+  }
+}
+
+/** The label of three columns can be as narrow as the column in the middle. It stands alone in the middle between two borders, and there are other borders `between` them in the rows below. */
+function isCentred(segment: Segment, line: Line, borders: number[], between: number[], ends: number[]): boolean {
+  const from = borders.findLast(x => x <= segment.x0 + 2), to = borders.find(x => x >= segment.x1 - 2);
+  return from !== undefined && to !== undefined && between.some(x => x > from + 4 && x < to - 4) && Math.abs(segment.x0 + segment.x1 - from - to) < (to - from) * 0.1
+    && !line.segments.some(other => other !== segment && other.x0 < to && other.x1 > from) && ![from, to].every(x => ends.some(end => Math.abs(end - x) <= 4));
+}
+
+function gridBlock(drawnGrid: Grid, fragments: Fragment[], firstBand: number, across: Rule[], turned: Turned[]): Block | null {
+  let grid = withOpenSides(drawnGrid, fragments);
   const inside = fragments.filter(fragment => {
     const x = (Math.max(fragment.x0, grid.left) + Math.min(fragment.x1, grid.right)) / 2;
     return x > grid.left - 2 && x < grid.right + 2 && fragment.x0 < grid.right && fragment.x1 > grid.left && middle(fragment) < grid.top + 1 && middle(fragment) > grid.bottom - 1;
   });
   if (inside.length < 2) return null;
   const extra = undrawnBorders(grid, inside);
-  if (extra.length) grid = { ...grid, x: [...grid.x, ...extra].sort((a, b) => a - b), down: [...grid.down, ...extra.map(at => ({ at, from: grid.bottom, to: grid.top }))] };
+  if (extra.length) grid = { ...grid, x: [...grid.x, ...extra.map(border => border.at)].sort((a, b) => a - b), down: [...grid.down, ...extra.map(({ at, top }) => ({ at, from: grid.bottom, to: top }))] };
   const width = grid.right - grid.left;
   // Lines at almost the same height are one border.
   const levels: { y: number; lines: Rule[] }[] = [];
@@ -470,6 +538,8 @@ function gridBlock(drawnGrid: Grid, fragments: Fragment[], firstBand: number, ac
   const dividers = across.filter(line => line.from > grid.left - 3 && line.to < grid.right + 3 && line.to - line.from >= width * 0.25 && !wideAt.has(Math.round(line.at))).map(line => line.at).sort((a, b) => b - a);
   const borders = [grid.top + 1, ...wide.map(level => level.y).filter(y => y < grid.top - 3 && y > grid.bottom + 3), grid.bottom - 1];
   const columns: Span[] = grid.x.slice(1).map((x1, index) => ({ x0: grid.x[index]!, x1 }));
+  // A label over all columns of a list is its title. Lists that stand side by side have an empty column between them.
+  const ends = [grid.left, grid.right, ...columns.flatMap(({ x0, x1 }) => inside.some(fragment => fragment.x0 > x0 - 2 && fragment.x1 < x1 + 2) ? [] : [x0, x1])];
   const rows: Row[] = [];
   const linesAt = grid.x.map(x => grid.down.filter(line => Math.abs(line.at - x) <= 4));
   const bands: Band[] = [];
@@ -479,8 +549,10 @@ function gridBlock(drawnGrid: Grid, fragments: Fragment[], firstBand: number, ac
     const cells: Fragment[][] = columns.map(() => []);
     const spans = new Map<number, number>();
     const drawnAt = (y: number): number[] => grid.x.filter((_, index) => linesAt[index]!.some(line => covers(line, y)));
-    const drawn = drawnAt(centre);
+    let drawn = drawnAt(centre);
     const whole = inside.filter(fragment => middle(fragment) < top && middle(fragment) >= bottom);
+    // The label of a group can fill more than half of the band. The names below it have the most borders.
+    if (band < 4 && !counted) for (const line of groupLines(whole)) { const here = drawnAt(middle(line.fragments[0]!)); if (here.length > drawn.length) drawn = here; }
     const groups: { fragments: Fragment[]; from: number; to: number }[] = [];
     // A border can start under the label of a group of columns, in the middle of the band.
     if (band < 4 && !counted) {
@@ -489,7 +561,8 @@ function gridBlock(drawnGrid: Grid, fragments: Fragment[], firstBand: number, ac
         if (here.length >= drawn.length) continue;
         for (const segment of line.segments) {
           const from = here.findLast(x => x <= segment.x0 + 2), to = here.find(x => x >= segment.x1 - 2);
-          if (from === undefined || to === undefined || !drawn.some(x => segment.x0 < x - 1 && segment.x1 > x + 1)) continue;
+          if (from === undefined || to === undefined) continue;
+          if (!drawn.some(x => segment.x0 < x - 1 && segment.x1 > x + 1) && !isCentred(segment, line, here, drawn, ends)) continue;
           groups.push({ fragments: line.fragments.filter(fragment => fragment.x0 >= segment.x0 && fragment.x1 <= segment.x1), from: columns.findIndex(span => span.x0 >= from - 1), to: columns.findLastIndex(span => span.x1 <= to + 4) });
         }
       }
@@ -503,9 +576,15 @@ function gridBlock(drawnGrid: Grid, fragments: Fragment[], firstBand: number, ac
     if (missing.length) {
       for (const line of groupLines(pieces)) {
         for (const segment of line.segments) {
-          if (!missing.some(x => segment.x0 < x - 1 && segment.x1 > x + 1) || drawn.some(x => segment.x0 < x - 2 && segment.x1 > x + 2)) continue;
+          const label = band < 4 && !counted && isCentred(segment, line, drawn, missing, ends);
+          if (!(label || missing.some(x => segment.x0 < x - 1 && segment.x1 > x + 1)) || drawn.some(x => segment.x0 < x - 2 && segment.x1 > x + 2)) continue;
           for (const fragment of line.fragments) if (fragment.x0 >= segment.x0 && fragment.x1 <= segment.x1) over.add(fragment);
         }
+      }
+      // All lines of such a name belong to the merged cell, if each of them is one piece of text.
+      if (band < 4 && !counted && over.size) for (const [index, x0] of drawn.entries()) {
+        const x1 = drawn[index + 1] ?? grid.right, lines = groupLines(pieces.filter(fragment => fragment.x0 > x0 - 2 && fragment.x1 < x1 + 2));
+        if (lines.every(line => line.segments.length === 1) && lines.some(line => line.fragments.some(fragment => over.has(fragment)))) for (const line of lines) for (const fragment of line.fragments) over.add(fragment);
       }
     }
     for (const group of groups) for (let column = group.from; column <= group.to; column++) cells[column]!.push(...group.fragments);
@@ -534,6 +613,7 @@ function gridBlock(drawnGrid: Grid, fragments: Fragment[], firstBand: number, ac
   for (const [column] of columns.entries()) side.push((side.at(-1) ?? 0) + (bands.some(({ cells }) => cells[column]!.length) ? 0 : 1));
   const blank = bands.map(({ cells }) => columns.map((_, column) => !cells.some((list, other) => side[other] === side[column] && list.length)));
   spreadMerged(bands, blank);
+  fillTurned(bands, columns, turned);
   for (const [band, { top, bottom, cells, spans, open }] of bands.entries()) {
     if (blank[band]!.every(Boolean)) {
       // A band that is too low for text does not end a merged cell.
@@ -553,7 +633,7 @@ function gridBlock(drawnGrid: Grid, fragments: Fragment[], firstBand: number, ac
           above[column] = cells[column]!;
           const row = rows.at(-1);
           if (row?.band === firstBand + band - 1) { row.cells[column] = joinText(cells[column]!); row.orders.push(...list.map(fragment => fragment.order)); }
-        } else if (!list.length) cells[column] = from.map(fragment => ({ ...fragment, y: (top + bottom) / 2 }));
+        } else if (!list.length) cells[column] = [{ ...from[0]!, text: joinText(from), x0: Math.min(...from.map(({ x0 }) => x0)), x1: Math.max(...from.map(({ x1 }) => x1)), y: (top + bottom) / 2 }];
       });
     }
     rows.push(...rowsInBand(cells, top, bottom, dividers.filter(y => y < top - 3 && y > bottom + 3)).map(row => ({ ...row, band: firstBand + band, spans })));
@@ -1269,12 +1349,12 @@ function ruledLists(across: Rule[]): RuledList[] {
   return lists.filter(list => list.count >= 5);
 }
 
-function zoneTables(fragments: Fragment[], grids: Grid[], cuts: Rule[], across: Rule[], prose: boolean, header?: string): Block[] {
+function zoneTables(fragments: Fragment[], grids: Grid[], cuts: Rule[], across: Rule[], turned: Turned[], prose: boolean, header?: string): Block[] {
   const blocks: Block[] = [];
   const taken = new Set<number>();
   let nextBand = 0;
   for (const grid of grids) {
-    const block = gridBlock(grid, fragments.filter(fragment => !taken.has(fragment.order)), nextBand, across);
+    const block = gridBlock(grid, fragments.filter(fragment => !taken.has(fragment.order)), nextBand, across, turned);
     nextBand += grid.across.length + 10;
     if (!block) continue;
     blocks.push(block);
@@ -1364,7 +1444,7 @@ function detectTables(fragments: Fragment[], turned: Turned[], rules: PageRules,
   const read = (inside: Fragment[], own: Grid[], left: number, right: number): PageTable[] => {
     const across = rules.across.filter(line => line.to > left && line.from < right);
     const cuts = across.filter(line => line.to - line.from > 60);
-    return zoneTables(inside, own, cuts, across, prose.length > 0, header).flatMap(block => {
+    return zoneTables(inside, own, cuts, across, turned, prose.length > 0, header).flatMap(block => {
       if (block.rest) return [{ rows: block.rows, header: 'none' as const }];
       const all = nameByTurned(settleHeader(block.rows, (a, b) => cuts.some(cut => cut.at > Math.min(a, b) && cut.at < Math.max(a, b))), block.columns, turned);
       return all.header === 'first' ? splitAtNames(all.rows).map(rows => ({ rows, header: all.header })) : [all];
