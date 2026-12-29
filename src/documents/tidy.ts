@@ -7,7 +7,14 @@ import type { RawRecord } from './verify.js';
 
 const PAGE_NUMBER = /^\W*page\W*\d+\s*(?:of|\/)\s*\d+\W*$/i;
 /** Leaves out the lines that hold only a page number, such as "Page 1 of 2", and the column of row numbers. A quantity and its unit get their own cells. */
-export const tidyLines = (lines: Line[]): Line[] => withoutRowNumbers(withUnitsApart(lines.filter(line => !PAGE_NUMBER.test(line.text))));
+export const tidyLines = (lines: Line[]): Line[] => withoutRowNumbers(withUnitsApart(withoutRates(lines.filter(line => !PAGE_NUMBER.test(line.text)))));
+
+/** OCR reads "VAT 6%" as "VAT €%". This is not an amount in euros. */
+const withoutRates = (lines: Line[]): Line[] => lines.map(line => {
+  if (!line.fromImage || !/\p{Sc}\s?%/u.test(line.text)) return line;
+  const segments = line.segments.map(segment => ({ ...segment, text: segment.text.replace(/\p{Sc}(?=\s?%)/gu, '') }));
+  return { ...line, segments, text: segments.map(({ text }) => text).join('  ') };
+});
 
 /** "6 ea" below the two columns "Qty" and "Unit" is two cells. The gap between them is narrow on a scan. */
 function withUnitsApart(lines: Line[]): Line[] {
@@ -37,7 +44,7 @@ const NAME_LINES = 3;
  * the usual form. The lines show what is printed.
  */
 export function withPrintedCommas(schema: TableSchema, raw: RawRecord, lines: Line[]): RawRecord {
-  const changes = (schema.children ?? []).flatMap(child => child.columns.filter(column => column.type === 'string').flatMap(column => (raw.children[child.name] ?? []).flatMap(row => /[.;](?=\s)/.test(row.cells[column.name] ?? '') ? [{ row, name: column.name }] : [])));
+  const changes = (schema.children ?? []).flatMap(child => child.columns.filter(column => column.type === 'string').flatMap(column => (raw.children[child.name] ?? []).flatMap(row => /[.;](?=\s|$)/.test(row.cells[column.name] ?? '') ? [{ row, name: column.name }] : [])));
   if (!changes.length) return raw;
   const printed = new Map<string, string>();
   lines.forEach((line, index) => {
@@ -58,7 +65,9 @@ export function withPrintedCommas(schema: TableSchema, raw: RawRecord, lines: Li
     if (!own) continue;
     // The place of a sign is the number of letters and digits in front of it, because OCR can lose a space.
     const commas = new Set([...own.matchAll(/,/g)].map(({ index }) => bare(own.slice(0, index)).length));
-    const text = value.replace(/[.;](?=\s)/g, (sign, at: number) => commas.has(bare(value.slice(0, at)).length) ? ',' : sign);
+    const text = value.replace(/[.;](?=\s)/g, (sign, at: number) => commas.has(bare(value.slice(0, at)).length) ? ',' : sign)
+      // Dirt behind a name can look like a period.
+      .replace(/(?<=\p{L}{3})\.\s*$/u, sign => /\.\s*$/.test(own) ? sign : '');
     cells.set(row, { ...(cells.get(row) ?? row.cells), [name]: text });
   }
   return cells.size ? { ...raw, children: Object.fromEntries(Object.entries(raw.children).map(([name, rows]) => [name, rows.map(row => cells.has(row) ? { ...row, cells: cells.get(row)! } : row)])) } : raw;

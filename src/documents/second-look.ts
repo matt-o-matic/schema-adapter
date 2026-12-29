@@ -50,6 +50,26 @@ export function formsOfVendors(schema: TableSchema, found: (Reading | null)[]): 
   };
 }
 
+/**
+ * Gives the name of a vendor one spelling. On one of many pages, the model can take dirt for a period: "Alder Doors Ltd." for
+ * "Alder Doors Ltd". The usual spelling counts if the page shows it.
+ */
+export function useUsualSpelling(schema: TableSchema, found: (Reading | null)[], assume: Assume): void {
+  const bare = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  for (const { name } of partiesOf(schema)) {
+    const read = found.flatMap(item => { const value = item?.raw.fields[name]?.[0]?.value?.trim(); return item && value ? [{ item, value }] : []; });
+    const spellings = new Map<string, Map<string, number>>();
+    for (const { value } of read) { const own = spellings.get(bare(value)) ?? new Map<string, number>(); own.set(value, (own.get(value) ?? 0) + 1); spellings.set(bare(value), own); }
+    for (const { item, value } of read) {
+      const [[usual, count], [, next = 0] = []] = [...spellings.get(bare(value))!].sort((a, b) => b[1] - a[1]) as [[string, number], [string, number]?];
+      if (value === usual || count < 3 || next * 3 > count || value.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '') !== usual.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '') || !item.lines.some(line => line.fromImage && line.segments.some(({ text }) => text.includes(usual) && !text.includes(value)))) continue;
+      const raw = { ...item.raw, fields: { ...item.raw.fields, [name]: item.raw.fields[name]!.map((entry, at) => at ? entry : { ...entry, value: usual }) } };
+      const checked = item.check(assume, item.lines, raw, item.number);
+      if (checked.review.length <= item.checked.review.length) Object.assign(item, { raw, checked });
+    }
+  }
+}
+
 /** Checks the records of scans again, and keeps a new reading only if fewer values need a review. */
 export async function lookAgain(schema: TableSchema, found: (Reading | null)[], pages: Map<number, Page>, assume: Assume, signal?: AbortSignal): Promise<void> {
   const [parties, numbered] = [partiesOf(schema), numberedOf(schema)];

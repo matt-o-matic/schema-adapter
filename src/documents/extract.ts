@@ -11,7 +11,7 @@ import type { JsonSchema, Limits, ModelProvider, ModelResponse, OutputRow, Table
 import { confirmValues } from './confirm.js';
 import { conceptOf } from './labels.js';
 import { readPages, type Line, type Page } from './pages.js';
-import { lookAgain, type Reading } from './second-look.js';
+import { lookAgain, useUsualSpelling, type Reading } from './second-look.js';
 import { clearTerms, dateOrders } from './settle.js';
 import { areScansOfOne, pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
 import { tidyLines, withPrintedCommas } from './tidy.js';
@@ -153,13 +153,15 @@ function dropCopies(records: FoundRecord[], found: (Reading | null)[]): Map<numb
   const values = ({ raw }: Reading): string => JSON.stringify([Object.entries(raw.fields).map(([name, items]) => [name, items.map(item => item.value)]), Object.entries(raw.children).map(([name, rows]) => [name, rows.map(row => row.cells)])]).replace(/\s+/g, '');
   const printed = ({ segments }: FoundRecord): Line[] => tidyLines(segments.flatMap(({ lines }) => lines));
   const wordsIn = ({ raw }: Reading): string[] => [...Object.values(raw.fields).flat().map(({ value }) => value), ...Object.values(raw.children).flat().flatMap(({ cells }) => Object.values(cells))].filter((value): value is string => Boolean(value));
+  // The model can return a sentence as the payment terms of one copy only. The checks drop it, so the checked values are the same.
+  const same = (a: Reading, b: Reading): boolean => values(a) === values(b) || (![a, b].some(({ checked }) => checked.review.length) && JSON.stringify(a.checked.data) === JSON.stringify(b.checked.data));
   const copies = new Map<number, number>();
   records.forEach((record, index) => {
     const own = found[index];
     const wanted = own && record.number && !own.checked.review.length ? wordsIn(own) : null;
     const other = record.copyOf ? records.indexOf(record.copyOf)
       : wanted ? records.findIndex((item, at) => at < index && item.number === record.number && !copies.has(at) && found[at] && !found[at]!.checked.review.length && areScansOfOne(printed(item), printed(record), wanted)) : -1;
-    if (other < 0 || copies.has(other) || !found[index] || !found[other] || values(found[index]!) !== values(found[other]!)) return;
+    if (other < 0 || copies.has(other) || !found[index] || !found[other] || !same(found[index]!, found[other]!)) return;
     copies.set(index, records[other]!.segments[0]!.page);
     found[index] = null;
   });
@@ -260,6 +262,7 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
   });
   if (errors.length && !found.some(Boolean)) throw errors[0];
 
+  useUsualSpelling(schema, found, assume);
   await lookAgain(schema, found, byNumber, assume, signal);
   await confirmValues(schema, found, byNumber, assume, { provider, concurrency, signal, onUsage: count });
   // Other documents of the same vendor can show the order of the day and the month.

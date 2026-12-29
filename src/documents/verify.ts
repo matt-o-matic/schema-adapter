@@ -860,7 +860,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
 
   /** A payment or an earlier balance with any number behind it or below it, such as "Paid by card 30". Dates, terms and account numbers do not count. */
   function adjustment(settles: (index: number, paid: number | null) => boolean): { text: string } | undefined {
-    const PAYMENT = /\b(?:paid|payments?(?!\s+(?:terms?|methods?|due|instructions?|details|options?|ref\w*|address|information|questions?|portal|to(?!\s+date))\b)|pre-?paid|pre-?payments?|deposits?|down\s?payment|advances?|retainer|(?<!\b(?:goods|items?|units?|qty|quantity|orders?|materials?|parts?)\s)received|(?:previous|prior|opening|last|old|past)\s+(?:balance|due)|balance\s+(?:forward|brought\s+forward)|(?:balance|amount)\s+from|(?:carried|brought)\s+(?:forward|over)|amounts?\s+applied|gift\s+(?:cards?|certificates?)|vouchers?|credits?(?!\s*(?:cards?|limits?|terms?|notes?|memos?|checks?)\b)|less(?!\s+than))\b/i;
+    const PAYMENT = /\b(?:paid|payments?(?!\s+(?:terms?|methods?|due|instructions?|details|options?|ref\w*|address|information|questions?|portal|to(?!\s+date))\b)|pre-?paid|pre-?payments?|deposits?|down\s?payment|advances?|retainer|(?<!\b(?:goods|items?|units?|qty|quantity|orders?|materials?|parts?)\s)received|(?:previous|prior|opening|last|old|past)\s+(?:balance|due)|balance\s+(?:forward|brought\s+forward)|(?:balance|amount)\s+from|(?:carried|brought)\s+(?:forward|over)|amounts?\s+applied|gift\s+(?:cards?|certificates?)|vouchers?|credits?(?!\s*(?:cards?|limits?|terms?|notes?|memos?|checks?)\b)|less(?!\s+than|\W{1,4}(?:(?!early|prompt|cash|payment|settlement)[\w.]{1,20}%?\s{1,3})?(?:discounts?|rebates?|allowances?)\b))\b/i;
     const amountOf = (text: string): Amount | undefined => amountsIn(text).find(({ start, end, number, money }) => /[1-9]/.test(number)
       && (money || !(/^\d{4}$/.test(number) && /\b(?:visa|master\s?card|amex|american\s+express|discover|debit|credit|card)[\s.:#*x•]*$/i.test(text.slice(0, start)) || /^\s*(?:days?|months?|weeks?|hours?|hrs?|st|nd|rd|th)\b/i.test(text.slice(end)) || /(?:\bnet|#|\*|[x•]{2,}|\b(?:no|nr|number|ending|in|account|acct|iban|routing|phone|ref|reference|check|cheque|invoice|page|po))[\s.:#]*$/i.test(text.slice(0, start)))));
     for (const [index, { segments, page }] of outside.entries()) for (const [at, { text, x0, x1 }] of segments.entries()) {
@@ -1051,7 +1051,10 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     // "Total due" fits a total and a balance. The document does not show a separate balance, so only the total keeps it.
     const [index, segment, start] = key.split(':').map(Number) as [number, number, number];
     const total = paths.find(path => conceptOf([path], 'money') === 'total');
-    if (total && labelFor(outside, index, segment, start, 'money') === 'due' && paths.every(path => ['total', 'balance', 'due'].includes(conceptOf([path], 'money') ?? ''))) {
+    const label = labelFor(outside, index, segment, start, 'money');
+    if (total && (label === 'due' || label === 'balance') && paths.every(path => ['total', 'balance', 'due'].includes(conceptOf([path], 'money') ?? ''))) {
+      // If "Balance due" is the only amount to pay, and it passed the checks of the total, it is both.
+      if (label === 'balance') continue;
       for (const path of paths) if (path !== total) { data[path] = null; delete sources[path]; }
       continue;
     }

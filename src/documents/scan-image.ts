@@ -1,4 +1,4 @@
-// Prepares the image of a page for OCR: it takes out punch holes and ruled lines, and enlarges small text.
+// Prepares the image of a page for OCR: it takes out gray bands, punch holes and ruled lines, and enlarges small text.
 import sharp from 'sharp';
 
 /** The length of the longer side at which the text of a letter page is large enough for OCR. */
@@ -76,6 +76,79 @@ export function withoutHoles(pixels: Uint8Array, width: number, height: number):
   return out;
 }
 
+/** The side of a cell in pixels, for the search of shaded bands. */
+const CELL = 4;
+/** A letter is thinner than this number of cells, and a band is higher. */
+const STROKE = 7;
+/** The largest value in a square around each cell. */
+function lightestNear(from: Uint8Array, w: number): Uint8Array {
+  const side = (STROKE - 1) / 2;
+  const [rows, out] = [new Uint8Array(from.length), new Uint8Array(from.length)];
+  for (let at = 0; at < from.length; at++) {
+    const x = at % w, first = at - Math.min(side, x), last = at + Math.min(side, w - 1 - x);
+    let best = 0;
+    for (let near = first; near <= last; near++) if (from[near]! > best) best = from[near]!;
+    rows[at] = best;
+  }
+  for (let at = 0; at < from.length; at++) {
+    let best = 0;
+    for (let near = at - side * w; near <= at + side * w; near += w) if (near >= 0 && near < from.length && rows[near]! > best) best = rows[near]!;
+    out[at] = best;
+  }
+  return out;
+}
+/** The value that most pixels have. */
+function commonest(pixels: Uint8Array, places: number[] | null): number {
+  const counts = new Uint32Array(256);
+  if (places) for (const place of places) counts[pixels[place]!]!++;
+  else for (const value of pixels) counts[value]!++;
+  return Math.max(1, counts.indexOf(Math.max(...counts)));
+}
+const inverted = (from: Uint8Array): Uint8Array => from.map(value => 255 - value);
+const darkestNear = (from: Uint8Array, w: number): Uint8Array => inverted(lightestNear(inverted(from), w));
+
+/**
+ * Makes gray bands as light as the paper. The name of a company or the names of the columns often stand on such a band. OCR takes
+ * the band for black, and loses the words. A band is much lighter than text, long, and equally high at all places, also on a page
+ * that was scanned at an angle.
+ */
+export function withoutShade(pixels: Uint8Array, width: number, height: number): Uint8Array {
+  const [w, h] = [Math.floor(width / CELL), Math.floor(height / CELL)];
+  if (w < 4 * STROKE || h < 4 * STROKE) return pixels;
+  const light = new Uint8Array(w * h);
+  for (let y = 0; y < h * CELL; y++) for (let at = Math.floor(y / CELL) * w, place = y * width, end = at + w; at < end; at++) {
+    let best = light[at]!;
+    for (const last = place + CELL; place < last; place++) if (pixels[place]! > best) best = pixels[place]!;
+    light[at] = best;
+  }
+  const paper = commonest(light, null);
+  const [darkest, lightest] = [Math.ceil(paper * 0.5), Math.floor(paper * 0.92)];
+  const least = Math.ceil(w / 10);
+  // The lightest cell nearby and then the darkest one of these: letters go away, and the paper and the bands stay.
+  const level = darkestNear(lightestNear(light, w), w);
+  const shaded = (at: number): boolean => level[at]! >= darkest && level[at]! <= lightest;
+  const seen = new Uint8Array(level.length);
+  let out: Uint8Array | null = null;
+  for (let start = 0; start < level.length; start++) {
+    if (seen[start] || !shaded(start)) continue;
+    const cells = [start];
+    seen[start] = 1;
+    for (let next = 0; next < cells.length; next++) {
+      const at = cells[next]!, x = at % w;
+      for (const [other, inside] of [[at - 1, x > 0], [at + 1, x < w - 1], [at - w, at >= w], [at + w, at < level.length - w]] as const) if (inside && !seen[other] && shaded(other)) { seen[other] = 1; cells.push(other); }
+    }
+    const columns = new Map<number, number>();
+    for (const at of cells) columns.set(at % w, (columns.get(at % w) ?? 0) + 1);
+    const heights = [...columns.values()].sort((a, b) => a - b), middle = heights[heights.length >> 1]!;
+    if (columns.size < least || middle < 5 || middle > h / 6 || heights.filter(size => Math.abs(size - middle) <= Math.max(1, middle / 4)).length < heights.length * 0.8) continue;
+    const places = cells.flatMap(at => Array.from({ length: CELL * CELL }, (_, step) => (Math.floor(at / w) * CELL + Math.floor(step / CELL)) * width + (at % w) * CELL + step % CELL));
+    const lift = commonest(pixels, null) / commonest(pixels, places);
+    out ??= Uint8Array.from(pixels);
+    for (const place of places) out[place] = Math.min(255, Math.round(pixels[place]! * lift));
+  }
+  return out ?? pixels;
+}
+
 /** The width of a part of a page for the model. A narrow part is enlarged up to three times. */
 const PART_WIDTH = 1900;
 /** Parts of a page image, one below the other and larger than on the page. A part goes from `top` to `bottom`, over the full width between `left` and `right`. */
@@ -98,7 +171,7 @@ export async function partsOfImage(png: Uint8Array, parts: { left: number; right
 export async function forOcr(png: Uint8Array): Promise<{ image: Uint8Array; scale: number }> {
   const { data, info: { width, height } } = await sharp(png).grayscale().raw().toBuffer({ resolveWithObject: true });
   const scale = Math.max(1, Math.min(MAX_SCALE, GOOD_SIDE / Math.max(width, height)));
-  const clean = sharp(withoutRules(withoutHoles(data, width, height), width, height), { raw: { width, height, channels: 1 } });
+  const clean = sharp(withoutRules(withoutHoles(withoutShade(data, width, height), width, height), width, height), { raw: { width, height, channels: 1 } });
   const image = await (scale > 1 ? clean.resize({ width: Math.round(width * scale), kernel: 'cubic' }) : clean).toColourspace('b-w').png({ compressionLevel: 1 }).toBuffer();
   return { image, scale };
 }

@@ -3,8 +3,10 @@
 import { AdapterError } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse } from '../types.js';
-import { amountsIn, codeSpots, CURRENCIES, hasWords, headerOf, isMisreadPage, isSummary, labelIn, pageOf, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
+import { amountsIn, codeSpots, CURRENCIES, hasWords, isMisreadPage, isSummary, labelIn, pageOf, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
 import { distance, hasExtraLetter, looksSame, shape } from './lookalike.js';
+import { DOCUMENT_TITLE } from './parties.js';
+import { tableHeader } from './table-header.js';
 import type { Line, Page } from './pages.js';
 import type { RecordReview, ReviewReason } from './verify.js';
 
@@ -72,7 +74,7 @@ export const pageText = (lines: Line[]): string => lines.map(line => `${line.id}
 const labeledNumbers = (lines: Line[]): string[] => [...new Set(codeSpots(lines, OWN_NUMBER).map(spot => normal(spot.text)))];
 /** True for the header of an item table. "Items, Total" above two numbers is a summary and not an item table. */
 function itemHeader(lines: Line[], index: number): boolean {
-  const header = headerOf(lines[index]!);
+  const header = tableHeader(lines[index]!);
   return Boolean(header && !isSummary(lines, index) && lines[index + 1]?.segments.some(({ text }) => hasWords(text)));
 }
 /** Labeled amounts. In an item table with the column "Total", the amounts of the items are not totals. */
@@ -179,6 +181,7 @@ function sameContent(left: Content, right: Content): boolean | 'unsure' {
   return a[0]!.fromImage && b[0]!.fromImage && amounts(a) === amounts(b) && digits(a) === digits(b) && onlyMisread(a, b) ? true : 'unsure';
 }
 
+const bareText = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 /** OCR reads dirt as a sign between two digits: "3,57%,00" for "3,575.00". */
 const DAMAGED = /\d[.,]?[%&*?!{}[\]|~^_=+<>@"\\]+[.,]?\d/;
 /** True for two scans of one document. `values` are the values that the model read in both and that passed all checks. OCR can misread such a value in one of them. */
@@ -190,8 +193,16 @@ export function areScansOfOne(a: Line[], b: Line[], values: string[]): boolean {
     const [words, wanted] = [line.text.split(/\s+/), a[index]!.text.split(/\s+/)];
     return words.length !== wanted.length ? line : { ...line, text: words.map((word, at) => same(word, wanted[at]!) ? wanted[at]! : word).join('  ') };
   });
-  const result = sameContent(contentOf(a), contentOf(other));
-  return result === true || (result === 'unsure' && isNearCopy(a, other));
+  // OCR can also damage one text that no value uses: "CalinziotD 2870" for "Cairns QLD 4870".
+  const cells = other.flatMap((line, index) => line.segments.length === a[index]!.segments.length ? line.segments.flatMap(({ text }, segment) => bareText(text) === bareText(a[index]!.segments[segment]!.text) ? [] : [{ index, segment }]) : []);
+  const damaged = cells.filter(({ index, segment }) => {
+    const [text, wanted] = [other[index]!.segments[segment]!.text, a[index]!.segments[segment]!.text];
+    return !misread(text.toLowerCase(), wanted.toLowerCase()) && ![text, wanted].some(item => /\p{Sc}/u.test(item) || DOCUMENT_TITLE.test(item) || amountsIn(item).some(({ money }) => money) || datesIn(item).length) && bareText(wanted).length >= 8 && distance(bareText(text), bareText(wanted), 12) * 5 <= bareText(wanted).length * 3;
+  });
+  const [only] = damaged.length === 1 ? damaged : [];
+  const last = only ? other.map((line, index) => index === only.index ? a[index]! : line) : other;
+  const result = sameContent(contentOf(a), contentOf(last));
+  return result === true || (result === 'unsure' && isNearCopy(a, last));
 }
 
 /** A date and a total, and then again a date and a total. Receipts often have no number that shows this. */
