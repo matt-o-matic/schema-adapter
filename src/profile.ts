@@ -1,5 +1,6 @@
 // Facts about each column, from every row. All rows are needed for questions that a sample
 // cannot settle, such as whether 03/07/1984 is in March or in July.
+import { looksOf, productsOf, type Look } from './looks.js';
 import { isBlank, parseBoolean, parseDate, readNumber, toText } from './ops.js';
 import type { Cell, DateOrder, Table } from './types.js';
 
@@ -24,6 +25,10 @@ export interface ColumnProfile {
   longDigits: boolean;
   maxLength: number;
   meanWords: number;
+  /** What the values look like, in words from a fixed list. */
+  looks: Look[];
+  /** The two columns, by label, whose product this column holds in every row. */
+  product?: [string, string];
 }
 
 const accepts = (parse: (value: Cell) => unknown, value: Cell): boolean => {
@@ -111,10 +116,22 @@ function profileColumn(label: string, index: number, table: Table, exact: boolea
     dateOrder: monthFirst !== dayFirst ? (monthFirst ? 'MDY' : 'DMY') : monthFirst || eitherOrder ? 'ambiguous' : null,
     decimal: comma !== point ? comma ? ',' : '.' : comma ? 'ambiguous' : either ? 'either' : null,
     percents, currencies: [...currencies],
-    hasTime, leadingZeros, longDigits, maxLength, meanWords: words / (filled || 1)
+    hasTime, leadingZeros, longDigits, maxLength, meanWords: words / (filled || 1),
+    looks: looksOf(counts, table.rows.filter(row => !row.problem).map(row => row.cells[index] ?? null))
   };
 }
 
+const numberIn = (decimal: ColumnProfile['decimal']) => (cell: Cell): number | null => {
+  if (typeof cell === 'number') return cell;
+  const read = typeof cell === 'string' && cell.length <= 40 ? readNumber(cell, decimal === ',' ? ',' : '.') : null;
+  return read ? Number(read.digits) * (read.negative ? -1 : 1) : null;
+};
+
 export function profileTable(table: Table, exact = false): ColumnProfile[] {
-  return table.columns.map((label, index) => profileColumn(label, index, table, exact));
+  const profiles = table.columns.map((label, index) => profileColumn(label, index, table, exact));
+  const numbers = profiles.filter(profile => profile.filled && profile.shares.number >= 0.6 && !profile.looks.includes('row numbers'));
+  for (const [index, parts] of productsOf(table, numbers.map(({ index, decimal }) => ({ index, read: numberIn(decimal) })))) {
+    profiles[index]!.product = parts.map(part => table.columns[part]!) as [string, string];
+  }
+  return profiles;
 }

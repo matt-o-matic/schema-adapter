@@ -48,6 +48,10 @@ export function readsLikeColumnName(label: string): boolean {
 /** True if every word is a common column word or one of the words in `known`. */
 export const hasOnlyKnownWords = (label: string, known: Set<string>): boolean => columnWords(label).every(word => COLUMN_WORDS.has(word) || known.has(word));
 
+/** Hides every word that is not a common column word or one of the words in `known`. */
+export const hideOtherWords = (label: string, known: Set<string>, hide: (word: string) => string): string =>
+  label.replace(/[\p{L}\p{M}\p{N}]+/gu, word => /\p{L}/u.test(word) && hasOnlyKnownWords(word, known) ? word : hide(word));
+
 export interface Name { plain: string; words: Set<string>; numbers: string; months: string; grams: Map<string, number> }
 
 function bigrams(text: string): Map<string, number> {

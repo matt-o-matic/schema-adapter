@@ -1,7 +1,7 @@
 // The one place that calls a provider. It checks consent options before the call and the
 // shape of the answer after it. It does not retry.
 import { AdapterError, throwIfAborted } from './errors.js';
-import { hasOnlyKnownWords, normalizeName } from './names.js';
+import { hasOnlyKnownWords, hideOtherWords, normalizeName } from './names.js';
 import type { JsonSchema, ModelProvider, ModelRequest, ModelResponse, Share } from './types.js';
 
 export function requireProvider(provider: unknown): asserts provider is ModelProvider {
@@ -86,4 +86,16 @@ export function maskValue(value: string): string {
  */
 export function maskedLabel(label: string, sectionColumn: string | undefined, others: string[]): string {
   return label !== sectionColumn || hasOnlyKnownWords(label, new Set(others.flatMap(name => normalizeName(name).split(' ')))) ? label : 'Section';
+}
+
+/**
+ * The column names that a masked request can show if the header row could be data. If most of the
+ * names read like names of columns, their common words go out and the rest is masked. Else all of it is masked.
+ */
+export function maskedHeader(labels: string[], schemaNames: string[]): string[] {
+  const known = new Set(schemaNames.flatMap(name => normalizeName(name).split(' ')));
+  const words = labels.filter(label => /\p{L}/u.test(label));
+  const names = words.filter(label => hasOnlyKnownWords(label.replace(/\p{N}+/gu, ' '), known));
+  const isHeader = names.length >= 3 && names.length * 2 >= words.length;
+  return labels.map(label => isHeader ? hideOtherWords(label, known, maskValue) : maskValue(label));
 }
