@@ -11,6 +11,7 @@ The first version.
 - Reads decimal commas, percentages and currency signs, with the format set for each column.
 - Proposes a schema from SQL, JSON Schema, a data dictionary or sample data.
 - Suggests a column mapping with local rules or with a model, and converts rows with an approved mapping.
+- Adds number columns for a target such as `total_hours`, always with a review.
 - Moves original cells for applications that have their own parser.
 - Reads receipts, quotes and invoices, with many records in one file.
 - Reads steady lists in documents that have no table, as best effort.

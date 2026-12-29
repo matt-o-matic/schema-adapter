@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyMapping, approveMapping, previewMapping, rankTables, suggestMapping, validateMapping, validateSchema } from '@matt-o-matic/schema-adapter';
+import { applyMapping, approveMapping, moveColumns, previewMapping, rankTables, suggestMapping, validateMapping, validateSchema } from '@matt-o-matic/schema-adapter';
 import { coerce, parseBoolean, parseDate, parseDateTime, parseInteger, parseName, parseNumber } from '../dist/ops.js';
 import { similarity } from '../dist/names.js';
 import { profileTable } from '../dist/profile.js';
@@ -141,6 +141,52 @@ test('fill down, maps, joins and constants', async () => {
     { region: 'West', state: null, name: null, source: 'import' }
   ]);
   assert.match(result.quarantine[0].errors[0].reason, /No mapping/);
+});
+
+test('a sum adds number columns exactly, and never hides a blank or a bad part', async () => {
+  const schema = schemaOf({ name: 'total', type: 'number' });
+  const run = async (rows, more = {}, columns = ['A', 'B']) => {
+    const { rows: done, quarantine } = await previewMapping({ schema, table: table(columns, rows), mapping: draft({ total: { op: 'sum', sources: columns, ...more } }) });
+    return [done.map(row => row.total), quarantine.map(entry => entry.errors[0].reason)];
+  };
+  assert.deepEqual(await run([['40', '5'], ['0.1', '0.2'], [0.1, 0.2], ['1,200.50', '(0.50)'], ['-1.5', '1.50'], [null, ' ']]), [[45, 0.3, 0.3, 1200, 0, null], []]);
+  assert.deepEqual(await run([['1.234,5', '0,5']], { decimal: ',' }), [[1235], []]);
+  assert.deepEqual(await run([['50%', '6%']], { percent: 'fraction' }), [[0.56], []]);
+  assert.deepEqual(await run([['1', '2', '3.5']], {}, ['A', 'B', 'C']), [[6.5], []]);
+  const [none, why] = await run([['40', null], ['40', 'N/A'], ['40', '#REF!'], ['$5', '€5'], ['5%', '5'], ['99999999999999', '0.55']]);
+  assert.deepEqual(none, []);
+  [/blank/, /Not a number/, /Excel error/, /different currencies/, /percentage/, /Too many digits/].forEach((reason, index) => assert.match(why[index], reason));
+  assert.deepEqual(await run([['40', null], [null, null], ['40', 'x']], { blankAsZero: true }), [[40, null], ['Not a number']]);
+  assert.deepEqual((await previewMapping({ schema: schemaOf({ name: 'total', type: 'integer' }), table: table(['A', 'B'], [['1', '2'], ['1', '2.5']]), mapping: draft({ total: { op: 'sum', sources: ['A', 'B'] } }) })).stats, { total: 2, converted: 1, quarantined: 1 });
+});
+
+test('a sum needs different number columns and a number target', () => {
+  const source = table(['A', 'B'], [['1', '2']]);
+  const count = (field, type = 'number') => validateMapping({ fields: { total: { op: 'sum', sources: ['A', 'B'], ...field } } }, schemaOf({ name: 'total', type }), source).length;
+  assert.equal(count({}), 0);
+  assert.equal(count({ blankAsZero: true, decimal: ',', percent: 'number' }, 'integer'), 0);
+  for (const bad of [{ sources: ['A'] }, { sources: ['A', 'A'] }, { sources: ['A', 'C'] }, { sources: 'A' }, { blankAsZero: 'yes' }, { decimal: ';' }, { separator: ' ' }]) assert.equal(count(bad), 1, JSON.stringify(bad));
+  assert.equal(count({}, 'string'), 1);
+});
+
+test('parts of a total are suggested as a sum that a person must check', async () => {
+  const schema = schemaOf(text('employee_id'), { name: 'total_hours', type: 'number' });
+  const suggest = async (columns, rows) => (await suggestMapping({ schema, table: table(columns, rows) })).fields.total_hours;
+  const source = table(['Employee ID', 'Regular Hours', 'Overtime Hours'], [['E1', '40', '5'], ['E2', '38', null]]);
+  const mapping = await suggestMapping({ schema, table: source });
+  const { op, sources, status, blankAsZero, why } = mapping.fields.total_hours;
+  assert.deepEqual([op, sources, status, blankAsZero], ['sum', ['Regular Hours', 'Overtime Hours'], 'review', undefined]);
+  assert.match(why, /not in the file.*blankAsZero/);
+  assert.deepEqual(mapping.unusedColumns, []);
+  const approved = approveMapping({ schema, table: source, mapping, reviewed: ['employee_id', 'total_hours'] });
+  const { rows, quarantine, ready } = await applyMapping({ schema, table: source, approved });
+  assert.deepEqual([rows, quarantine.map(entry => entry.row), ready], [[{ employee_id: 'E1', total_hours: 45 }], [3], false]);
+  const moved = await moveColumns({ schema, table: source, approved });
+  assert.deepEqual([moved.columns[1], moved.records.map(record => record.values.total_hours)], [{ target: 'total_hours', op: 'sum', sources: ['Regular Hours', 'Overtime Hours'] }, [45, null]]);
+  // A column with the total wins, and columns that are not parts are not added.
+  assert.equal((await suggest(['Regular Hours', 'Overtime Hours', 'Total Hours'], [['40', '5', '45']])).op, 'number');
+  assert.equal((await suggest(['Regular Hours', 'Hours Rate'], [['40', '5']])).op, 'skip');
+  assert.equal((await suggest(['Regular Hours', 'Shift Hours'], [['40', 'Day']])).op, 'skip');
 });
 
 test('approval needs every column, and an approved mapping holds no source rows', async () => {

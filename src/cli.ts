@@ -152,6 +152,7 @@ const describe = (field: SuggestedField): string => {
   if (field.op === 'skip') return '(skip)';
   if (field.op === 'constant') return `always ${JSON.stringify(field.value)}`;
   if (field.op === 'join') return field.sources.join(' + ');
+  if (field.op === 'sum') return `sum of ${field.sources.join(' + ')}`;
   return `${field.source}${field.op === 'name' ? ` (${field.part} name)` : ''}`;
 };
 

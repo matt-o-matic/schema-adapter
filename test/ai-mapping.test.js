@@ -84,6 +84,24 @@ test('hostile answers cannot add an operation, a column or a target', async () =
   }
 });
 
+test('a model can add columns, and a person always checks the sum', async () => {
+  const one = { name: 's', columns: [{ name: 'total_hours', type: 'number' }, { name: 'note', type: 'string' }] };
+  const rows = table(['Std', 'OT', 'Memo'], [['40', '5', 'x']]);
+  const seen = [];
+  const suggest = async (...fields) => (await suggestMapping({ schema: one, table: rows, provider: fake({ fields }, seen) })).fields;
+  const { total_hours: total } = await suggest(entry({ target: 'total_hours', op: 'sum', sources: ['c1', 'c2'], confidence: 1 }));
+  assert.deepEqual([total.op, total.sources, total.status], ['sum', ['Std', 'OT'], 'review']);
+  assert.ok(seen[0].responseSchema.properties.fields.items.properties.op.enum.includes('sum'));
+  for (const bad of [{ target: 'total_hours', sources: ['c1'] }, { target: 'total_hours', sources: ['c1', 'c9'] }, { target: 'note', sources: ['c1', 'c2'] }]) {
+    const fields = await suggest(entry({ op: 'sum', ...bad }));
+    assert.equal(fields[bad.target].op, 'skip');
+  }
+  // The model said nothing, so the sum of the local rules goes to the reviewer.
+  const named = table(['Regular Hours', 'Overtime Hours'], [['40', '5']]);
+  const { fields } = await suggestMapping({ schema: one, table: named, provider: fake({ fields: [] }) });
+  assert.deepEqual([fields.total_hours.op, fields.total_hours.status], ['sum', 'review']);
+});
+
 test('a map translates values and still obeys the enum', async () => {
   const one = { name: 's', columns: [{ name: 'region', type: 'enum', values: ['East', 'West'] }] };
   const rows = table(['R'], [['e'], ['North']]);

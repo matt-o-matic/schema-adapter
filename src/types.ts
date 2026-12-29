@@ -87,6 +87,8 @@ export type Operation =
   | { op: 'date' | 'datetime'; source: string; order?: DateOrder; fillDown?: boolean }
   | { op: 'name'; source: string; part: NamePart; fillDown?: boolean }
   | { op: 'join'; sources: string[]; separator?: string }
+  /** Adds number columns. A row with a blank in only some of them is set aside, unless `blankAsZero` is true. */
+  | { op: 'sum'; sources: string[]; blankAsZero?: boolean } & NumberFormat
   | { op: 'map'; source: string; values: Record<string, string>; default?: string; fillDown?: boolean }
   | { op: 'constant'; value: string | number | boolean }
   | { op: 'skip' };

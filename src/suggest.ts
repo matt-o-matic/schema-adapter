@@ -1,7 +1,7 @@
 // Suggests a mapping without a model. It matches names and then checks them against the data.
 import { nameSimilarity, normalizeName, parseName, sameRole, similarity, type Name } from './names.js';
 import { profileTable, type ColumnProfile } from './profile.js';
-import type { Mapping, NamePart, SchemaColumn, SuggestedField, Table, TableSchema } from './types.js';
+import type { Mapping, NamePart, NumberFormat, SchemaColumn, SuggestedField, Table, TableSchema } from './types.js';
 
 export const REVIEW_BELOW = 0.85;
 const MATCH_ABOVE = 0.55;
@@ -22,11 +22,56 @@ export function typeFit(column: SchemaColumn, profile: ColumnProfile): number {
 
 const baseLabel = (label: string): string => label.replace(/ \(\d+\)$/, '');
 
+/** Sets the number format that the source columns show, adds the notes, and returns the highest confidence. */
+function numberFacts(field: NumberFormat, column: SchemaColumn, sources: ColumnProfile[], profiles: ColumnProfile[], notes: string[]): number {
+  let limit = 1;
+  const marks = new Set(sources.map(item => item.decimal));
+  const currencies = [...new Set(sources.flatMap(item => item.currencies))];
+  if (marks.has('ambiguous') || (marks.has(',') && marks.has('.'))) { limit = 0.6; notes.push('Some numbers have a decimal comma and others a decimal point. Rows with the other mark are set aside.'); }
+  else if (marks.has(',')) { field.decimal = ','; notes.push('The numbers have a decimal comma.'); }
+  else if (marks.has('either') && !marks.has('.') && profiles.some(item => item.decimal === ',')) { field.decimal = ','; limit = 0.6; notes.push('Other columns have a decimal comma, so 1.234 is read as 1234 and 1,234 as 1.234. Check this column.'); }
+  else delete field.decimal;
+  if (sources.some(item => item.percents)) {
+    const named = [column.name, column.description ?? '', ...(column.aliases ?? [])].some(name => /\b(?:percent(?:age)?|pct)\b/.test(normalizeName(name)));
+    field.percent ??= 'number';
+    if (!named) limit = 0.6;
+    notes.push(field.percent === 'number' ? 'The values are percentages, and 56% becomes 56. If you need 0.56, set percent to "fraction".' : 'The values are percentages, and 56% becomes 0.56.');
+  } else delete field.percent;
+  if (currencies.length > 1) { limit = 0.6; notes.push(`The amounts are in different currencies: ${currencies.join(', ')}. The number does not keep the currency.`); }
+  return limit;
+}
+
+const TOTAL_WORDS = new Set(['total', 'totals', 'sum', 'combined', 'overall']);
+/** These are not parts of a total, or they hold other columns, so adding them can count an amount twice. */
+const NOT_A_PART = /^(?:total|totals|sum|combined|overall|subtotal|net|gross|balance|rate|percent|discount|tax|average|avg|mean|min|max|minimum|maximum|ytd|per|unit|budget|planned|target|id|number|code)$/;
+
+/** "Regular Hours" and "Overtime Hours" can be the parts of a target "total_hours". */
+function partsOf(column: SchemaColumn, profiles: ColumnProfile[], labels: Name[]): string[] {
+  if (column.type !== 'number' && column.type !== 'integer') return [];
+  for (const name of [column.name, ...(column.aliases ?? [])]) {
+    const words = [...parseName(name).words];
+    const kind = words.filter(word => !TOTAL_WORDS.has(word));
+    if (!kind.length || kind.length === words.length) continue;
+    const parts = profiles.filter((profile, index) => labels[index]!.words.size > kind.length && kind.every(word => labels[index]!.words.has(word)));
+    if (parts.length > 1 && parts.every(part => part.shares.number >= 0.9 && ![...parseName(part.label).words].some(word => NOT_A_PART.test(word)))) return parts.map(part => part.label);
+  }
+  return [];
+}
+
 /** Facts from the file. They apply whichever engine suggested the column, and a model cannot override them. */
 export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, table: Table, profiles: ColumnProfile[]): SuggestedField {
   const notes: string[] = [];
   let limit = 1;
   const profile = 'source' in field ? profiles.find(item => item.label === field.source) : undefined;
+  if (field.op === 'sum') {
+    const { sources } = field;
+    const parts = profiles.filter(item => sources.includes(item.label));
+    limit = 0.8;
+    notes.push('The sum is not in the file. Check that these columns are all the parts, and that no part is counted twice.');
+    if (parts.some(part => !part.filled)) { limit = 0.5; notes.push('One of these columns is empty.'); }
+    if (parts.some(part => part.filled && part.blank) && !field.blankAsZero) notes.push('Some cells in these columns are blank. A row with only some of the parts is set aside. If a blank means 0, turn on blankAsZero.');
+    limit = Math.min(limit, numberFacts(field, column, parts, profiles, notes));
+  }
   if (profile) {
     const twins = profiles.filter(item => baseLabel(item.label) === baseLabel(profile.label));
     if (twins.length > 1) { limit = 0.6; notes.push(`${twins.length} columns share this name. Check that this is the right one.`); }
@@ -38,20 +83,7 @@ export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, ta
       else if (profile.dateOrder) { field.order = profile.dateOrder; notes.push(`The dates can only be ${profile.dateOrder}.`); }
       else delete field.order;
     }
-    if (field.op === 'number' || field.op === 'integer') {
-      const others = new Set(profiles.map(item => item.decimal));
-      if (profile.decimal === ',') { field.decimal = ','; notes.push('The numbers have a decimal comma.'); }
-      else if (profile.decimal === 'ambiguous') { limit = Math.min(limit, 0.6); notes.push('Some numbers have a decimal comma and others a decimal point. Rows with the other mark are set aside.'); }
-      else if (profile.decimal === 'either' && others.has(',')) { field.decimal = ','; limit = Math.min(limit, 0.6); notes.push('Other columns have a decimal comma, so 1.234 is read as 1234 and 1,234 as 1.234. Check this column.'); }
-      else delete field.decimal;
-      if (profile.percents) {
-        const named = [column.name, column.description ?? '', ...(column.aliases ?? [])].some(name => /\b(?:percent(?:age)?|pct)\b/.test(normalizeName(name)));
-        field.percent ??= 'number';
-        if (!named) limit = Math.min(limit, 0.6);
-        notes.push(field.percent === 'number' ? 'The values are percentages, and 56% becomes 56. If you need 0.56, set percent to "fraction".' : 'The values are percentages, and 56% becomes 0.56.');
-      } else delete field.percent;
-      if (profile.currencies.length > 1) { limit = Math.min(limit, 0.6); notes.push(`The amounts are in different currencies: ${profile.currencies.join(', ')}. The number does not keep the currency.`); }
-    }
+    if (field.op === 'number' || field.op === 'integer') limit = Math.min(limit, numberFacts(field, column, [profile], profiles, notes));
     if (column.type === 'enum' && field.op === 'text') {
       const allowed = new Set(column.values!.map(value => value.trim().toLowerCase()));
       const unknown = profile.values.filter(value => !allowed.has(value.trim().toLowerCase())).length;
@@ -135,9 +167,11 @@ export function suggestByRules(schema: TableSchema, table: Table): Mapping {
       const rival = scored.find(item => item.column === column && item.profile !== match.profile && item.score > match.score - 0.05 && !assignedElsewhere(item.profile.label, column.name));
       if (rival) { field.confidence = Math.min(match.score, 0.7); field.why += ` "${rival.profile.label}" fits as well.`; }
     } else {
+      const amounts = partsOf(column, profiles, labels);
       const parts = ['first name', 'last name'].map(wanted => profiles.find(profile => similarity(profile.label, wanted) >= 0.9));
       field = /^(full )?name$/.test(normalizeName(column.name)) && parts[0] && parts[1]
         ? { op: 'join', sources: [parts[0].label, parts[1].label], separator: ' ', confidence: 0.85, why: 'Joined from the first and last name columns.' }
+        : amounts.length ? { op: 'sum', sources: amounts, confidence: 0.6, why: `Adds the columns ${amounts.map(label => `"${label}"`).join(' and ')}.` }
         : { op: 'skip', confidence: 0, why: column.required ? 'This column is required, but no source column matched.' : 'No source column matched.' };
     }
     fields[column.name] = applyColumnFacts(field, column, table, profiles);

@@ -31,7 +31,7 @@ export function runTask<T>(task: string, input: unknown, { timeoutMs, maxMemoryM
     worker.once('message', ({ error, result }) => finish(error ? toAdapterError(error, task === 'extract' || task === 'lines' ? 'INVALID_FILE' : 'WORKER_FAILED') : null, result));
     worker.once('error', error => finish((error as NodeJS.ErrnoException).code === 'ERR_WORKER_OUT_OF_MEMORY'
       ? new AdapterError('LIMIT_EXCEEDED', `The work needs more than ${maxMemoryMb} MB of memory. Raise limits.maxMemoryMb or split the file.`)
-      : new AdapterError('WORKER_FAILED', 'The worker stopped with an error.', { cause: error })));
+      : new AdapterError('WORKER_FAILED', /MODULE_NOT_FOUND$/.test((error as NodeJS.ErrnoException).code ?? '') ? 'The worker could not start, because a file of the package or of a dependency is missing. Install the package again.' : 'The worker stopped with an error.', { cause: error })));
     worker.once('exit', () => finish(new AdapterError('WORKER_FAILED', 'The worker stopped before it returned a result.')));
     return undefined;
   });

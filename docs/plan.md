@@ -175,7 +175,7 @@ const moved = await moveColumns({ schema, table, approved });
 ```
 
 `moveColumns` does not trim, parse, or reject. Numbers and booleans keep their type if the source file has types.
-Excel dates arrive as ISO text. Only `name`, `join`, `map` and `constant` change a value, because the file does not hold that value.
+Excel dates arrive as ISO text. Only `name`, `join`, `sum`, `map` and `constant` change a value, because the file does not hold that value.
 Each record also has `cells`, the complete original row, and `problem` if the row did not have the expected number of cells.
 `errors` lists a target that an operation could not fill, such as a new code with no entry in a `map`.
 `moved.columns` gives the approved date order, decimal mark and meaning of a percentage, because the cell itself does not show them.
@@ -256,7 +256,8 @@ One table is one JSON object. Output rows are flat.
 
 ## Mapping
 
-One entry per target column. Operations: `text`, `number`, `integer`, `boolean`, `date`, `datetime`, `name`, `join`, `map`, `constant`, `skip`.
+One entry per target column. Operations: `text`, `number`, `integer`, `boolean`, `date`, `datetime`, `name`, `join`, `sum`, `map`, `constant`, `skip`.
+`sum` adds two or more number columns with exact decimals. Its status is always `review`, because the file does not hold the value. A blank part sets the row aside, unless a person turns on `blankAsZero`.
 `unusedColumns` lists the source columns that no target uses.
 There are no expressions and no code. An approved mapping holds no source rows, except constants and value maps that a person entered.
 It records a fingerprint of the source columns and of the schema parts that change a result. New aliases and descriptions do not make it invalid. If either changes, `applyMapping` refuses it.

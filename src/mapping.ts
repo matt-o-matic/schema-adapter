@@ -17,7 +17,7 @@ const ADVICE = ['op', 'confidence', 'status', 'why'];
 const PROPERTIES: Record<string, string[]> = {
   text: ['source', 'fillDown'], number: ['source', 'decimal', 'percent', 'fillDown'], integer: ['source', 'decimal', 'percent', 'fillDown'], boolean: ['source', 'fillDown'],
   date: ['source', 'order', 'fillDown'], datetime: ['source', 'order', 'fillDown'], name: ['source', 'part', 'fillDown'],
-  join: ['sources', 'separator'], map: ['source', 'values', 'default', 'fillDown'], constant: ['value'], skip: []
+  join: ['sources', 'separator'], sum: ['sources', 'decimal', 'percent', 'blankAsZero'], map: ['source', 'values', 'default', 'fillDown'], constant: ['value'], skip: []
 };
 const NEEDS_SOURCE = new Set(['text', 'number', 'integer', 'boolean', 'date', 'datetime', 'name', 'map']);
 
@@ -39,7 +39,7 @@ export function validateMapping(mapping: unknown, schema: TableSchema, table: Pi
   const targets = new Set(schema.columns.map(column => column.name));
   const sources = new Set(table.columns);
   for (const name of Object.keys(fields)) if (!targets.has(name)) problems.push({ path: name, message: 'This column is not in the schema.' });
-  for (const { name } of schema.columns) {
+  for (const { name, type } of schema.columns) {
     const add = (message: string): void => { problems.push({ path: name, message }); };
     const field = Object.hasOwn(fields, name) ? fields[name] as any : undefined;
     if (!isObject(field)) { add('This schema column has no entry in the mapping.'); continue; }
@@ -50,11 +50,14 @@ export function validateMapping(mapping: unknown, schema: TableSchema, table: Pi
     if (field.op === 'name' && !NAME_PARTS.includes(field.part as any)) add(`Use a name part: ${NAME_PARTS.join(', ')}.`);
     if (field.op === 'join' && !(Array.isArray(field.sources) && field.sources.length && field.sources.every(source => sources.has(source)))) add('Join needs a list of source columns from this table.');
     if (field.op === 'join' && field.separator !== undefined && typeof field.separator !== 'string') add('The separator must be text.');
+    if (field.op === 'sum' && !(Array.isArray(field.sources) && field.sources.length > 1 && field.sources.every(source => sources.has(source)) && new Set(field.sources).size === field.sources.length)) add('Sum needs a list of two or more different source columns from this table.');
+    if (field.op === 'sum' && type !== 'number' && type !== 'integer') add('Sum needs a number or integer column.');
+    if (field.blankAsZero !== undefined && typeof field.blankAsZero !== 'boolean') add('blankAsZero must be true or false.');
     if (field.op === 'map' && !(isObject(field.values) && Object.keys(field.values).length && Object.values(field.values).every(value => typeof value === 'string'))) add('Map needs a "values" object with text values.');
     if (field.op === 'map' && field.default !== undefined && typeof field.default !== 'string') add('The default must be text.');
     if (field.op === 'constant' && !SCALARS.has(typeof field.value)) add('Constant needs a text, number or boolean value.');
     if ((field.op === 'date' || field.op === 'datetime') && field.order !== undefined && field.order !== 'MDY' && field.order !== 'DMY') add('Use MDY or DMY for the date order.');
-    if (field.op === 'number' || field.op === 'integer') {
+    if (field.op === 'number' || field.op === 'integer' || field.op === 'sum') {
       if (field.decimal !== undefined && field.decimal !== '.' && field.decimal !== ',') add('Use "." or "," for the decimal mark.');
       if (field.percent !== undefined && field.percent !== 'number' && field.percent !== 'fraction') add('Use "number" or "fraction" for percent.');
     }
@@ -175,7 +178,7 @@ export interface MovedTable {
 
 /**
  * Moves the original cells to the target columns and converts nothing. Use it if your
- * application has its own parser. Only `name`, `join`, `map` and `constant` make a new value.
+ * application has its own parser. Only `name`, `join`, `sum`, `map` and `constant` make a new value.
  */
 export async function moveColumns({ schema, table, approved, valuesReviewed = false, ...options }: { schema: TableSchema; table: Table; approved: ApprovedMapping; valuesReviewed?: boolean } & RunOptions): Promise<MovedTable> {
   requireApproved(approved, schema, table);

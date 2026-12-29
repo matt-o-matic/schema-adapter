@@ -37,5 +37,5 @@ th { background: var(--soft); font-weight: 600; white-space: nowrap; }
 tr:last-child td { border-bottom: 0; }
 td input:not([type=checkbox]) { width: 13rem; }
 td.wide { min-width: 16rem; max-width: 32rem; overflow-wrap: anywhere; }
-td .pair { display: flex; gap: 0.5rem; }
+td .pair { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 ul.plain { list-style: none; padding: 0; margin: 0; }

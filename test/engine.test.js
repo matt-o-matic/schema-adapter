@@ -1,6 +1,10 @@
 // File to rows for each format, through the names that a consumer imports.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { applyMapping, approveMapping, moveColumns, previewMapping, rankTables, readDocument, suggestMapping } from '@matt-o-matic/schema-adapter';
 import { fixture, sample, sampleSchema, table, text, workbook } from './helpers.js';
 
@@ -123,4 +127,14 @@ test('headerRows corrects a wrong header', async () => {
   assert.deepEqual((await readDocument(file)).tables[0].columns, ['Ann', 'Reno']);
   const { tables } = await readDocument(file, { headerRows: { T1: 'none' } });
   assert.deepEqual([tables[0].columns, tables[0].rows.length], [['Column 1', 'Column 2'], 2]);
+});
+
+test('a missing file of the package has a clear error', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'schema-adapter-'));
+  try {
+    for (const file of ['pool.js', 'errors.js']) copyFileSync(new URL(`../dist/${file}`, import.meta.url), join(folder, file));
+    writeFileSync(join(folder, 'package.json'), '{"type":"module"}');
+    const { runTask } = await import(pathToFileURL(join(folder, 'pool.js')));
+    await assert.rejects(runTask('profile', { tables: [] }, { timeoutMs: 20000, maxMemoryMb: 64 }), { code: 'WORKER_FAILED', message: /file of the package .* is missing/ });
+  } finally { rmSync(folder, { recursive: true }); }
 });

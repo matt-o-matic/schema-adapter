@@ -95,11 +95,13 @@ Returns a draft: `fields` has one operation for each target column, with `confid
 | `date`, `datetime` | `source`, `order?` (`MDY` or `DMY`), `fillDown?` |
 | `name` | `source`, `part` (`given`, `first`, `middle`, `last`, `prefix`, `suffix`), `fillDown?` |
 | `join` | `sources` (a list), `separator?` |
+| `sum` | `sources` (two or more number columns), `decimal?`, `percent?`, `blankAsZero?` |
 | `map` | `source`, `values` (an object from each code to its value), `default?`, `fillDown?` |
 | `constant` | `value` |
 | `skip` | |
 
 `fillDown` repeats the value above in a blank cell. It is never on unless a person sets it.
+`sum` adds columns, such as regular and overtime hours for a target `total_hours`. A suggested sum always has the status `review`. A row with only some of the parts is set aside. If a blank means 0, set `blankAsZero`, which is also never on unless a person sets it. If all parts are blank, the result is blank.
 `validateMapping(mapping, schema, table)` returns problems as `{ path, message }[]`.
 
 ### `previewMapping({ schema, table, mapping, ... })`
@@ -117,7 +119,7 @@ Returns `rows`, `rowSources` (`{ row, page }` for each row), `quarantine` (`{ ro
 It refuses a mapping if the source columns, the types or the rules of the schema changed after approval.
 If `table.review` is set, it needs `valuesReviewed: true`: a person compared the values of this file with the original.
 
-These cases are set aside: an impossible date, a two-digit year, a day and month in either order without `order`, a number that does not fit the `decimal` of its field, a percentage in a field without `percent`, a number with more digits than JavaScript holds, an Excel error value, and a row that does not line up with the header.
+These cases are set aside: a sum of different currencies or with a blank part, an impossible date, a two-digit year, a day and month in either order without `order`, a number that does not fit the `decimal` of its field, a percentage in a field without `percent`, a number with more digits than JavaScript holds, an Excel error value, and a row that does not line up with the header.
 
 ### `moveColumns({ schema, table, approved, valuesReviewed?, ... })`
 

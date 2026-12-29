@@ -69,6 +69,25 @@ export function parseNumber(value: unknown, { decimal = '.', percent }: NumberFo
   return read.negative ? -number : number;
 }
 
+/** Adds decimal numbers without the rounding of binary fractions, so 0.1 and 0.2 give 0.3. */
+function addNumbers(cells: (Cell | undefined)[], { blankAsZero, ...format }: NumberFormat & { blankAsZero?: boolean }): number | null {
+  const given = cells.filter(value => !isBlank(value));
+  if (!given.length) return null;
+  const shown = cells.map(value => isBlank(value) ? '(blank)' : toText(value).trim()).join(' + ');
+  if (given.length < cells.length && !blankAsZero) return reject('One of the columns to add is blank; set blankAsZero if a blank means 0', shown);
+  const currencies = new Set(given.map(value => typeof value === 'string' ? readNumber(value, format.decimal)?.currency : null).filter(Boolean));
+  if (currencies.size > 1) return reject('The amounts to add are in different currencies', shown);
+  const parts = given.map(value => toText(parseNumber(value, format)));
+  if (parts.some(part => !/^-?\d+(?:\.\d+)?$/.test(part))) return reject('Not numbers that can be added exactly', shown);
+  const places = Math.max(...parts.map(part => part.split('.')[1]?.length ?? 0));
+  const scaled = parts.reduce((sum, part) => { const [whole, decimals = ''] = part.split('.') as [string, string?]; return sum + BigInt(whole + decimals.padEnd(places, '0')); }, 0n);
+  const digits = String(scaled < 0n ? -scaled : scaled).padStart(places + 1, '0');
+  const total = Number(`${scaled < 0n ? '-' : ''}${digits.slice(0, digits.length - places)}${places ? `.${digits.slice(-places)}` : ''}`);
+  // A number cell of a spreadsheet is binary already, so only text can lose a digit here.
+  if (given.every(value => typeof value === 'string') && digits.replace(/^0+/, '').replace(places ? /0+$/ : /$^/, '').length > 15) return reject('Too many digits to store exactly as a number', shown);
+  return total;
+}
+
 export function parseInteger(value: unknown, format?: NumberFormat): number | null {
   const number = parseNumber(value, format);
   if (number === null) return null;
@@ -165,7 +184,7 @@ export function parseName(value: unknown): Record<NamePart, string | null> {
 }
 
 export const NAME_PARTS: readonly NamePart[] = ['given', 'first', 'middle', 'last', 'prefix', 'suffix'];
-export const OPERATION_NAMES: readonly OperationName[] = ['text', 'number', 'integer', 'boolean', 'date', 'datetime', 'name', 'join', 'map', 'constant', 'skip'];
+export const OPERATION_NAMES: readonly OperationName[] = ['text', 'number', 'integer', 'boolean', 'date', 'datetime', 'name', 'join', 'sum', 'map', 'constant', 'skip'];
 
 /** Finds the same text. Letter case is ignored only if one item fits. */
 function findText<T>(items: T[], value: unknown, textOf: (item: T) => string): T | undefined {
@@ -191,6 +210,7 @@ export function runOperation(field: SuggestedField, read: (source: string) => Ce
     case 'datetime': return parseDateTime(cell(field.source), { order: field.order });
     case 'name': return parseName(cell(field.source))[field.part];
     case 'join': return field.sources.map(cell).filter(value => !isBlank(value)).map(value => toText(value).trim()).join(field.separator ?? ' ') || null;
+    case 'sum': return addNumbers(field.sources.map(cell), field);
     case 'map': {
       const value = cell(field.source);
       if (isBlank(value)) return null;
