@@ -297,6 +297,18 @@ function chosenHeader(lines: Line[], raw: RawTable, id: string, headerRows: Head
   return byTitle === undefined ? found : findHeader(lines, raw, byTitle);
 }
 
+/**
+ * True if merged cells hold the rows of the header together: "Price" covers "Feb" and "Mar" below it, and "Name" goes down
+ * over both rows. No record is merged with the names above it.
+ */
+function mergedHeader(header: Line[], merges: NonNullable<RawTable['merges']>, used: number[]): boolean {
+  return header.slice(1).every((line, index) => {
+    const above = header[index]!, covers = merges.filter(merge => merge.rowIndex === above.rawIndex);
+    const down = line.cells.map((cell, column) => !isBlank(cell) && text(cell) === text(above.cells[column]));
+    return down.some(Boolean) && line.cells.every((cell, column) => isBlank(cell) || down[column] || covers.some(({ from, to }) => used[column]! >= from && used[column]! <= to));
+  });
+}
+
 export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows = {}): Table {
   const notes = [...(raw.notes ?? [])];
   const { lines, used } = usedLines(raw);
@@ -346,7 +358,7 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
   // A header with few names is often a letterhead or a form above the table.
   const nameless = (header.length === 1 ? header[0]!.cells : labels).filter(isBlank).length;
   const unnamed = !headerless && !raw.header && nameless * 2 > labels.length;
-  const headerSuspect = unnamed || (!headerless && ((header.length > 1 && !grouped) || columns.some((label, index) => {
+  const headerSuspect = unnamed || (!headerless && ((header.length > 1 && !grouped && !mergedHeader(header, raw.merges ?? [], used)) || columns.some((label, index) => {
     const name = labels[index]!;
     if (isValue(name) || EMAIL.test(name)) return true;
     return Boolean(name) && data.slice(0, 1000).some(line => text(line.cells[index]) === name);

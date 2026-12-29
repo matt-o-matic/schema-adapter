@@ -2,7 +2,12 @@
 // and a number that a format shows with leading zeros keeps those zeros as text.
 import { decodeEntities } from './office-markdown.js';
 
-const collectText = xml => [...xml.replace(/<rPh\b[\s\S]*?<\/rPh>/g, '').matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/gu)].map(match => decodeEntities(match[1])).join('');
+/** Excel writes a character that XML cannot hold as "_x000D_", and a real "_x000D_" as "_x005F_x000D_". */
+const withoutEscapes = text => text.includes('_x') ? text.replace(/_x([0-9A-Fa-f]{4})_(\n?)/g, (_, hex, next) => {
+  const code = Number.parseInt(hex, 16);
+  return code === 13 ? '\n' : (code >= 32 || code === 9 || code === 10 ? String.fromCharCode(code) : '') + next;
+}) : text;
+const collectText = xml => withoutEscapes([...xml.replace(/<rPh\b[\s\S]*?<\/rPh>/g, '').matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/gu)].map(match => decodeEntities(match[1])).join(''));
 export const parseSharedStrings = xml => [...xml.matchAll(/<si(?:\s[^>]*)?(?:\/>|>([\s\S]*?)<\/si>)/gu)].map(([, item]) => collectText(item ?? ''));
 
 const BUILTIN = new Map([
@@ -141,7 +146,7 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
       if (++budget.cells > limits.maxCells) fail('LIMIT_EXCEEDED', `The workbook has more than ${limits.maxCells} cells.`);
       const type = /(?:^|\s)t=["']([^"']*)["']/u.exec(attributes)?.[1] ?? 'n';
       const saved = /<v(?:\s[^>]*)?>/u.test(body);
-      const cached = decodeEntities(/<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/u.exec(body)?.[1] ?? '');
+      const cached = withoutEscapes(decodeEntities(/<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/u.exec(body)?.[1] ?? ''));
       let value;
       // A formula with no saved result, or a broken reference, is not a blank cell.
       if ((!saved && /<f\b/u.test(body)) || (type === 's' && cached.trim() && shared[Number(cached)] === undefined)) { value = '#VALUE!'; unreadable += 1; }

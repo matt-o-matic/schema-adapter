@@ -175,3 +175,20 @@ test('a workbook with a row filled to the last column is read, and the table sho
   assert.deepEqual([found.columns, found.rows.map(row => row.cells)], [['Part', 'Pcs', 'Note'], [['Kettle', 5, 'steel'], ['Lamp', 2, 'oak'], ['Ladder', 1, 'wood']]]);
   assert.ok(found.notes.includes('Row 3 repeats the same 3 cells up to the last column of the sheet. The copies from column D on were left out.'));
 });
+
+test('merged cells show that two rows are one header, so its names are not masked', async () => {
+  const read = async merged => (await readDocument({ bytes: workbook({ Prices: [
+    ['No.', 'Product_x000D_ name', 'Price from:', null], [null, null, 'Feb', 'Mar'],
+    [101, 'Kettle', 18.5, 19], [102, 'Lamp', 7.25, 7.25], [103, 'Ladder', 42, 40]
+  ] }, { sheetXml: { Prices: merged ? '<mergeCells><mergeCell ref="A1:A2"/><mergeCell ref="B1:B2"/><mergeCell ref="C1:D1"/></mergeCells>' : '' } }), fileName: 'prices.xlsx' })).tables[0];
+  const found = await read(true);
+  assert.deepEqual([found.headerSuspect, found.columns, found.rows.length], [false, ['No.', 'Product name', 'Price from: Feb', 'Price from: Mar'], 3]);
+  // Without the merged cells, the second row can be a record.
+  assert.equal((await read(false)).headerSuspect, true);
+});
+
+test('character codes of Excel are read as characters', async () => {
+  const [found] = (await readDocument({ bytes: workbook({ List: [['Part', 'Note'], ['Kettle', 'two_x000D_\nlines'], ['Lamp', 'a _x005F_x000D_ code'], ['Ladder', 'M_x00D8_LLER']] }), fileName: 'list.xlsx' })).tables;
+  assert.deepEqual(found.rows.map(row => row.cells[1]), ['two\nlines', 'a _x000D_ code', 'MØLLER']);
+});
+
