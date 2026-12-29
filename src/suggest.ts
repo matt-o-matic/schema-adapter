@@ -63,6 +63,10 @@ export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, ta
   const notes: string[] = [];
   let limit = 1;
   const profile = 'source' in field ? profiles.find(item => item.label === field.source) : undefined;
+  // Each of these cells would stop its row, and the target can be empty.
+  if (profile && profile.errors >= 5 && profile.errors * 2 > profile.filled && !column.required) {
+    return { op: 'skip', confidence: 0, status: 'review', why: `${profile.errors} of ${profile.filled} cells in the column "${profile.label}" hold an error of the spreadsheet program, so this target stays empty. Save the file again in a spreadsheet program, or choose the column by hand.` };
+  }
   if (field.op === 'sum') {
     const { sources } = field;
     const parts = profiles.filter(item => sources.includes(item.label));

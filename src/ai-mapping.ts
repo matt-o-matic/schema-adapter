@@ -138,8 +138,10 @@ function sameNumbers(column: SchemaColumn, source: string): boolean {
 
 export const sourcesOf = (field: SuggestedField): string[] => 'sources' in field ? field.sources : 'source' in field ? [field.source] : [];
 
+const BOTH = /\s*[/|&]\s*|\s+(?:and|or)\s+/i;
+
 /** A model can leave out a target without a word. The match of the local rules then goes to the reviewer. */
-function addLeftOut(schema: TableSchema, fields: Mapping['fields'], rules: Mapping): void {
+function addLeftOut(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields'], rules: Mapping): void {
   const used = new Set(Object.values(fields).flatMap(sourcesOf));
   for (const { name, required } of schema.columns) {
     const match = rules.fields[name];
@@ -148,6 +150,12 @@ function addLeftOut(schema: TableSchema, fields: Mapping['fields'], rules: Mappi
     const named = 'source' in match && similarity(name, match.source) >= 0.95;
     if (match.op !== 'sum' && !named && ((match.status !== 'ok' && !required) || sourcesOf(match).some(source => used.has(source)))) continue;
     fields[name] = { ...match, confidence: Math.min(match.confidence ?? 0, 0.6), status: 'review', why: `${fields[name]!.why ?? ''} ${match.why ?? ''} This match comes from the local rules.`.trim() };
+  }
+  // "Description / Value" names two targets.
+  for (const column of schema.columns) {
+    if (fields[column.name]!.op !== 'skip') continue;
+    const both = profiles.find(({ label, filled }) => { const parts = label.split(BOTH); return filled > 0 && parts.length > 1 && parts.some(part => similarity(column.name, part) >= 0.95); });
+    if (both) fields[column.name] = applyColumnFacts({ ...operationFor(column, both.label), confidence: 0.6, why: `The name of the column "${both.label}" holds the name of this target.` }, column, table, profiles);
   }
 }
 
@@ -280,7 +288,7 @@ export async function suggestByModel(schema: TableSchema, table: Table, profiles
     }
     fields[column.name] = applyColumnFacts(field, column, table, profiles);
   }
-  addLeftOut(schema, fields, rules);
+  addLeftOut(schema, table, profiles, fields, rules);
   checkLooks(schema, table, profiles, fields);
   fillRequired(schema, table, profiles, fields);
   limitShared(schema, profiles, fields);

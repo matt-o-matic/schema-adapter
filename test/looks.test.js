@@ -119,6 +119,24 @@ test('a required text that no name fits gets the column that is most like it, fo
   assert.equal(other.fields.name.op, 'skip');
 });
 
+test('a name such as "Package / Link" goes to both targets, for review', async () => {
+  const list = await csv('Package / Link,Pcs\nwide box,2\nflat box,5\nwide box,1\n');
+  const { fields } = await suggestMapping({ schema: parts, table: list, provider: fake([answer('quantity', 'c2'), answer('link', 'c1')]) });
+  assert.deepEqual([fields.package.source, fields.package.status, fields.link.source, fields.link.status], ['Package / Link', 'review', 'Package / Link', 'review']);
+});
+
+test('a column with errors of the spreadsheet program does not stop each row', async () => {
+  const text = errors => `Quantity,Manufacturer,Unit price\n${Array.from({ length: 8 }, (_, row) => `${row + 1},Acme,${row < errors ? '#VALUE!' : `${row}.50`}`).join('\n')}\n`;
+  for (const provider of [undefined, fake([answer('quantity', 'c1'), answer('manufacturer', 'c2'), answer('unit_price', 'c3')])]) {
+    const { fields } = await suggestMapping({ schema: parts, table: await csv(text(6)), ...(provider ? { provider } : {}) });
+    assert.deepEqual([fields.unit_price.op, fields.unit_price.status, fields.manufacturer.source], ['skip', 'review', 'Manufacturer']);
+    assert.match(fields.unit_price.why, /6 of 8 cells/);
+  }
+  // A few errors are a problem of their rows only.
+  const few = await suggestMapping({ schema: parts, table: await csv(text(4)) });
+  assert.equal(few.fields.unit_price.source, 'Unit price');
+});
+
 test('running numbers in a column without a name are not a price', async () => {
   const rows = prices => `Quantity,Maker,\n${prices.map(price => `${price % 3},Acme,${price}`).join('\n')}\n`;
   const price = async prices => (await suggestMapping({ schema: parts, table: await csv(rows(prices)), provider: fake([answer('quantity', 'c1'), answer('unit_price', 'c3')]) })).fields.unit_price;

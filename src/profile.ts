@@ -18,6 +18,8 @@ export interface ColumnProfile {
   decimal: '.' | ',' | 'either' | 'ambiguous' | null;
   /** Values with a percent sign. */
   percents: number;
+  /** Cells such as #VALUE! or #REF!, which a spreadsheet program shows in place of a value. */
+  errors: number;
   /** The different currencies beside the amounts. */
   currencies: string[];
   hasTime: boolean;
@@ -35,6 +37,7 @@ const accepts = (parse: (value: Cell) => unknown, value: Cell): boolean => {
   try { return parse(value) !== null; } catch { return false; }
 };
 const isDate = (value: Cell): boolean => typeof value === 'string' && /\d\D+\d/.test(value) && value.length <= 40 && (accepts(v => parseDate(v, { order: 'MDY' }), value) || accepts(v => parseDate(v, { order: 'DMY' }), value));
+const CELL_ERROR = /^#(?:N\/A|[A-Z/0]{2,12}[!?])$/;
 const DATE_TIME = /\d[T ]+\d{1,2}:\d{2}/;
 
 const HAS_DIGIT = /\d/;
@@ -68,12 +71,13 @@ function profileColumn(label: string, index: number, table: Table, exact: boolea
     counts.set(value, (counts.get(value) ?? 0) + 1);
   }
   let monthFirst = false, dayFirst = false, eitherOrder = false;
-  let comma = false, point = false, either = false, percents = 0;
+  let comma = false, point = false, either = false, percents = 0, errors = 0;
   const currencies = new Set<string>();
   const totals = { number: 0, integer: 0, date: 0, boolean: 0 };
   let hasTime = false, leadingZeros = false, longDigits = false, maxLength = 0, words = 0, seen = 0, sampled = 0;
   for (const [value, count] of counts) {
     const text = toText(value).trim();
+    if (CELL_ERROR.test(text)) errors += count;
     const number = typeof value === 'string' && HAS_DIGIT.test(text) ? readNumber(text) ?? readNumber(text, ',') : null;
     if (number) {
       const mark = decimalMark(number.printed);
@@ -115,7 +119,7 @@ function profileColumn(label: string, index: number, table: Table, exact: boolea
     shares: { number: totals.number / of, integer: totals.integer / of, date: totals.date / of, boolean: totals.boolean / of },
     dateOrder: monthFirst !== dayFirst ? (monthFirst ? 'MDY' : 'DMY') : monthFirst || eitherOrder ? 'ambiguous' : null,
     decimal: comma !== point ? comma ? ',' : '.' : comma ? 'ambiguous' : either ? 'either' : null,
-    percents, currencies: [...currencies],
+    percents, errors, currencies: [...currencies],
     hasTime, leadingZeros, longDigits, maxLength, meanWords: words / (filled || 1),
     looks: looksOf(counts, table.rows.filter(row => !row.problem).map(row => row.cells[index] ?? null))
   };
