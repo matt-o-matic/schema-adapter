@@ -447,6 +447,11 @@ function undrawnBorders(grid: Grid, inside: Fragment[]): { at: number; top: numb
     const x0 = grid.x[index]!;
     const all = groupLines(inside.filter(fragment => fragment.x0 > x0 - 2 && fragment.x1 < x1 + 2));
     const first = all.findIndex(line => line.segments.length >= 3), lines = all.slice(Math.max(first, 0));
+    // A label of a picture can stand over the names.
+    for (let from = 0; from < 3; from++) {
+      const each = sameInEachLine(all.slice(from));
+      if (each) return each.map(at => ({ at, top: from ? (all[from - 1]!.y + all[from]!.y + all[from]!.h) / 2 : grid.top }));
+    }
     if (lines.length < 5) return [];
     if (first < 0 || first > 3 || all.slice(0, first).some(line => line.segments.length > 1) || lines.filter(line => line.segments.length >= 3).length < lines.length * 0.8) return twoColumns(grid, all);
     const columns = columnsFromGaps(lines);
@@ -454,6 +459,33 @@ function undrawnBorders(grid: Grid, inside: Fragment[]): { at: number; top: numb
     const top = first ? (all[first - 1]!.y + lines[0]!.y + lines[0]!.h) / 2 : grid.top;
     return columns.slice(1).map((column, at) => ({ at: (columns[at]!.x1 + column.x0) / 2, top }));
   });
+}
+
+/** The borders in a wide cell if its first line holds names, and each line below has one text under each name. */
+function sameInEachLine(lines: Line[]): number[] | null {
+  if (lines.length < 3) return null;
+  const parts = lines.map(line => {
+    const pieces: Segment[] = [];
+    for (const { x0, x1, h, text } of line.fragments) {
+      const last = pieces.at(-1);
+      if (last && x0 - last.x1 < h * 0.2) { last.x1 = Math.max(last.x1, x1); last.text += text; } else pieces.push({ x0, x1, text });
+    }
+    return pieces;
+  });
+  const count = parts[0]!.length;
+  if (count < 2 || parts.some(pieces => pieces.length !== count)) return null;
+  const [names, ...rows] = parts.map(pieces => pieces.map(({ text }) => text)) as [string[], ...string[][]];
+  if (names.some(text => /\d/.test(text)) || names.filter(text => /\p{L}/u.test(text)).length < count || !rows.every(texts => texts.some(text => /\d/.test(text)) && !texts.some(text => CURRENCY.test(text)))) return null;
+  const borders: number[] = [];
+  for (let index = 0; index < count; index++) {
+    const spans = parts.map(pieces => pieces[index]!), spread = (at: (span: Span) => number): number => Math.max(...spans.map(at)) - Math.min(...spans.map(at));
+    if (Math.min(spread(({ x0 }) => x0), spread(({ x1 }) => x1), spread(({ x0, x1 }) => (x0 + x1) / 2)) > 1.5) return null;
+    if (!index) continue;
+    const left = Math.max(...parts.map(pieces => pieces[index - 1]!.x1)), right = Math.min(...spans.map(({ x0 }) => x0));
+    if (right - left < 0.5) return null;
+    borders.push((left + right) / 2);
+  }
+  return borders;
 }
 
 /** The border between two texts that stand side by side in the names of the columns and in almost every row, with a wide gap between them. */
@@ -755,12 +787,32 @@ function findColumns(lines: Line[]): Span[] {
   const columns = withoutStrayWords(columnsFromGaps(lines), lines);
   const first = lines.findIndex(line => values(line.segments.map(segment => segment.text)) > 0);
   if (first < 1 || first > 4 || columns.length < 3) return columns;
+  const textsAt = ({ x0, x1 }: Span): string[] => lines.slice(first).flatMap(line => {
+    const own = line.fragments.filter(fragment => (fragment.x0 + fragment.x1) / 2 > x0 && (fragment.x0 + fragment.x1) / 2 < x1);
+    return own.length ? [joinText(own)] : [];
+  });
+  // Currency signs that stand apart from their amounts belong to the column of the amounts.
+  for (let index = columns.length - 2; index >= 0; index--) {
+    const texts = textsAt(columns[index]!), next = columns[index + 1]!;
+    if (texts.length < 3 || !texts.every(text => CURRENCY.test(text)) || next.x0 - columns[index]!.x1 > lines[first]!.h * 3) continue;
+    const names = [columns[index]!, next].filter(({ x0, x1 }) => lines.slice(0, first).some(({ segments }) => segments.some(segment => columnFor(segment, columns) === columns.findIndex(column => column.x0 === x0 && column.x1 === x1))));
+    if (names.length < 2) columns.splice(index, 2, { x0: columns[index]!.x0, x1: next.x1 });
+  }
   const named = columns.map(() => false), used = columns.map(() => false);
   lines.forEach((line, index) => { if (line.segments.length >= 2) for (const segment of line.segments) (index < first ? named : used)[columnFor(segment, columns)] = true; });
+  // The unit after a price, such as "p/m", has no name of its own.
+  const isUnit = (column: number): boolean => {
+    if (named[column] || !named[column - 1] || named.filter(Boolean).length < 3 || columns[column]!.x0 - columns[column - 1]!.x1 > lines[first]!.h) return false;
+    const units = textsAt(columns[column]!), prices = textsAt(columns[column - 1]!);
+    return units.length >= 3 && units.every(text => text.length <= 10 && /^\/|\p{L}/u.test(text) && !/\d/.test(text)) && new Set(units).size <= Math.max(2, units.length * 0.3) && prices.filter(text => STRONG.test(text)).length >= units.length * 0.8;
+  };
   const joined: Span[] = [];
   for (let index = 0; index < columns.length; index++) {
     const next = index + 1;
-    if (next < columns.length && ((named[index] && !used[index] && !named[next] && used[next]) || (!named[index] && used[index] && named[next] && !used[next]))) {
+    if (next < columns.length && isUnit(next)) {
+      joined.push({ x0: columns[index]!.x0, x1: columns[next]!.x1 });
+      index += 1;
+    } else if (next < columns.length && ((named[index] && !used[index] && !named[next] && used[next]) || (!named[index] && used[index] && named[next] && !used[next]))) {
       joined.push({ x0: columns[index]!.x0, x1: columns[next]!.x1 });
       index += 1;
     } else joined.push(columns[index]!);
@@ -1725,7 +1777,70 @@ function joinBeside(grids: Grid[], fragments: Fragment[]): Grid[] {
   return joined.map(({ grid }) => grid).sort((a, b) => b.top - a.top);
 }
 
+interface PageBox { x0: number; x1: number; top: number; bottom: number }
+
+/**
+ * Drawn lines can divide a page in boxes with a table of its own in each, as in a flyer. Gives the
+ * boxes if a line down stands between two tables that have a title of their own, or rows that are not in step.
+ */
+function layoutBoxes(fragments: Fragment[], { across, down }: PageRules): PageBox[] {
+  if (!fragments.length) return [];
+  const x0 = Math.min(...fragments.map(fragment => fragment.x0)), x1 = Math.max(...fragments.map(fragment => fragment.x1));
+  const long = across.filter(line => line.to - line.from >= (x1 - x0) * 0.4);
+  if (long.length < 2 || long.length > 200) return [];
+  const all = groupLines(fragments);
+  const rowsIn = (box: PageBox): { rows: number[]; titled: boolean } => {
+    const rows: number[] = [], sizes: number[] = [];
+    let largest = 0;
+    for (const { y, fragments: list } of all) {
+      if (y > box.top || y < box.bottom) continue;
+      const inside = list.filter(fragment => fragment.x0 >= box.x0 - 1 && fragment.x1 <= box.x1 + 1);
+      const pieces = inside.filter((fragment, index) => !index || fragment.x0 - inside[index - 1]!.x1 > fragment.h * 0.5);
+      if (pieces.length >= 3 && inside.some(({ text }) => VALUE.test(text))) { rows.push(y); sizes.push(percentile(inside.map(({ h }) => h), 0.5)); }
+      else if (!rows.length) for (const { h, text } of inside) if (/\p{L}{3}/u.test(text)) largest = Math.max(largest, h);
+    }
+    return { rows, titled: rows.length > 0 && largest >= percentile(sizes, 0.5) * 1.3 };
+  };
+  let split = false;
+  const cut = (box: PageBox, depth: number): PageBox[] => {
+    if (depth > 4) return [box];
+    const levels = long.filter(line => line.at < box.top - 10 && line.at > box.bottom + 10 && line.from <= box.x0 + 4 && line.to >= box.x1 - 4).map(line => line.at).sort((a, b) => b - a);
+    const boxes: PageBox[] = [];
+    let open: PageBox | null = null;
+    for (const [index, bottom] of [...levels, box.bottom].entries()) {
+      const band = { ...box, top: levels[index - 1] ?? box.top, bottom };
+      const borders = [...new Set(down.filter(line => line.at > box.x0 + 30 && line.at < box.x1 - 30 && line.from <= bottom + 4 && line.to >= band.top - 4).map(line => line.at))].sort((a, b) => a - b);
+      const parts = [box.x0, ...borders].map((left, part) => ({ ...band, x0: left, x1: borders[part] ?? box.x1 }));
+      const tables = parts.map(rowsIn).filter(({ rows }) => rows.length);
+      const inStep = tables.slice(1).some(({ rows }, part) => rows.filter(y => tables[part]!.rows.some(other => Math.abs(other - y) <= 1.5)).length > Math.min(rows.length, tables[part]!.rows.length) * 0.5);
+      if (tables.length > 1 && (!inStep || tables.every(({ titled }) => titled))) {
+        split = true;
+        boxes.push(...parts.flatMap(part => cut(part, depth + 1)));
+        open = null;
+      } else if (open) open.bottom = bottom; else { open = band; boxes.push(open); }
+    }
+    return boxes;
+  };
+  const boxes = cut({ x0: Math.min(...long.map(line => line.from)), x1: Math.max(...long.map(line => line.to)), top: Math.max(...long.map(line => line.at)), bottom: Math.min(...long.map(line => line.at)) }, 0);
+  return split && boxes.length <= 40 ? boxes : [];
+}
+
+/** The lines in a box. The sides of the box are left out, unless the lines in it go on to them. */
+function rulesIn({ across, down }: PageRules, { x0, x1, top, bottom }: PageBox): PageRules {
+  const clip = (lines: Rule[], low: number, high: number, from: number, to: number): Rule[] => lines.filter(line => line.at >= low - 3 && line.at <= high + 3 && line.to > from + 3 && line.from < to - 3).map(line => ({ at: line.at, from: Math.max(line.from, from), to: Math.min(line.to, to) }));
+  const own = { across: clip(across, bottom, top, x0, x1), down: clip(down, x0, x1, bottom, top) };
+  const inner = own.down.filter(line => line.at > x0 + 3 && line.at < x1 - 3);
+  if (inner.length > 1 && inner.filter(line => line.from < bottom + 3 || line.to > top - 3).length > inner.length * 0.5) return own;
+  return { across: own.across.filter(line => line.at > bottom + 3 && line.at < top - 3), down: inner };
+}
+
 function detectTables(fragments: Fragment[], turned: Turned[], rules: PageRules, header?: string): PageTable[] {
+  const boxes = layoutBoxes(fragments, rules);
+  if (boxes.length) {
+    const isIn = (box: PageBox) => (fragment: Fragment): boolean => { const x = (fragment.x0 + fragment.x1) / 2, y = middle(fragment); return x >= box.x0 && x < box.x1 && y < box.top && y >= box.bottom; };
+    const outside = fragments.filter(fragment => !boxes.some(box => isIn(box)(fragment)));
+    return [...boxes.flatMap(box => detectTables(fragments.filter(isIn(box)), [], rulesIn(rules, box), header)), ...detectTables(outside, turned, NO_RULES, header)];
+  }
   const grids = joinBeside(joinStripes(findGrids(rules), fragments), fragments);
   const { splits: lists, whole } = zonesOf(grids, rules.across);
   const lines = lists.length || grids.length ? [] : groupLines(fragments);

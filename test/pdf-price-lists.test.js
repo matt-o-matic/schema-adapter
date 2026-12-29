@@ -327,3 +327,33 @@ test('reads two lists side by side under the same names if their long names go u
   assert.ok(tables.length > 0 && tables.every(({ columns }) => names.every((name, index) => columns[index] === name)));
   assert.deepEqual(tables.flatMap(table => cells(table)).map(row => row.slice(0, 3)).sort(), [...left, ...right].sort());
 });
+
+test('keeps the currency sign and the unit of a price in the price column', async () => {
+  const names = ['Number', 'Name', 'Pack', 'Price', 'Count', 'Total'], xs = [50, 110, 260, 330, 420, 480];
+  const rows = [['2801', 'Screw', '200 st', '9,98', 'p/box'], ['2804', 'Joint profile', '2x400 cm', '8,34', 'p/m'], ['2805', 'Base profile', '2x400 cm', '7,93', 'p/m'], ['2806', 'End profile', '2x400 cm', '9,01', 'p/m'], ['2807', 'Base end profile', '2x400 cm', '5,44', 'p/m'], ['2808', 'Start profile', '2x400 cm', '5,32', 'p/m']];
+  const [table] = await read([...line(100, xs, names), ...rows.flatMap(([number, name, pack, price, unit], index) => line(116 + index * 14, [50, 110, 260, 330, 345, 367], [number, name, pack, '€', price, unit]))]);
+  assert.deepEqual(table.columns, names);
+  assert.deepEqual(cells(table), rows.map(([number, name, pack, price, unit]) => [number, name, pack, `€ ${price} ${unit}`, '', '']));
+});
+
+test('reads the table in each box of a flyer page', async () => {
+  const names = ['Code', 'Key', 'Load', 'Promo', 'Shop', 'NC'];
+  // Only the codes and the special prices have a shade. The lines stand between the rows.
+  const box = (x, y, title, rows) => {
+    const xs = [x, x + 32, x + 72, x + 118, x + 160, x + 190], first = y + 80, low = first + 4 + rows.length * 12;
+    return [
+      ['t', x, y + 24, title, 14, true], ['t', x, y + 40, 'For every day in the workshop,'], ['t', x, y + 50, 'with a warranty of two years'],
+      ...[[x - 2, 30], [x + 114, 40]].flatMap(([at, width]) => [['b', at, first - 9, width, low - first + 9, 0.8]]), ...[first - 9, first + 4, ...rows.map((_, index) => first + 16 + index * 12)].map(at => ['l', x - 2, at, x + 204, at]),
+      ...line(first, xs, names, 7), ...rows.flatMap((row, index) => line(first + 12 + index * 12, xs, row, 7))
+    ];
+  };
+  const one = [['43953', 'TN-3', '540 kg', '$90', '$100', '2'], ['43954', 'TN-1', '900 kg', '$121.50', '$135', '2'], ['43955', 'TN-5', '990 kg', '$220.50', '$245', '2']];
+  const two = [['43931', 'OR-4', '110 kg', '$166.50', '$185', '3'], ['43932', 'OR-5', '120 kg', '$176.50', '$195', '3'], ['43933', 'OR-6', '130 kg', '$186.50', '$205', '3']], three = [['43743', 'LL-7', '170 kg', '$62.10', '$69', '2'], ['43744', 'LL-8', '180 kg', '$64.10', '$71', '2'], ['43745', 'LL-9', '190 kg', '$66.10', '$73', '2']];
+  const tables = await read([
+    ['l', 40, 60, 560, 60], ['l', 40, 220, 560, 220], ['l', 40, 400, 560, 400], ...[40, 300, 560].map(x => ['l', x, 60, x, 400]),
+    ...box(50, 62, 'Tensioner', one), ...box(310, 70, 'Set of rings', two), ...box(50, 222, 'Valve for water', three)
+  ]);
+  const found = tables.filter(table => table.columns[0] === 'Code');
+  assert.deepEqual(found.map(table => table.columns), [names, names, names]);
+  assert.deepEqual(found.map(cells).sort(), [one, two, three].sort());
+});
