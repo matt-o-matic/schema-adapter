@@ -4,7 +4,7 @@ import { amountFlow, isBefore, near } from './flow.js';
 import { coerce, ConversionError, parseDate } from '../ops.js';
 import { normalizeName, similarity } from '../names.js';
 import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, TableSchema, TotalCheck } from '../types.js';
-import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, headerOf, isSummary, joinMarks, labelAt, labelFor, labelIn, otherAmount, plainNumber, possibleDate, qualifier, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
+import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, headerOf, isSummary, joinMarks, labelAt, labelFor, labelIn, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
 import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, VENDOR_INTRO, greeted, hasOwnLabel, isIntro, isRegistration, isRivalName, notName, sameBrand } from './parties.js';
 import { checkTotal, rankTotals } from './totals.js';
@@ -73,6 +73,10 @@ const isDate = (column: SchemaColumn): boolean => column.type === 'date' || colu
 interface Place { index: number; segment: number; start: number; end: number }
 
 export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: Line[], pages: Page[], assume: Assume, number: string | null): CheckedRecord {
+  return readAmounts(printedLines, () => checkLines(schema, raw, printedLines, pages, assume, number));
+}
+
+function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], pages: Page[], assume: Assume, number: string | null): CheckedRecord {
   const lines = printedLines.map(joinMarks);
   const review: RecordReview[] = [];
   const data: OutputRow = {};
@@ -876,7 +880,7 @@ export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: L
     if (result) data[column.name] = result.value;
   }
   function currencyCode(symbol: string): string | null {
-    return ({ '$': assume.dollar ?? null, 'US$': 'USD', 'C$': 'CAD', 'CA$': 'CAD', 'A$': 'AUD', 'AU$': 'AUD', 'NZ$': 'NZD', 'HK$': 'HKD', 'R$': 'BRL', 'S$': 'SGD', 'MX$': 'MXN', 'NT$': 'TWD', '€': 'EUR', '£': 'GBP', '¥': null, '₹': 'INR', '₩': 'KRW', '₱': 'PHP', '₫': 'VND', '₪': 'ILS', '₺': 'TRY', '₴': 'UAH', '₦': 'NGN', '฿': 'THB', '₽': 'RUB', 'ZŁ': 'PLN', 'KČ': 'CZK', 'RM': 'MYR', 'EURO': 'EUR', 'EUROS': 'EUR' } as Record<string, string | null>)[symbol] ?? (CURRENCIES.has(symbol) ? symbol : null);
+    return ({ '$': assume.dollar ?? null, 'US$': 'USD', 'C$': 'CAD', 'CA$': 'CAD', 'A$': 'AUD', 'AU$': 'AUD', 'NZ$': 'NZD', 'HK$': 'HKD', 'R$': 'BRL', 'S$': 'SGD', 'MX$': 'MXN', 'NT$': 'TWD', '€': 'EUR', '£': 'GBP', '¥': null, '₹': 'INR', '₩': 'KRW', '₱': 'PHP', '₫': 'VND', '₪': 'ILS', '₺': 'TRY', '₴': 'UAH', '₦': 'NGN', '฿': 'THB', '₽': 'RUB', 'ZŁ': 'PLN', 'KČ': 'CZK', 'RM': 'MYR', 'RP': 'IDR', 'RP.': 'IDR', 'Đ': 'VND', '円': 'JPY', '원': 'KRW', '元': 'CNY', 'EURO': 'EUR', 'EUROS': 'EUR' } as Record<string, string | null>)[symbol] ?? (CURRENCIES.has(symbol) ? symbol : null);
   }
   if (!schema.columns.some(column => /currency/.test(normalizeName(column.name)))) {
     const foreign = [...symbols].filter(symbol => symbol !== '$' && currencyCode(symbol) !== (assume.dollar ?? 'USD'));

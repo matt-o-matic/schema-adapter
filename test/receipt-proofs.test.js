@@ -60,3 +60,17 @@ test('the arithmetic does not prove a total that a payment, a credit or a second
     [`${ITEMS}Subtotal | 15.00\nCoupon | -15.00\nTotal | 0.00`, '15.00']
   ]), []);
 });
+
+test('amounts in groups of three digits are whole amounts, if the document prints no cents', async () => {
+  const warung = 'Warung Melati\n2 Nasi goreng | 25.000 | 50.000\n1 Es teh | 6.500\nSubtotal | 56.500\nPajak 10% | 5.650\nTotal | 62.150\nTunai | 100.000\nKembali | 37.850';
+  assert.deepEqual(await wrong('pass', 'total', [[warung, '62.150'], [warung.replaceAll('.', ','), '62,150'], [warung.replace('62.150', 'Rp 62.150'), 'Rp 62.150']]), []);
+  assert.deepEqual(await wrong('stop', 'total', [[warung, '56.500', '100.000', '37.850']]), []);
+  const record = await only(warung, { total: '62.150' }, { schema: { name: 'sales', columns: [{ name: 'total', type: 'number' }] } });
+  assert.equal(record.data.total, 62150);
+  // One and a quarter dinar, quantities with three decimals, and a weight beside prices with cents are not thousands.
+  for (const [text, answer] of [
+    ['Gulf Cafe\nTea | 1.250\nMeal | 12.500\nTotal | 13.750 KWD', '13.750'],
+    ['Paper Works\nPaper | 1.000 | 195\nInk | 2.000 | 40\nTotal | 1.000', '1.000'],
+    ['Farm Shop\nPears | 1.250 | 2.50\nPlums | 10.500 | 8.00\nTotal | 10.500', '10.500']
+  ]) assert.ok(![1250, 13750, 1000, 10500].includes((await only(text, { total: answer }, { schema: { name: 'sales', columns: [{ name: 'total', type: 'number' }] } })).data.total), text);
+});

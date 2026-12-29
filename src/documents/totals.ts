@@ -63,7 +63,7 @@ function amountsOf(lines: Line[], mark: '.' | ',' | 'mixed' | null): Amount[] {
         at = amount.end; from = '';
         const plain = amount.money ? plainNumber(amount.number, mark) : null;
         if (plain === null) { from = `${words} `; return []; }
-        return [{ line: index, value: Math.round(Number(plain) * 100) * (amount.negative ? -1 : 1), concept: labelAt(lines, index, segment, amount.start, 'money')?.concept ?? null, words, bare: !/\p{L}{2}|%/u.test(words), far: farLabel(lines, index, labelAt(lines, index, segment, amount.start, 'money')?.index ?? index), unit: UNIT.test(words) || /\d\.\d{3}$/.test(amount.number) }];
+        return [{ line: index, value: Math.round(Number(plain) * 100) * (amount.negative ? -1 : 1), concept: labelAt(lines, index, segment, amount.start, 'money')?.concept ?? null, words, bare: !/\p{L}{2}|%/u.test(words), far: farLabel(lines, index, labelAt(lines, index, segment, amount.start, 'money')?.index ?? index), unit: UNIT.test(words) || /\.\d{3}$/.test(plain) }];
       });
       from += ` ${text.slice(at)}`;
       return amounts;

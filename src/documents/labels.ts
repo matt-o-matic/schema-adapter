@@ -134,7 +134,7 @@ export function conceptOf(names: string[], kind: Kind): string | null {
 const NUMBER = String.raw`\d{1,3}(?:[ '’\u00a0]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)*|(?<=(?:^|RM|[-−–﹣－\p{Sc}])\s*)[.,]\d{2}(?=\s*$)`;
 // Every currency sign of Unicode, and "R$" and "zł", so that a sign in front of them is found.
 // "RM 45.00" is an amount in ringgit, and "RM 204" can be a room. "Euro 5" is a class of engines. "Rs" is the rupee of several countries.
-const SYMBOL = String.raw`(?<![A-Z])[A-Z]{1,3}\$|\p{Sc}|zł|Kč|(?:RM|Eur(?:os?)?|EUROS?)(?!\p{L}|\s*\d+(?![\d.,]))|Rs(?!\p{L})\.?|(?:USD|CAD|AUD|NZD|EUR|GBP|CHF|JPY|CNY|INR|MXN|SEK|NOK|DKK|PLN|SGD|HKD|TWD|KRW|THB|MYR|IDR|PHP|VND|ILS|AED|SAR|CZK|HUF|RON|BRL|ZAR|CLP)(?:(?![\p{L}\d_])|(?=\d[\d.,]*[.,]\d{2}(?!\d)))`;
+const SYMBOL = String.raw`(?<![A-Z])[A-Z]{1,3}\$|\p{Sc}|zł|Kč|(?:RM|Eur(?:os?)?|EUROS?)(?!\p{L}|\s*\d+(?![\d.,]))|R[sp](?!\p{L})\.?|R[Pp]\.?(?=\s?\d{1,3}[.,]\d{3})|đ(?!\p{L})|(?<=\d\s?)[円원元]|(?:USD|CAD|AUD|NZD|EUR|GBP|CHF|JPY|CNY|INR|MXN|SEK|NOK|DKK|PLN|SGD|HKD|TWD|KRW|THB|MYR|IDR|PHP|VND|ILS|AED|SAR|CZK|HUF|RON|BRL|ZAR|CLP)(?:(?![\p{L}\d_])|(?=\d[\d.,]*[.,]\d{2}(?!\d)))`;
 // Codes such as ALL, TOP and PEN are words too, so they count only where a currency is expected.
 export const CURRENCIES = new Set(Intl.supportedValuesOf('currency'));
 // Each optional part takes the spaces after it, so that a long run of spaces has one reading only.
@@ -297,6 +297,19 @@ export function possibleDate(text: string): boolean {
   return a === undefined || b === undefined || (a > 0 && b > 0 && Math.min(a, b) <= 12 && Math.max(a, b) <= 31);
 }
 
+const WHOLE = /^[1-9]\d{0,2}(?:[.,]\d{3})+$/;
+/** True while the amounts of a document without cents are read. */
+let whole = false;
+/**
+ * Runs the checks of one document. "45.000" is an amount in a document that prints no cents, and a
+ * count or an unclear number in all others. The checks run in one go, so the setting holds for all of them.
+ */
+export function readAmounts<T>(lines: Line[], run: () => T): T {
+  const before = whole;
+  whole = wholeAmounts(lines) !== null;
+  try { return run(); } finally { whole = before; }
+}
+
 export function amountsIn(text: string): Amount[] {
   const dates = datesIn(text);
   return [...text.matchAll(AMOUNT)].filter(match => !dates.some(date => match.index < date.end && match.index + match[0].length > date.start)).map(match => {
@@ -305,7 +318,7 @@ export function amountsIn(text: string): Amount[] {
     const sign = Boolean(minus ?? minus2) || (Boolean(open) && close === ')') || close === '-';
     return {
       start: match.index + lead, end: match.index + match[0].length, text: match[0].trim(), number: number!, negative: sign,
-      symbol: symbol ?? after ?? null, money: Boolean(symbol ?? after) || /[.,]\d{2}$/.test(number!)
+      symbol: symbol ?? after ?? null, money: Boolean(symbol ?? after) || /[.,]\d{2}$/.test(number!) || (whole && WHOLE.test(number!))
     };
   });
 }
@@ -320,7 +333,28 @@ export function decimalMark(lines: Line[]): '.' | ',' | 'mixed' | null {
     if (POINT.test(number)) point = true;
     if (COMMA.test(number)) comma = true;
   }
-  return point && comma ? 'mixed' : point ? '.' : comma ? ',' : null;
+  return point && comma ? 'mixed' : point ? '.' : comma ? ',' : wholeAmounts(lines);
+}
+
+/** Currencies with three decimals, so "1.250" can be one and a quarter. */
+const THREE_DECIMALS = /\b(?:KWD|BHD|OMR|JOD|TND|LYD|IQD|[Dd]inars?|DINARS?|fils|baisa|millimes?)\b|\d\s?(?:K\.?D|B\.?D|J\.?D|D\.?T)\b|\b(?:K\.?D|B\.?D|J\.?D|D\.?T)\.?\s?\d{1,3}[.,]\d{3}(?!\d)/;
+/** The decimal mark of a document that prints its amounts in groups of three digits and never prints cents, such as "45.000" in rupiah. Null for all others. */
+export function wholeAmounts(lines: Line[]): '.' | ',' | null {
+  const marks = new Set<string>(), found = new Set<string>();
+  let rounded = 0, large = false;
+  for (const line of lines) for (const { text } of line.segments) {
+    if (THREE_DECIMALS.test(text)) return null;
+    for (const { number } of amountsIn(text)) {
+      if (/[.,](?:\d{1,2}|\d{4,})$|^0[.,]/.test(number)) return null;
+      if (!WHOLE.test(number)) continue;
+      for (const [mark] of number.matchAll(/[.,]/g)) marks.add(mark);
+      // "1.000" and "2.000" can be quantities.
+      if (/^\d{2}|[.,].*[.,]/.test(number)) large = true;
+      if (!found.has(number) && number.endsWith('00')) rounded++;
+      found.add(number);
+    }
+  }
+  return marks.size === 1 && large && found.size > 1 && rounded * 2 >= found.size ? (marks.has('.') ? ',' : '.') : null;
 }
 
 /** The number as JavaScript writes it, or null if the marks can have two meanings. */
