@@ -8,6 +8,7 @@ import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateL
 import type { Line, Page } from './pages.js';
 import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isIntro, isRegistration, isRivalName, letters, notName, sameBrand, withoutIntro } from './parties.js';
 import { tableHeader } from './table-header.js';
+import { checkPart, pairsOf } from './parts.js';
 import { checkTotal, rankTotals } from './totals.js';
 import { TOP, leadOf, rankNames } from './vendors.js';
 
@@ -158,12 +159,13 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     // A dash at the start of the next column, unless it is the sign of another number, as in "-$5.00".
     if (/^\s{2,}[-−–](?!\s?\d)/.test(withoutCurrency(after))) return true;
     [before, after] = [withoutCurrency(before.slice(last)).trimEnd(), withoutCurrency(after.slice(0, next)).trimStart()];
-    // Brackets can be in two columns, as in "(- | 45.00)". In "(incl. VAT 7.50)" they are around words.
-    if (/\)$/.test(amount.text) && !/\([^)]*\p{L}{2,}[^)]*$/u.test(before)) return true;
+    // Brackets can be in two columns, as in "(- | 45.00)". In "(incl. 6% VAT 7.50)" they are around words.
+    const words = /\([^)]*\p{L}{2,}[^)]*$/u, around = words.test(before) || words.test(segments[segment]!.text.slice(Math.max(0, amount.start - 80), amount.start));
+    if (/\)$/.test(amount.text) && !around) return true;
     // "(45.00 kr)" is negative. "(45.00 each)" and "(45.00 incl. VAT)" are not.
     const inside = /^[^)]*(?=\))/.exec(after)?.[0];
     if (/^\(/.test(amount.text) && !/\)$/.test(amount.text) && (inside === undefined || !/\p{L}{4,}|\b(?:ea|per|pcs?|hrs?|lbs?|kg|oz|ft|mo|yr|day|net|tax|vat|gst|hst|inc)\b/iu.test(inside))) return true;
-    if (/^\)/.test(after) && !/\([^)]*\p{L}{2,}[^)]*$/u.test(before)) return true;
+    if (/^\)/.test(after) && !around) return true;
     return /(?:^|[\s(])[-−–(]\s*(?:\p{L}{1,3}\.?)?$|\bcr\W*$|\bcredit\W*$/iu.test(before) || /^[-−–]\W*(?:$|\s{2})|\bcr\b/i.test(after) || /^\W*credit\b(?!\s*(?:cards?|terms?|sales?|purchases?)\b)/i.test(after);
   };
   /** What stands next to a total and can change its meaning, such as "credit" or "per month". The words are not in a list of harmless words. */
@@ -550,6 +552,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   const flow = amountFlow(outside, mark);
   let ranks: ReturnType<typeof rankTotals> | undefined;
   let shops: ReturnType<typeof rankNames> | undefined;
+  let pairs: ReturnType<typeof pairsOf> | undefined;
   /** A company such as "Alder Freight" is not the label of the freight. */
   const partyNames = schema.columns.filter(column => conceptOf([column.name, ...(column.aliases ?? [])], 'party')).flatMap(column => (raw.fields[column.name] ?? []).map(item => squash(item.value ?? '').toLowerCase())).filter(Boolean);
   const withoutNames = (text: string): string => partyNames.reduce((rest, name) => { const at = rest.toLowerCase().indexOf(name); return at < 0 ? rest : `${rest.slice(0, at)} ${rest.slice(at + name.length)}`; }, squash(text));
@@ -675,15 +678,20 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       return { place, label: label === 'balance' && balance && sameValue(balance.text, value, kind) ? 'due' : concept === 'total' && label === 'subtotal' && isLastNet(place) ? 'total' : label };
     });
     let place = places[0]!;
-    const printedAmount = concept === 'total' && kind === 'money' ? amountsIn(value)[0] : undefined;
+    const printedAmount = kind === 'money' ? amountsIn(value)[0] : undefined;
     const whole = printedAmount && /^\d+$/.test(printedAmount.number) ? Number(printedAmount.number) : null;
-    const amount = concept === 'total' && kind === 'money' ? flow.valueAt(place) ?? whole : null;
+    const amount = kind === 'money' && ['total', 'subtotal', 'tax'].includes(concept ?? '') ? flow.valueAt(place) ?? whole : null;
     // The arithmetic of a receipt can prove a total that has no clear label, or show that it is another amount.
-    const proof = amount === null ? undefined : checkTotal(ranks ??= rankTotals(outside, mark), amount);
+    const proof = amount === null || concept !== 'total' ? undefined : checkTotal(ranks ??= rankTotals(outside, mark), amount);
     if (proof === 'other') return refuse('conflict', 'The other amounts of the document show another total.');
     const proven = proof === 'proven', best = ranks?.[0];
+    // The total proves its subtotal and its tax, also if their labels are damaged or stand on the next line.
+    const part = amount !== null && (concept === 'subtotal' || concept === 'tax') ? checkPart(pairs ??= partsOfTotal(), concept, amount) : undefined;
+    if (part === 'other') return refuse('conflict', `The other amounts of the document show another ${concept}.`);
+    const settled = part === 'proven' ? labeled.find(item => item.label === concept)?.place ?? places.find(item => !signApart(item, amountsIn(lines[item.index]!.segments[item.segment]!.text).find(other => other.start === item.start)!)) : undefined;
 
-    if (kind === 'party') {
+    if (settled) place = settled;
+    else if (kind === 'party') {
       const other = concept === 'vendor' ? 'customer' : 'vendor';
       const named = labeled.filter(({ place, label }) => accepts(concept!).includes(label ?? '') && labelFor(outside, place.index, place.segment, place.start, kind, true) === label);
       // "Checks payable to Alder Electric LLC" does not cut the name "Alder Electric" at the top.
@@ -862,6 +870,12 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       if (found && !settles(index, plain ? Number(plain) : null)) return found;
     }
     return undefined;
+  }
+
+  /** The amounts that add up to the total, if the document has a clear one. */
+  function partsOfTotal(): ReturnType<typeof pairsOf> {
+    const [first] = ranks ??= rankTotals(outside, mark);
+    return first && first.value > 0 && (checkTotal(ranks, first.value) || first.label) ? pairsOf(outside, mark, first.value) : [];
   }
 
   /** True for the company behind or below "Owned by" or "Operated by". */

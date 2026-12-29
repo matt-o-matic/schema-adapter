@@ -41,7 +41,7 @@ const MOST = 400;
 const REACH = 9;
 
 /** All values are whole cents. */
-interface Amount { line: number; value: number; concept: string | null; bare: boolean; total: boolean; sub: boolean; saved: boolean; excluded: boolean; change: boolean; shifted: boolean; due: boolean; cash: boolean; card: boolean; round: boolean; near: boolean; amount: boolean; unit: boolean; tip: boolean; paid: boolean; given: boolean; above: boolean }
+export interface Amount { words: string; line: number; value: number; concept: string | null; bare: boolean; total: boolean; sub: boolean; saved: boolean; excluded: boolean; change: boolean; shifted: boolean; due: boolean; cash: boolean; card: boolean; round: boolean; near: boolean; amount: boolean; unit: boolean; tip: boolean; paid: boolean; given: boolean; above: boolean }
 interface Payment { cash: boolean; given: number; back: number; total: number; at: number; from: number }
 
 export interface Candidate {
@@ -65,7 +65,7 @@ function farLabel(lines: Line[], index: number, label: number): boolean {
   return Math.abs(label - index) > 1 || (label < index && (/\p{L}{3}/u.test(lines[index]!.text) || (lines[index]!.text.match(/\d+(?:[.,]\d+)*/g)?.length ?? 0) > 2));
 }
 
-function amountsOf(lines: Line[], mark: '.' | ',' | 'mixed' | null): Amount[] {
+export function amountsOf(lines: Line[], mark: '.' | ',' | 'mixed' | null): Amount[] {
   // "Total 2545" has no cents. In a receipt that prints no cents at all, the last whole number of a line can be an amount.
   const bareDocument = !lines.some(line => line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)));
   const found = lines.flatMap((line, index) => {
@@ -98,7 +98,7 @@ function amountsOf(lines: Line[], mark: '.' | ',' | 'mixed' | null): Amount[] {
     const saved = SAVED.test(words) || PRIZE.test(behind) || (item.bare && item.concept !== null && SAVED.test(wordsAt(item.line - 1)));
     const [excluded, sub] = [EXCLUDED.test(words), SUB.test(words)];
     return {
-      ...item, saved, excluded, sub,
+      ...item, words, saved, excluded, sub,
       total: (TOTALS.has(item.concept ?? '') && !item.far && !saved && !excluded && !sub && !GIVEN.test(words)) || (!saved && !excluded && !sub && item.concept === null && DAMAGED.test(words)) || (item.concept === 'count' && cents && /total/i.test(words) && !saved && !excluded) || /^\W*due\W*$/i.test(words) || (/\b(?:amount|amt)\b.*\bincl/i.test(words) && !/\btax\s*amount/i.test(words)) || DUE.test(words),
       amount: AMOUNT.test(words) && !/tax|gst|vat|change|tip|discount|cash/i.test(words), near: item.bare && item.concept === null && around.some(text => /total|amount|due/i.test(text) && !SUB.test(text) && !SAVED.test(text)),
       change: around.some(text => CHANGE.test(text)), shifted: CASH.test(words) && CHANGE.test(wordsAt(item.line + 1)), due: /\b(?:due|payable|a\s+pa\p{L}ar|da\s+pagare|[àa]\s+payer|zu\s+zahlen|te\s+betalen)(?!\p{L})/iu.test(words) || DUE.test(words), cash: around.some(text => CASH.test(text)), card: !saved && around.some(text => CARD.test(text)),
@@ -110,7 +110,7 @@ function amountsOf(lines: Line[], mark: '.' | ',' | 'mixed' | null): Amount[] {
   if (!list.some(item => item.total)) for (const [at, item] of list.entries()) if (item.given && !list.slice(at + 1, at + 4).some(other => other.change && other.value !== 0)) item.total = true;
   for (const [at, item] of list.entries()) if (item.total && item.paid && list.slice(at + 1, at + 4).some(other => other.change && other.value !== 0 && values.has(item.value - Math.abs(other.value)))) { item.total = false; item.cash = true; }
   // "Capital" on the line above an amount. "23.00 | 4.88 | 1.12" has a tax rate in front of its base and its tax.
-  const isRate = (at: number): boolean => { const [rate, base, tax] = [list[at]!, list[at + 1], list[at + 2]]; return tax !== undefined && rate.value > 0 && rate.value <= 3000 && base!.line === rate.line && tax.line === rate.line && tax.value > 0 && Math.abs(base!.value * rate.value / 10000 - tax.value) <= 1; };
+  const isRate = (at: number): boolean => { const [rate, base, tax] = [list[at]!, list[at + 1], list[at + 2]]; return tax !== undefined && rate.value > 0 && rate.value <= 3000 && rate.value % 25 === 0 && base!.line === rate.line && tax.line === rate.line && tax.value > 0 && Math.abs(base!.value * rate.value / 10000 - tax.value) <= 1; };
   return list.filter((item, at) => !(item.bare && item.concept === null && REGISTERED.test(wordsAt(item.line - 1))) && !isRate(at));
 }
 

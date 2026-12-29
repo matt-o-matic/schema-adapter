@@ -180,3 +180,38 @@ test('a name over more than one line, with other marks, or behind "Welcome to" i
   assert.equal(await name('Harbor Kitchen\n12 Main Street', 'Harbor Kitchen 12 Main Street'), null);
   assert.equal(await name('Harbor Kitchen\n12 Main Street\nSpecial Soup', 'Harbor Kitchen Special Soup'), null);
 });
+
+const FOOD = 'Harbor Kitchen\nSoup | 8.00\nBread | 4.50\nTea | 2.50\n';
+
+test('the total proves its subtotal and its tax, if their labels are damaged, missing or one line away', async () => {
+  const taxes = [
+    // The word for the tax is joined to a rate or another word, is in another language, or is not known.
+    [`${FOOD}Subtotal | 15.00\nT=XXTAX7.0000%on$15.00 | 1.05\nTotal | 16.05`, '1.05'], [`${FOOD}Subtotal | 15.00\nSLSTAX | 1.05\nTotal | 16.05`, '1.05'],
+    [`${FOOD}Subtotal | 15.00\nPajak Resto 10% | 1.50\nTotal | 16.50`, '1.50'], [`${FOOD}Subtotal | 15.00\nCity | 1.05\nTotal | 16.05`, '1.05'],
+    // The labels stand one line above their amounts.
+    [`${FOOD}Subtotal | Tax\n15.00 | 1.05\n16.05\nTotal`, '1.05'], [`${FOOD}Subtotal | 15.00 1.05\nTax | 16.05\nTotal | 16.05`, '1.05'],
+    // A row of a table of rates, and a service charge between the two.
+    [`${FOOD}Total | 15.00\nCash | 15.00\nRate | Net | VAT | Gross\n20% | 12.50 | 2.50 | 15.00`, '2.50'],
+    [`${FOOD}Subtotal | 15.00\nService 10% | 1.50\nGovt.tax 6% | 0.99\nTotal | 17.49`, '0.99'],
+    // The total includes the tax.
+    [`${FOOD}Total | 15.00\nGSTINCLUDEDINTOTAL | 1.36`, '1.36'], [`${FOOD}Total | 15.00\n(Inclusive 6% GST: 0.85)`, '0.85'],
+    // The total is rounded.
+    [`${FOOD}Subtotal | 15.00\nGovttax 7% | 1.05\nTTL | 16.05\nRounding | -0.05\nTotal | 16.00`, '1.05'],
+    ['Warung Damai\nSoto | 12,455\nTeh | 8,000\nSubtotal | 20,455\nPB1 10% | 2,046\nTotal | 22,500\nTunai | 22,500', '2,046']
+  ];
+  assert.deepEqual(await wrong('pass', 'tax', taxes), []);
+  assert.deepEqual(await wrong('review', 'tax', [
+    [taxes[0][0], '2.50', '15.00'], [taxes[4][0], '16.05', '15.00'], [taxes[5][0], '16.05'], [taxes[7][0], '1.50'],
+    // The amount beside the tip and the service, and an item that adds up to the total by chance.
+    [`${FOOD}Subtotal | 15.00\nTip | 2.00\nTotal | 17.00`, '2.00'], ['Harbor Kitchen\nSoup | 8.00\nTea | 2.00\nTotal | 10.00', '2.00']
+  ]), []);
+  assert.deepEqual(await wrong('pass', 'subtotal', [
+    [`${FOOD}15.00\nTax | 1.05\nTotal | 16.05`, '15.00'], [`${FOOD}SVBTOTL | 15.00\nTax | 1.05\nTotal | 16.05`, '15.00'], [`${FOOD}Net sales | 15.00\nTax 7% | 1.05\nTotal | 16.05`, '15.00'],
+    [`${FOOD}Subtotal | 15.00 1.05\nTax | 16.05\nTotal | 16.05`, '15.00'],
+    ['Warung Damai\nSoto | 12,455\nTeh | 8,000\nTotal | 20,455\nPajak 10% | 2,046\nGrand Total | 22,501\nTunai | 22,501', '20,455']
+  ]), []);
+  assert.deepEqual(await wrong('review', 'subtotal', [
+    // The label shows the amount before the discount, and the sum is another one.
+    [`${FOOD}Subtotal | 15.00\nLoyalty | -5.00\nTax | 0.70\nTotal | 10.70`, '10.00', '0.70'], [`${FOOD}15.00\nSubtotal | 1.05\nTax | 16.05\nTotal`, '1.05', '16.05']
+  ]), []);
+});
