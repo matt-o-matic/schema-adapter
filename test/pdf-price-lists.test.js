@@ -232,3 +232,45 @@ test('keeps the last second line of a list, and a name with one word that stands
   const [table] = await read(rows.flatMap(([code, name, more, price], index) => [...line(120 + index * 30, [50, 120, 360], [code, name, price], 9), ['t', 120, 130 + index * 30, more, 7, true]]));
   assert.deepEqual(cells(table), rows.map(([code, name, more, price]) => [code, `${name} ${more}`, price]));
 });
+
+test('puts a long name in the column where it starts, and keeps the table together over a note in a drawn row', async () => {
+  const xs = [50, 220, 390, 450], text = [54, 224, 420];
+  const rows = [['Nitrogen dioxide in air', '', '174'], ['', 'tube sampler', '13'], ['Solvents and other volatile compounds in air, with desorption', '', '131'], ['', 'active carbon', '8'], ['', 'synthetic carbon', '11'], ['', 'silica gel', '11'], ['Volatile compounds in industry, from 1 to 3 compounds', '', '165']];
+  const more = [['Metals in samples of air and of materials, one metal', '', '85'], ['', 'wipe', '4'], ['', 'cyclone', '11']];
+  const [table, ...others] = await read([
+    ...ruled(xs, [100, 120]), ...line(113, [54, 224, 394], ['Analysis', 'Sampler', 'Price']), ...rows.flatMap((row, index) => line(134 + index * 18, text, row)),
+    // A row of the table with a border around it holds the title of a part and a long note.
+    ...ruled([50, 390, 450], [256, 294]), ['t', 54, 267, 'Metals', 9, true], ['t', 54, 278, 'The elements are to be chosen from this list: Ag, As, Al, B, Ba, Be, Bi, Ca, Cd, Ce, Co, Cr, Cs, Cu, Fe, Ga, Hg', 6], ['t', 54, 286, 'Li, Mg, Mn, Mo, Ni, Pb, Sb, Se, Sn, Te, Th, Ti, Tl, U, V, W, Y and Zn. Ask us for all the other elements that you need.', 6],
+    ...more.flatMap((row, index) => line(308 + index * 18, text, row))
+  ]);
+  assert.equal(others.length, 0);
+  assert.deepEqual(table.columns.slice(0, 3), ['Analysis', 'Sampler', 'Price']);
+  assert.deepEqual(cells(table).filter(row => row[2]).map(row => row.slice(0, 3)), [...rows, ...more]);
+});
+
+test('does not join a paragraph over a list, or a subtitle on the line of a row, to a name', async () => {
+  const xs = [58, 120, 280], part = (y, title, note, rows) => [['t', 50, y, title, 8, true], ...note.map((text, index) => ['t', 50, y + 14 * (index + 1), text]), ...rows.flatMap((row, index) => line(y + 14 * (note.length + index + 1), xs, row))];
+  const legs = [['90.3083', 'Leg 570x870 mm', '617.00'], ['90.3085', 'Leg 770x870 mm', '663.00'], ['90.3088', '570x660 mm', '712.00']], bars = [['90.3013', '1120 mm', '299.00'], ['90.3021', '1520 mm', '345.00']];
+  const [list] = await read([
+    ...part(100, 'Leg with a brace', ['To be put on a rail or on the wall. A', '30x30 leg with a fixed height.'], legs), ...part(200, 'Metal bar', ['Made in 50x30 or in a profile for a', 'chest of drawers.'], bars)
+  ]);
+  assert.deepEqual(cells(list).filter(row => row[2]).map(row => row.slice(0, 3)), [...legs, ...bars]);
+
+  // All lines of this list have the same distance. "Analyst" leaves space for the next word, so the next line is not a part of it.
+  const at = [50, 90, 200, 260, 320], rows = [['', '', 'Slide', '$5.55', 'Counterstain with two solutions'], ['', '', 'Slide', '$6.88', 'Cover'], ['21.', 'Testing', '', '', 'MEMBERS'], ['', '', 'Hour', '$90', 'Senior scientist'], ['', '', 'Hour', '$68', 'Analyst'], ['', '', '', '', 'NOT MEMBERS'], ['', '', 'Hour', '$99', 'Senior scientist'], ['', '', 'Hour', '$75', 'Analyst'], ['', '', 'Hour', '$60', 'Advice']];
+  const [rates] = await read([
+    ...line(110, [90, 200], ['Name of', 'Rates']), ['l', 190, 113, 480, 113], ...line(120, at, ['No.', 'Study', 'Basis', 'Amount', 'Service']), ['l', 45, 123, 480, 123], ...rows.flatMap((row, index) => line(134 + index * 10, at, row))
+  ]);
+  assert.deepEqual(rates.columns.slice(0, 5), ['No.', 'Name of Study', 'Rates Basis', 'Amount', 'Service']);
+  assert.deepEqual(cells(rates).filter(row => row[3]).map(row => row[4]), ['Counterstain with two solutions', 'Cover', 'Senior scientist', 'Analyst', 'Senior scientist', 'Analyst', 'Advice']);
+});
+
+test('reads the names at the open side of a table if its outer lines are longer than the others', async () => {
+  const text = [175, 325, 405, 485], groups = [['Chrome', '6170029', 'GB4121', '191.00'], ['White', '6170031', 'GB4122', '309.00'], ['Black', '6170099', 'GB4123', '312.00'], ['Brass', '6170100', 'GB4124', '320.00']];
+  const [table] = await read([
+    ['l', 60, 120, 540, 120], ...[150, 180, 210].map(y => ['l', 170, y, 540, y]), ['l', 60, 240, 540, 240], ...[320, 400, 480, 540].map(x => ['l', x, 100, x, 240]),
+    ...line(114, text, ['', 'Number', 'Code', 'Price']), ...groups.flatMap((row, index) => line(139 + index * 30, text, row)), ['t', 80, 165, '155'], ['t', 110, 172, '340']
+  ]);
+  assert.deepEqual(table.columns.slice(1), ['Number', 'Code', 'Price']);
+  assert.deepEqual(cells(table), groups);
+});
