@@ -15,8 +15,9 @@ Error.stackTraceLimit = 0;
 
 type MappingInput = { schema: TableSchema; table: Table; fields: Record<string, SuggestedField> };
 
-async function extract({ bytes, format, limits, headerRows }: { bytes: Uint8Array; format: string; limits: Limits; headerRows?: HeaderRows }) {
-  const { tables: direct, heads, ...document } = await convert({ bytes, format, limits });
+async function extract({ bytes, format, limits, headerRows, withPieces }: { bytes: Uint8Array; format: string; limits: Limits; headerRows?: HeaderRows; withPieces?: boolean }) {
+  const { tables: direct, heads, ...document } = await convert({ bytes, format, limits, withPieces });
+  let single: RawTable[] = [];
   let raw: RawTable[] = direct;
   let listReason: string | null = null;
   if (format === 'json') {
@@ -33,8 +34,10 @@ async function extract({ bytes, format, limits, headerRows }: { bytes: Uint8Arra
       if (head.ends?.length) table.sectionEnds = head.ends;
       next += 1;
     }
-    checkTableLimits(found.map(table => ({ ...table, kind: 'document' as const })), limits);
-    raw = joinPages(found.map(table => ({ ...table, kind: 'document' as const })));
+    raw = found.map(table => ({ ...table, kind: 'document' as const }));
+    checkTableLimits(raw, limits);
+    if (withPieces) single = raw;
+    raw = joinPages(raw);
     // The text layer of a scan is a guess of the scanner.
     const scanned = new Set<number | null | undefined>(document.scannedPages);
     raw = raw.map(table => [table.page, ...table.pages ?? []].some(page => scanned.has(page)) ? { ...table, review: SCAN_REVIEW } : table);
@@ -45,7 +48,7 @@ async function extract({ bytes, format, limits, headerRows }: { bytes: Uint8Arra
     }
   }
   const built = buildTables(raw, headerRows);
-  return { ...document, ...built, found: built.tables.length + built.skipped.length, listReason };
+  return { ...document, ...built, found: built.tables.length + built.skipped.length, listReason, single };
 }
 
 const tasks: Record<string, (input: any) => unknown> = {

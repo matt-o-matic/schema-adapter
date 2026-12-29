@@ -3,10 +3,11 @@
 import { eachPdfImage, toPng } from './convert/images.js';
 import type { LoadedFile } from './read.js';
 
-export interface PageImageOptions { deadline: number; concurrency: number; signal?: AbortSignal }
+/** With `side`, a PDF page is drawn as one picture with that many pixels on its longer side. */
+export interface PageImageOptions { deadline: number; concurrency: number; side?: number; signal?: AbortSignal }
 
 /** Calls `handle` once for each page. Returns the pages that have no image, or an image that could not be decoded. */
-export async function eachPageImage(file: LoadedFile, pages: number[], { deadline, concurrency, signal }: PageImageOptions, handle: (page: number, pngs: Uint8Array[]) => Promise<void>): Promise<{ missing: number[]; incomplete: number[] }> {
+export async function eachPageImage(file: LoadedFile, pages: number[], { deadline, concurrency, side, signal }: PageImageOptions, handle: (page: number, pngs: Uint8Array[]) => Promise<void>): Promise<{ missing: number[]; incomplete: number[] }> {
   if (file.format !== 'pdf') {
     await handle(1, [await toPng(file.bytes)]);
     return { missing: [], incomplete: [] };
@@ -26,7 +27,7 @@ export async function eachPageImage(file: LoadedFile, pages: number[], { deadlin
   };
   try {
     const incomplete: Set<number> = await eachPdfImage(file.bytes, {
-      pages, deadline, signal,
+      pages, side, deadline, signal,
       onImage: async ({ page, png }: { page: number; png: Uint8Array }) => {
         if (current?.page !== page) await flush();
         seen.add(page);

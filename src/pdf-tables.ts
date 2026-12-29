@@ -2225,3 +2225,64 @@ export function pageToMarkdown(items: TextItem[], previous: { header: string; wi
 export function pageLines(items: TextItem[]): Segment[][] {
   return groupLines(toFragments(items)).map(line => line.segments.map(({ text, x0, x1 }) => ({ text: text.replace(/\s+/g, ' '), x0, x1 })));
 }
+
+/** A piece of text on a page. A reader tells by its number which cell it belongs to. `y0` is the upper edge, from the top of the page. */
+export interface Piece { id: number; text: string; x0: number; x1: number; y0: number; y1: number; turned?: boolean }
+/** A drawn line: its place, and the parts of it that are drawn. */
+export interface Drawn { at: number; parts: [from: number, to: number][] }
+/** The pieces of a page in lines from top to bottom, and the turned texts as the last line. `across` and `down` are the drawn lines and the edges of shades. */
+export interface PagePieces { page: number; width: number; height: number; lines: Piece[][]; across: Drawn[]; down: Drawn[] }
+
+/** A page with more drawn lines than this is a drawing, and only the longest ones are kept. */
+const MOST_DRAWN = 120;
+
+/** The drawn lines at almost the same place are one line. Short marks are left out. */
+function drawnLines(rules: Rule[], place: (at: number) => number): Drawn[] {
+  const lines: Drawn[] = [];
+  for (const { at, from, to } of rules.map(rule => ({ ...rule, at: place(rule.at) })).filter(({ from, to }) => to - from >= 8).sort((a, b) => a.at - b.at || a.from - b.from)) {
+    const line = lines.at(-1);
+    if (line && at - line.at <= 1.5) line.parts.push([from, to]); else lines.push({ at, parts: [[from, to]] });
+  }
+  for (const line of lines) {
+    const parts: [number, number][] = [];
+    for (const [from, to] of line.parts.sort((a, b) => a[0] - b[0])) {
+      const last = parts.at(-1);
+      if (last && from <= last[1] + 3) last[1] = Math.max(last[1], to); else parts.push([from, to]);
+    }
+    line.parts = parts;
+  }
+  const length = ({ parts }: Drawn): number => parts.reduce((sum, [from, to]) => sum + to - from, 0);
+  const least = lines.length > MOST_DRAWN ? lines.map(length).sort((a, b) => b - a)[MOST_DRAWN]! : 0;
+  return lines.filter(line => length(line) > least);
+}
+
+/** Programs can put a whole row in one text, with many spaces between its cells. */
+function cutAtWideSpaces(fragment: Fragment): Fragment[] {
+  if (!/\S\s{2,}\S/.test(fragment.text)) return [fragment];
+  const width = (fragment.x1 - fragment.x0) / fragment.text.length;
+  return [...fragment.text.matchAll(/\S+(?:\s\S+)*/g)].map(({ 0: text, index }) => ({ ...fragment, text, x0: fragment.x0 + index * width, x1: fragment.x0 + (index + text.length) * width }));
+}
+
+/** Text with letters and without digits. */
+const isWords = (text: string): boolean => /\p{L}/u.test(text) && !/\d/.test(text);
+
+/** The text of a page in numbered pieces. A piece ends at a gap that is wider than a space, where the font changes, and at a space beside a number. */
+export function pagePieces(items: TextItem[], page: number, width: number, height: number, rules: PageRules = NO_RULES): PagePieces {
+  const printed = toFragments(items), copies = findCopies(printed);
+  let id = 0;
+  const lines = groupLines(clip(printed.filter(fragment => !copies.has(fragment))).flatMap(cutAtWideSpaces)).map(({ fragments }) => {
+    const pieces: (Piece & { h: number })[] = [];
+    let last: Fragment | null = null;
+    for (const fragment of fragments) {
+      const piece = pieces.at(-1), gap = last ? fragment.x0 - last.x1 : Infinity;
+      const joins = last && piece && gap > fragment.h * -0.5 && (touches(last, fragment, piece.h) || (gap <= fragment.h * 0.35 && fragment.font === last.font && isWords(fragment.text) && isWords(last.text)));
+      if (joins) { piece.text += (touches(last!, fragment, piece.h) ? '' : ' ') + fragment.text; piece.x1 = Math.max(piece.x1, fragment.x1); piece.y0 = Math.min(piece.y0, height - fragment.y - fragment.h * 0.75); }
+      else pieces.push({ id: 0, text: fragment.text, x0: fragment.x0, x1: fragment.x1, y0: height - fragment.y - fragment.h * 0.75, y1: height - fragment.y + fragment.h * 0.2, h: fragment.h });
+      last = fragment;
+    }
+    return pieces.map(({ h, ...piece }): Piece => ({ ...piece, id: ++id }));
+  });
+  const turned = turnedTexts(items).map(({ text, at, top, bottom, h }): Piece => ({ id: ++id, text, x0: at - h / 2, x1: at + h / 2, y0: height - top, y1: height - bottom, turned: true }));
+  const upsideDown = (line: Drawn): Drawn => ({ at: line.at, parts: line.parts.map(([from, to]): [number, number] => [height - to, height - from]).reverse() });
+  return { page, width, height, lines: turned.length ? [...lines, turned] : lines, across: drawnLines(rules.across, y => height - y), down: drawnLines(rules.down, x => x).map(upsideDown) };
+}

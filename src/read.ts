@@ -5,7 +5,10 @@ import { AdapterError, throwIfAborted } from './errors.js';
 import { resolveLimits } from './limits.js';
 import { runTask } from './pool.js';
 import { readImageTables, requireConsent, type ReadImages } from './image-tables.js';
-import { buildTables, type HeaderRows } from './tables.js';
+import { SCAN_REVIEW } from './lists.js';
+import { readPageTables, type ReadPages } from './page-reader.js';
+import type { PagePieces } from './pdf-tables.js';
+import { buildTables, checkTableLimits, joinPages, type HeaderRows, type RawTable } from './tables.js';
 import type { Limits, Table } from './types.js';
 
 /** A path, or the bytes of an upload with its file name. */
@@ -20,6 +23,8 @@ export interface ReadOptions {
   ocr?: boolean;
   /** Reads tables from images and scanned pages with a provider. Every value needs a review. */
   readImages?: ReadImages;
+  /** Reads the tables of PDF pages with text together with a provider. The provider tells what belongs together, and every value comes from the text of the file. */
+  readPages?: ReadPages;
   signal?: AbortSignal;
 }
 
@@ -66,17 +71,22 @@ export interface Extracted {
   listReason: string | null;
   /** How many tables the file has, with the ones that were left out. */
   found: number;
+  /** With `withPieces`: the tables of each PDF page before they are joined, the numbered text of the pages, and the scans with a text layer. */
+  single: RawTable[];
+  pieces: PagePieces[];
+  scannedPages: number[];
 }
 
-export const extractFile = (file: LoadedFile, limits: Limits, options: Pick<ReadOptions, 'headerRows' | 'signal'>): Promise<Extracted> =>
-  runTask<Extracted>('extract', { bytes: file.bytes, format: file.format, limits, headerRows: options.headerRows }, { timeoutMs: limits.timeoutMs, maxMemoryMb: limits.maxMemoryMb, signal: options.signal });
+export const extractFile = (file: LoadedFile, limits: Limits, options: Pick<ReadOptions, 'headerRows' | 'readPages' | 'signal'>): Promise<Extracted> =>
+  runTask<Extracted>('extract', { bytes: file.bytes, format: file.format, limits, headerRows: options.headerRows, withPieces: Boolean(options.readPages) }, { timeoutMs: limits.timeoutMs, maxMemoryMb: limits.maxMemoryMb, signal: options.signal });
 
 const list = (pages: number[]): string => pages.length > 12 ? `${pages.slice(0, 12).join(', ')} and ${pages.length - 12} more` : pages.join(', ');
 
-/** Reads a file into tables. Everything runs on this computer, unless you pass `readImages`. */
+/** Reads a file into tables. Everything runs on this computer, unless you pass `readImages` or `readPages`. */
 export async function readDocument(input: FileInput, options: ReadOptions = {}): Promise<DocumentResult> {
   const limits = resolveLimits(options.limits);
   if (options.readImages) requireConsent(options.readImages.provider, options.readImages.sendDocument);
+  if (options.readPages) requireConsent(options.readPages.provider, options.readPages.sendDocument);
   throwIfAborted(options.signal);
   const file = await loadFile(input, limits);
   const warnings: string[] = [];
@@ -88,6 +98,17 @@ export async function readDocument(input: FileInput, options: ReadOptions = {}):
     markdown = extracted.markdown;
     warnings.push(...extracted.warnings);
     imagePages = extracted.blankPages;
+  }
+  if (options.readPages && extracted?.pieces.length) {
+    const read = await readPageTables(file, extracted.pieces, extracted.single, limits, options.readPages, options.signal);
+    if (read.tables) {
+      checkTableLimits(read.tables, limits);
+      const scanned = new Set<number | null | undefined>(extracted.scannedPages);
+      const joined = joinPages(read.tables.map(table => scanned.has(table.page) ? { ...table, review: SCAN_REVIEW } : table));
+      const built = buildTables(joined, options.headerRows);
+      extracted = { ...extracted, ...built, found: built.tables.length + built.skipped.length };
+    }
+    warnings.push(...read.warnings);
   }
   const tables = [...extracted?.tables ?? []];
   const skipped = [...extracted?.skipped ?? []];

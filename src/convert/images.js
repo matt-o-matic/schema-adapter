@@ -27,21 +27,22 @@ export async function toPng(input, { raw, rotate = 0 } = {}) {
 let turn = Promise.resolve();
 
 /**
- * Calls `onImage({ page, png })` for each image on the given PDF pages, one at a time.
+ * Calls `onImage({ page, png })` for each image on the given PDF pages, one at a time. With `side`
+ * it gives a picture of each whole page instead, with that many pixels on the longer side.
  * Returns the pages that have an image which could not be passed on.
  */
-export async function eachPdfImage(bytes, { pages, deadline, signal, onImage }) {
+export async function eachPdfImage(bytes, { pages, side = 0, deadline, signal, onImage }) {
   const before = turn;
   let done;
   turn = new Promise(resolve => { done = resolve; });
   try {
     await before;
     if (signal?.aborted) throw new AdapterError('ABORTED', 'The work was canceled.');
-    return await runChild(bytes, { pages, deadline, signal, onImage });
+    return await runChild(bytes, { pages, side, deadline, signal, onImage });
   } finally { done(); }
 }
 
-function runChild(bytes, { pages, deadline, signal, onImage }) {
+function runChild(bytes, { pages, side, deadline, signal, onImage }) {
   return new Promise((resolve, reject) => {
     // The child gets only what Node needs to start. It has no keys from the environment.
     const keep = ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR'];
@@ -80,6 +81,6 @@ function runChild(bytes, { pages, deadline, signal, onImage }) {
       else if (message.type === 'memory') settle(new AdapterError('LIMIT_EXCEEDED', 'The scanned pages need more than 1 GB of memory.'));
       else settle(new AdapterError('INVALID_FILE', 'The scanned pages could not be read.'));
     });
-    child.send({ type: 'start', workerData: { bytes: Uint8Array.from(bytes), pages, maxImagesPerPage: MAX_IMAGES_PER_PAGE, minPixels: MIN_PAGE_IMAGE_PIXELS, maxImagePixels: MAX_PIXELS } });
+    child.send({ type: 'start', workerData: { bytes: Uint8Array.from(bytes), pages, side, maxImagesPerPage: MAX_IMAGES_PER_PAGE, minPixels: MIN_PAGE_IMAGE_PIXELS, maxImagePixels: MAX_PIXELS } });
   });
 }

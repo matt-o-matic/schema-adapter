@@ -8,6 +8,7 @@ export type { MovedRecord } from './run.js';
 export type { HeaderRows } from './tables.js';
 export type * from './types.js';
 export type { ReadImages } from './image-tables.js';
+export type { ReadPages } from './page-reader.js';
 export { extractRecords, type ExtractOptions, type ExtractProgress, type ExtractResult, type ExtractedRecord } from './documents/extract.js';
 export type { FailedPart, PageRole, PageUse } from './documents/split.js';
 export type { Assume, RecordReview, ReviewReason, TotalResult, ValueSource } from './documents/verify.js';
