@@ -124,14 +124,55 @@ function copiesOf(names: Cell[]): number {
   return 1;
 }
 
-/** Puts lists that stand side by side one below the other: first all rows of the left list, and then the rows of the next one. */
-function splitCopies(table: Built): Built {
-  const copies = copiesOf(table.names), width = table.names.length / copies;
+/**
+ * Puts lists that stand side by side one below the other: first all rows of the left list, and then the
+ * rows of the next one. `labels` are the titles of the lists.
+ */
+function splitCopies(table: Built, copies = copiesOf(table.names), labels: Cell[] = []): Built {
+  const width = table.names.length / copies;
   if (copies === 1) return table;
   const names = table.names.slice(0, width).map((name, at) => ({ parts: Array.from({ length: copies }, (_, copy) => table.names[at + copy * width]!.parts).flat(), text: name.text }));
-  const rows = Array.from({ length: copies }, (_, copy) => table.rows.map(row => row.length === 1 ? row : row.slice(copy * width, (copy + 1) * width)).filter(row => row.some(({ parts }) => parts.length))).flat();
+  const rows = Array.from({ length: copies }, (_, copy) => {
+    const own = table.rows.map(row => row.length === 1 ? row : row.slice(copy * width, (copy + 1) * width));
+    // A shorter list ends before the last row. A cell that goes down over the rows beside the longer list is no row.
+    const isRow = (row: Cell[], at: number): boolean => row.some(({ parts }, column) => parts.some(({ piece, from }) => !own[at - 1]?.[column]?.parts.some(above => above.piece === piece && above.from === from)));
+    return [...(labels[copy] ? [[labels[copy]]] : []), ...own.filter(isRow)];
+  }).flat();
   return { ...table, names, rows };
 }
+
+const isSame = (a: Part, b?: Part): boolean => a.piece === b?.piece && a.from === b.from && a.to === b.to;
+const sameParts = (a: Part[], b: Part[]): boolean => a.length === b.length && a.every((part, at) => isSame(part, b[at]));
+
+/** The label that all these names have in front, such as the name of a product over all columns of its list. `rest` are the names without it. */
+function labelOver(names: Cell[]): { label: Cell; rest: Cell[] } | null {
+  const some = names.filter(({ parts }) => parts.length), first = some[0]?.parts ?? [];
+  const size = first.findIndex((part, at) => !some.every(({ parts }) => isSame(part, parts[at])));
+  if (some.length < 2 || size < 1 || some.some(({ parts }) => parts.length === size)) return null;
+  const cell = (parts: Part[]): Cell => ({ parts, text: joinParts(parts) });
+  return { label: cell(first.slice(0, size)), rest: names.map(({ parts }) => cell(parts.slice(size))) };
+}
+
+/**
+ * A label over all columns of a list is its title. Lists that stand side by side can have the same
+ * names below their own labels.
+ */
+function splitLabels(table: Built): Built {
+  const { names, rows, title } = table;
+  const over = names.every(({ parts }) => parts.length) ? labelOver(names) : null;
+  if (over) return { ...table, title: { parts: [...title.parts, ...over.label.parts], text: `${title.text} ${over.label.text}`.trim() }, names: over.rest };
+  for (let width = 2; width <= names.length / 2; width++) {
+    if (names.length % width) continue;
+    const lists = Array.from({ length: names.length / width }, (_, copy) => labelOver(names.slice(copy * width, (copy + 1) * width)));
+    if (!lists.every(list => list?.rest.every(({ text }, at) => text === lists[0]?.rest[at]!.text))) continue;
+    // The prices of two years under the same names are one record, because nothing else tells the rows apart.
+    if (new Set(kindsOf(names.slice(0, width), rows)).size > 1) return splitCopies({ ...table, names: lists.flatMap(list => list!.rest) }, lists.length, lists.map(list => list!.label));
+  }
+  return table;
+}
+
+/** If titles divide a table, the title over it is the title of its first rows. */
+const titleOfFirstRows = (table: Built): Built => table.title.parts.length && table.rows.length && table.rows[0]!.length > 1 && table.rows.some(row => row.length === 1) ? { ...table, rows: [[table.title], ...table.rows] } : table;
 
 const MOST_PROBLEMS = 12;
 /** The reasons for the next question. */
@@ -171,6 +212,9 @@ export function buildPage(answer: PageAnswer, page: PagePieces): Checked {
     const cells = rows.map((row, at) => row.map((cell, column) => cellOf(cell, `${table}, row ${at + 1}, entry ${column + 1}`)));
     const places = placesOf(names, cells);
     const built = cells.map((row, at) => {
+      // Some answers give blanks after a title, or the title in each column.
+      const [first] = row;
+      if (row.length === columns.length && first!.parts.length && (row.slice(1).every(({ parts }) => !parts.length) || row.every(({ parts }) => sameParts(parts, first!.parts)))) return [first!];
       if (row.length === columns.length || row.length === 1) return row;
       const fitted = fitRow(row, places);
       if (!fitted) problems.push(`${table}, row ${at + 1} has ${row.length} entries and not ${columns.length}.`);
@@ -178,11 +222,18 @@ export function buildPage(answer: PageAnswer, page: PagePieces): Checked {
     });
     return { title: cellOf(title, `${table}, title`), names, rows: built, leftOut: cellOf(leftOut, `${table}, leftOut`).parts };
   });
+  // Two blocks of one list can come as two tables.
+  tables = tables.reduce<Built[]>((list, table) => {
+    const last = list.at(-1);
+    if (!last || table.title.parts.length || last.names.length !== table.names.length || !last.names.some(({ text }) => text) || last.names.some(({ text }, at) => text !== table.names[at]!.text)) return [...list, table];
+    const names = last.names.map(({ parts, text }, at) => ({ text, parts: [...parts, ...table.names[at]!.parts.filter(part => !parts.some(({ piece }) => piece === part.piece))] }));
+    return [...list.slice(0, -1), { title: last.title, names, rows: [...last.rows, ...table.rows], leftOut: [...last.leftOut, ...table.leftOut] }];
+  }, []);
   let uses = new Map<number, Use[]>();
   if (!problems.length) problems.push(...usedTwice(tables, uses));
-  if (!problems.length && tables.some(table => copiesOf(table.names) > 1)) {
-    tables = tables.map(splitCopies);
-    usedTwice(tables, uses = new Map());
+  if (!problems.length) {
+    const split = tables.map(table => titleOfFirstRows(splitLabels(splitCopies(table))));
+    if (split.some((table, index) => table !== tables[index])) usedTwice(tables = split, uses = new Map());
   }
   const differs = new Set(answer.differs.split(/[\s,;]+/).filter(Boolean).map(reference => parseInt(reference, 10)));
   return { tables, problems, doubts: problems.length ? [] : findDoubts(tables, page, uses), differs };
@@ -324,11 +375,14 @@ const kindOf = (texts: string[]): string => {
   return !some.length ? '' : most(/^[^\p{L}\d]*\p{Sc}|\p{Sc}[^\p{L}\d]*$/u) ? 'money' : most(/^[^\p{L}]*\d[^\p{L}]*$/u) ? 'number' : 'text';
 };
 
+/** The kind of values in each column. Titles between the rows do not count. */
+const kindsOf = (names: Cell[], rows: Cell[][]): string[] => names.map((_, column) => kindOf(rows.filter(row => row.length > 1).map(row => row[column]!.text)));
+
 /** The second half of the columns has the same kinds of values as the first half, and no other names. */
 function twoLists(names: Cell[], rows: Cell[][]): boolean {
   const half = names.length / 2;
   if (!Number.isInteger(half) || names.some(({ text }, at) => at < half && text && names[at + half]!.text)) return false;
-  const kinds = names.map((_, column) => kindOf(rows.filter(row => row.length > 1).map(row => row[column]!.text)));
+  const kinds = kindsOf(names, rows);
   return new Set(kinds).size > 1 && !kinds.includes('') && kinds.every((kind, at) => at >= half || kind === kinds[at + half]);
 }
 
@@ -369,13 +423,27 @@ function blocksOf(rows: Part[][][]): (Box & { rows: [number, number][] })[] {
   return blocks;
 }
 
+/** The rows whose title stands between the row above the title and the row below it, and over their columns. */
+export function rowsUnderTitle({ rows }: Built): Set<number> {
+  const under = new Set<number>(), boxes = rows.map(row => boxOf(row.flatMap(({ parts }) => parts)));
+  const isTitle = (row: Cell[] | undefined): boolean => row !== undefined && row.filter(({ parts }) => parts.length).length === 1 && row[0]!.parts.length > 0;
+  let fits = false;
+  rows.forEach((row, at) => {
+    if (!isTitle(row)) { if (fits) under.add(at); return; }
+    const box = boxes[at]!, above = boxes[at - 1], below = boxes[at + 1];
+    // The row above can stand in the block at the left, and so it can be lower on the page.
+    fits = (fits || !isTitle(rows[at - 1])) && below !== undefined && box.y1 <= below.y0 + 3 && box.x0 < below.x1 && box.x1 > below.x0 && !(above && above.y0 < box.y0 && above.y1 > box.y0 + 3);
+  });
+  return under;
+}
+
 /** The tables as the rest of the library takes them. `marks` holds the reason for each row that a person must look at, by "table:row". */
 export function toRawTables({ tables }: Checked, page: number, marks: Map<string, string> = new Map()): RawTable[] {
   return tables.map(({ title, names, rows }, index) => {
     const named = names.some(({ text }) => text);
     const body = rows.map(row => names.map((_, column) => row[column]?.text ?? '')), problems = rows.map((_, at) => marks.get(`${index}:${at}`));
     return {
-      heading: `Page ${page}`, kind: 'document', page, header: named ? 'first' : 'none', ...(title.text ? { titles: [title.text] } : {}),
+      heading: `Page ${page}`, kind: 'document', page, header: named ? 'first' : 'none', titled: true, ...(title.text ? { titles: [title.text] } : {}),
       rows: named ? [names.map(({ text }) => text), ...body] : body, problems: named ? [undefined, ...problems] : problems
     };
   });
@@ -385,12 +453,16 @@ const DIFFERS = 'The model reads another text on the page than the file holds. C
 /** Characters from the private area of a font. The file does not tell what they are. */
 const UNKNOWN_SIGN = /[\ue000-\uf8ff]/;
 const UNKNOWN = 'The row has a sign that the file shows, but does not name.';
+/** A dot or a loose accent inside a word stands for a letter that the file names wrong. Catalan writes "l·l". */
+const BROKEN_WORD = /(?!l·l)\p{L}[·˝˛ˇ˘˙˚¸¨´¯]\p{L}/iu;
+const BROKEN = 'A letter in this row has the wrong sign in the text of the file. Compare the row with the original.';
 
 /** The rows whose text in the file is not certain. */
 export function textMarks({ tables, differs }: Checked): Map<string, string> {
   const marks = new Map<string, string>();
   tables.forEach(({ rows }, table) => rows.forEach((row, at) => {
     if (row.some(cell => UNKNOWN_SIGN.test(cell.text))) marks.set(`${table}:${at}`, UNKNOWN);
+    else if (row.some(cell => BROKEN_WORD.test(cell.text))) marks.set(`${table}:${at}`, BROKEN);
     else if (row.some(cell => cell.parts.some(({ piece }) => differs.has(piece.id)))) marks.set(`${table}:${at}`, DIFFERS);
   }));
   return marks;

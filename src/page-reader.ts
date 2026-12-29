@@ -2,7 +2,7 @@
 // reading if the first one does not agree with the rules, and each row that only one reading has gets a mark.
 import { AdapterError } from './errors.js';
 import { eachPageImage } from './page-images.js';
-import { atMost, buildPage, PAGE_INSTRUCTIONS, PAGE_RESPONSE, pageInput, textMarks, toRawTables, type Checked, type PageAnswer } from './page-tables.js';
+import { atMost, buildPage, PAGE_INSTRUCTIONS, PAGE_RESPONSE, pageInput, rowsUnderTitle, textMarks, toRawTables, type Checked, type PageAnswer } from './page-tables.js';
 import type { PagePieces, Piece } from './pdf-tables.js';
 import { ask } from './provider.js';
 import type { LoadedFile } from './read.js';
@@ -81,8 +81,13 @@ async function readPage(page: PagePieces, pngs: Uint8Array[], provider: ModelPro
 /** A new answer can be worse than the one before it. */
 const costOf = ({ problems, doubts }: Checked): number => problems.length * 1000 + doubts.length;
 
-/** A row of a reading as text. `full` has the names of the columns, and `values` has their order only. `text` has the values alone. `places` tells which pieces the row uses. */
-interface ReadRow { key: string; full: string; values: string; text: string; places: string[] }
+/**
+ * A row of a reading as text. `full` has the names of the columns, and `values` has their order only.
+ * `text` has the values alone. `section` is the title above the row in the table, and `title` is the title of
+ * the table. `placed` is true if the title stands directly above the first row under it. `places` tells which
+ * pieces the row uses.
+ */
+interface ReadRow { key: string; full: string; values: string; text: string; section: string; title: string; placed: boolean; places: string[] }
 
 /** The place of a piece. Its number is another one in each reading. */
 const placeOf = ({ piece }: { piece: Piece }): string => `${piece.x0} ${piece.y0}`;
@@ -93,21 +98,34 @@ function rowsOf(tables: RawTable[], checked?: Checked): ReadRow[] {
   return tables.flatMap((raw, index) => {
     const [table] = buildTables([raw]).tables;
     if (!table) return [];
-    const kept = table.rows.filter(row => !row.problem), filled = table.columns.map((_, column) => kept.some(row => plain(row.cells[column])));
+    // The section is a column more than the page has.
+    const width = Math.max(...raw.rows.map(row => row.length)), columns = table.columns.slice(0, width);
+    const kept = table.rows.filter(row => !row.problem), filled = columns.map((_, column) => kept.some(row => plain(row.cells[column])));
+    const letters = (text: unknown): string => plain(text).toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''), title = letters(raw.titles?.join(' ')), placed = checked && rowsUnderTitle(checked.tables[index]!);
     let count = 0, unnamed = 0;
     const order = filled.map(some => some ? ++count : 0);
-    const names = table.columns.map((name, column) => /^Column \d+$/.test(name) ? filled[column] ? `#${++unnamed}` : '' : plain(name));
+    const names = columns.map((name, column) => /^Column \d+$/.test(name) ? filled[column] ? `#${++unnamed}` : '' : plain(name));
     const first = raw.header === 'first' ? 1 : 0;
     return kept.map(row => {
-      const at = row.row - 1 - first, label = (labels: (string | number)[]): string => row.cells.map((cell, column) => plain(cell) && `${labels[column]}=${plain(cell)}`).filter(Boolean).join('|');
-      return { key: `${index}:${at}`, full: label(names), values: label(order), text: row.cells.slice(0, raw.rows[0]?.length).map(plain).join(''), places: checked?.tables[index]?.rows[at]?.flatMap(cell => cell.parts.map(placeOf)) ?? [] };
+      const cells = row.cells.slice(0, width), at = row.row - 1 - first, label = (labels: (string | number)[]): string => cells.map((cell, column) => plain(cell) && `${labels[column]}=${plain(cell)}`).filter(Boolean).join('|');
+      return { key: `${index}:${at}`, full: label(names), values: label(order), text: cells.map(plain).join(''), section: letters(row.cells.slice(width).join('')), title, placed: placed?.has(at) ?? false, places: checked?.tables[index]?.rows[at]?.flatMap(cell => cell.parts.map(placeOf)) ?? [] };
     });
   });
 }
 
+/**
+ * The titles can differ by a part, such as a code that stands beside them. One reading can give a table
+ * for each title, and another one a table with titles between the rows.
+ */
+const sameSection = (a: ReadRow, b: ReadRow): boolean => {
+  if (a.section === b.section) return true;
+  const [one, other] = [a.section || a.title, b.section || b.title];
+  return one !== '' && other !== '' && (one.includes(other) || other.includes(one));
+};
+
 const equal = (a: ReadRow[], b: ReadRow[]): boolean => {
-  const [first, second] = [a, b].map(rows => rows.map(({ full }) => full).sort());
-  return a.length === b.length && first!.every((row, index) => row === second![index]);
+  const [first, second] = [a, b].map(rows => [...rows].sort((one, other) => one.full < other.full ? -1 : one.full > other.full ? 1 : one.section < other.section ? -1 : 1));
+  return a.length === b.length && first!.every((row, index) => row.full === second![index]!.full && sameSection(row, second![index]!));
 };
 
 /** How many readings have a row, by its text. */
@@ -120,6 +138,7 @@ function votesOf(readings: ReadRow[][], text: (row: ReadRow) => string): Map<str
 const FAILED: ValueReview = { reason: 'read-by-rules', message: 'No answer of the model fits the page, so these rows come from the rules. Compare the table with the original.' };
 const APART: ValueReview = { reason: 'two-readings', message: 'The readings of this table do not agree. Compare the table with the original.' };
 const ALONE = 'The readings of this row do not agree. Compare the row with the original.';
+const OTHER_TITLE = 'The readings of this row do not agree on the title above it. Compare the section with the original.';
 
 /** `named` is false if the readings do not agree on the names of the columns. */
 interface Settled { tables: RawTable[]; named: boolean }
@@ -152,8 +171,18 @@ function chooseReading(readings: { checked: Checked; rows: ReadRow[] }[], all: R
   const scores = readings.map(({ rows }, index) => rows.reduce((sum, row) => sum + (full.get(row.full)! > 1 ? 1 : values.get(row.values)! > 1 ? 0.9 : isNew(row, index) ? 0.01 : -1), 0));
   const best = readings[scores.indexOf(Math.max(...scores))]!, { checked, rows } = best;
   const marks = textMarks(checked), apart = new Set<number>(), tableOf = (key: string): number => Number(key.split(':')[0]);
-  const mark = (key: string): void => { if (!marks.has(key)) marks.set(key, ALONE); };
-  for (const row of rows) if (count(row) === 1) mark(row.key);
+  const mark = (key: string, reason = ALONE): void => { if (!marks.has(key)) marks.set(key, reason); };
+  // The same row can stand under more than one title.
+  const others = new Map<string, ReadRow[]>();
+  for (const row of all.filter(reading => reading !== rows).flat()) for (const text of new Set([row.full, row.values])) { const list = others.get(text); if (list) list.push(row); else others.set(text, [row]); }
+  for (const row of rows) {
+    if (count(row) === 1) mark(row.key);
+    else {
+      // A reading without a title is no objection to a title that stands in its place.
+      const same = [row.full, row.values].flatMap(text => others.get(text) ?? []);
+      if (!same.some(other => sameSection(row, other)) && !(row.placed && same.every(other => !other.section && !other.title))) mark(row.key, OTHER_TITLE);
+    }
+  }
   const own = new Set(rows.flatMap(row => [row.full, row.values])), byPlace = new Map<string, ReadRow[]>();
   for (const row of rows) for (const place of row.places) byPlace.set(place, [...byPlace.get(place) ?? [], row]);
   for (const row of readings.flatMap(reading => reading === best ? [] : reading.rows)) {

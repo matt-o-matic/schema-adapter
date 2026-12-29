@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { proposeSchema, readDocument } from '@matt-o-matic/schema-adapter';
+import { buildTables } from '../dist/tables.js';
 import { drawPdf, ruled, sample } from './helpers.js';
 
 const line = (y, xs, texts, size) => texts.flatMap((text, index) => text ? [['t', xs[index], y, text, size]] : []);
@@ -187,11 +188,81 @@ test('lists that stand side by side in one table become one list', async () => {
   assert.deepEqual(cells(second.tables[0]), pairs);
 });
 
+test('titles with blanks after them, and one list in two tables, are put right without a question', async () => {
+  const left = [50, 100, 190], right = [330, 380, 470], names = ['Article', 'Name', 'Price'], list = ROWS.map(([code, name, , price]) => [code, name, price]);
+  // The titles stand over the second and the third column.
+  const page = drawPdf([[...line(100, left, names), ...line(100, right, names), ['t', 190, 120, 'Hooks'], ['t', 380, 120, 'Rails'], ...[0, 1].flatMap(at => [...line(136 + at * 14, left, list[at]), ...line(136 + at * 14, right, list[at + 2])])]]);
+  const provider = model(({ input }) => answer(input, [{ columns: names, rows: [['Hooks', '', ''], ...list.slice(0, 2)] }, { columns: names, rows: [['Rails', '', ''], ...list.slice(2)] }]));
+  const { tables } = await readDocument(page, { readPages: readPages(provider) });
+  assert.ok(!provider.seen.some(({ input }) => /Look at these places again|does not fit/.test(input)));
+  assert.equal(tables.length, 1);
+  const under = (first, second) => list.map((row, index) => [...row, index < 2 ? first : second]);
+  assert.deepEqual(cells(tables[0]).filter(row => row[1]), under('Hooks', 'Rails'));
+
+  // The title in each column, the first title as the title of the table, and a long title that reads like sentences.
+  const long = 'Rails for all rooms. Octagon shoulders for a tight fit in walls of stone, wood or steel. Not for shelves, and not for doors. (black)';
+  const down = drawPdf([[...line(100, left, names), ['t', 100, 120, 'Hooks'], ...[0, 1].flatMap(at => line(136 + at * 14, left, list[at])), ['t', 50, 170, long, 8], ...[2, 3].flatMap(at => line(158 + at * 14, left, list[at]))]]);
+  const pieces = input => [...numbersOf(input)].filter(([text]) => long.includes(text) && text.length > 6).flatMap(([, ids]) => ids).join(' ');
+  for (const [title, before] of [['', [['Hooks', { use: 'Hooks' }, { use: 'Hooks' }]]], ['Hooks', []]]) {
+    const reply = model(({ input }) => { const result = answer(input, [{ title, columns: names, rows: [...before, ...list] }]); result.tables[0].rows.splice(before.length + 2, 0, [pieces(input)]); return result; });
+    const { tables: [table] } = await readDocument(down, { readPages: readPages(reply) });
+    assert.deepEqual(cells(table).filter(row => row[1]), under('Hooks', long));
+  }
+});
+
+test('a label over all columns of a list is its title, also if two lists stand side by side', async () => {
+  const left = [50, 130, 190], right = [320, 400, 460], own = ['Size', 'Price'];
+  const short = [['50-70', '26.90'], ['70-90', '32.35'], ['90-110', '37.85']], long = [['80-100', '29.00'], ['100-120', '34.65'], ['120-140', '40.30'], ['140-160', '45.95']];
+  const page = drawPdf([[
+    ['t', 130, 90, 'Flex board'], ['t', 400, 90, 'Hard board'], ...line(104, [130, 190, 400, 460], [...own, ...own]), ['t', 50, 140, 'Slope 2%'], ['t', 320, 140, 'Slope 3%'],
+    ...long.flatMap((row, index) => line(120 + index * 14, [130, 190, 400, 460], [...short[index] ?? ['', ''], ...row]))
+  ]]);
+  const merged = (text, index) => index ? { use: text } : text, label = (text, names) => names.map((name, index) => [index ? { use: text } : text, name]);
+  const rows = long.map((row, index) => [merged('Slope 2%', index), ...short[index] ?? ['', ''], merged('Slope 3%', index), ...row]);
+  const both = model(({ input }) => answer(input, [{ columns: ['', ...label('Flex board', own), '', ...label('Hard board', own)], rows }]));
+  const { tables: [table] } = await readDocument(page, { readPages: readPages(both) });
+  assert.deepEqual(table.columns, ['Column 1', 'Size', 'Price', 'Section']);
+  assert.deepEqual(cells(table).filter(row => row[1]), [...short.map(row => ['Slope 2%', ...row, 'Flex board']), ...long.map(row => ['Slope 3%', ...row, 'Hard board'])]);
+  assert.equal(table.rows.length, 9);
+  const single = model(({ input }) => answer(input, [{ columns: label('Our boards', NAMES), rows: ROWS }]));
+  const named = await readDocument(drawPdf([[['t', 200, 86, 'Our boards'], ...line(100, XS, NAMES), ...ROWS.flatMap((row, index) => line(120 + index * 14, XS, row))]]), { readPages: readPages(single) });
+  assert.deepEqual(named.tables[0].columns, NAMES);
+  // Two years with the same names below them are one record.
+  const years = [['1.10', '1.20', '1.30', '1.40'], ['2.10', '2.20', '2.30', '2.40'], ['3.10', '3.20', '3.30', '3.40']], prices = ['Net', 'Gross'];
+  const matrix = drawPdf([[['t', 50, 86, 'Year 2025'], ['t', 330, 86, 'Year 2026'], ...line(100, XS, [...prices, ...prices]), ...years.flatMap((row, index) => line(120 + index * 14, XS, row))]]);
+  const wide = await readDocument(matrix, { readPages: readPages(model(({ input }) => answer(input, [{ columns: [...label('Year 2025', prices), ...label('Year 2026', prices)], rows: years }]))) });
+  assert.deepEqual(wide.tables[0].columns, ['Year 2025 Net', 'Year 2025 Gross', 'Year 2026 Net', 'Year 2026 Gross']);
+});
+
+test('the title above a row gets a mark if no other reading has it, and a part of the title is enough', async () => {
+  const [first, second] = [ROWS.slice(0, 2), ROWS.slice(2)];
+  const page = drawPdf([[...line(100, XS, NAMES), ['t', 50, 120, 'HK'], ['t', 90, 120, 'Hooks'], ...first.flatMap((row, index) => line(134 + index * 14, XS, row)), ['t', 50, 162, 'RL'], ['t', 90, 162, 'Rails'], ...second.flatMap((row, index) => line(176 + index * 14, XS, row))]]);
+  const reply = (titles, columns, leftOut = '') => ({ input }) => answer(input, [{ columns, rows: [[titles[0]], ...first, ...(titles[1] ? [[titles[1]]] : []), ...second], leftOut }]);
+  const read = async (...replies) => { const provider = model(...replies), { tables: [table] } = await readDocument(page, { readPages: readPages(provider) }); return { asked: provider.seen.length, marked: table.rows.flatMap(row => /title above it/.test(row.problem) ? [row.cells[0]] : []) }; };
+  // The rules read "HK Hooks" and "RL Rails".
+  assert.deepEqual(await read(reply(['Hooks', 'Rails'], NAMES, ['HK', 'RL'])), { asked: 1, marked: [] });
+  const both = [['HK', 'Hooks'], ['RL', 'Rails']], without = at => NAMES.map((name, index) => index === at ? '' : name);
+  const lost = await read(reply([both[0]], NAMES, both[1]), reply(both, without(0), 'Article'), reply(both, without(1), 'Name'));
+  // One title alone gives no sections, so all rows of this reading differ from the others.
+  assert.deepEqual(lost, { asked: 3, marked: ROWS.map(([code]) => code) });
+  // Two readings leave the titles out. That is no objection to titles that stand over their rows.
+  const left = [50, 100, 190], right = [330, 380, 470], names = ['Article', 'Name', 'Price'], list = ROWS.map(([code, name, , price]) => [code, name, price]);
+  const far = drawPdf([[['t', 90, 40, 'Hooks'], ['t', 370, 40, 'Rails'], ...line(300, left, names), ...line(300, right, names), ...[0, 1].flatMap(at => [...line(320 + at * 14, left, list[at]), ...line(320 + at * 14, right, list[at + 2])])]]);
+  const lists = (titles, gone) => ({ input }) => answer(input, [{ columns: names.map((name, index) => index === gone ? '' : name), rows: titles ? [['Hooks'], ...list.slice(0, 2), ['Rails'], ...list.slice(2)] : list, leftOut: titles ? '' : ['Hooks', 'Rails', names[gone]] }]);
+  const { tables: [table] } = await readDocument(far, { readPages: readPages(model(lists(true), lists(false, 0), lists(false, 1))) });
+  assert.deepEqual(cells(table).filter(row => row[1]), list.map((row, index) => [...row, index < 2 ? 'Hooks' : 'Rails']));
+  assert.ok(table.rows.every(row => !/title above it/.test(row.problem)));
+});
+
 test('a row is marked if the model reads another text than the file holds', async () => {
   const provider = model(({ input }) => answer(input, [{ columns: NAMES, rows: ROWS }], [{ use: '5.20' }]));
   const { tables: [table] } = await readDocument(simple(), { readPages: readPages(provider) });
   assert.deepEqual(table.rows.map(row => Boolean(row.problem)), [false, true, false, false]);
   assert.match(table.rows[1].problem, /another text/);
+  // A dot stands for a letter in the file, and the model does not tell.
+  const names = ['Paral·lel rail', 'Vertik·lni set', 'Coat rail', 'Towel rail'], rows = ROWS.map((row, index) => [row[0], names[index], ...row.slice(2)]);
+  const broken = await readDocument(drawPdf([[...line(100, XS, NAMES), ...rows.flatMap((row, index) => line(120 + index * 14, XS, row))]]), { readPages: readPages(model(({ input }) => answer(input, [{ columns: NAMES, rows }]))) });
+  assert.deepEqual(broken.tables[0].rows.map(row => Boolean(row.problem)), [false, true, false, false]);
 });
 
 test('an error of the provider is an error of the call, and pages are joined after the reading', async () => {
@@ -221,4 +292,9 @@ test('the command line reads pages with the model only with --send-document, and
   assert.equal(sent.stderr.match(/REQUEST/g)?.length, 2, sent.stderr);
   assert.match(sent.stderr, /the model found none/);
   assert.equal(sent.code, 2);
+});
+
+test('a row with a mark keeps the title above it', () => {
+  const [{ rows }] = buildTables([{ heading: 'Page 1', kind: 'document', page: 1, header: 'first', rows: [NAMES, ['Hooks', '', '', ''], ROWS[0], ['Rails', '', '', ''], ROWS[2]], problems: [undefined, undefined, 'Look at this row.', undefined, 'Look at this row.'] }]).tables;
+  assert.deepEqual(rows.map(row => [row.cells[4] ?? '', row.problem === 'Look at this row.']), [['', false], ['Hooks', true], ['', false], ['Rails', true]]);
 });

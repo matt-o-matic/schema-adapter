@@ -20,6 +20,8 @@ export interface RawTable {
   review?: Table['review'];
   /** The reader already knows whether the first row is a header, so nothing is detected. */
   header?: 'first' | 'none';
+  /** The reader knows the titles between the rows, so a long one is a title too. */
+  titled?: boolean;
   /** The title that stands over the table and is not in `rows`. */
   titles?: string[];
   /** The rows that have a text over them that is not a title. The section title above does not hold for them. */
@@ -352,7 +354,7 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
   if (headerSuspect) notes.push(unnamed ? 'Most columns have no name. Check the header row, or set headerRows.' : 'The header row looks like data. Check it, or set headerRows.');
 
   const first = header.at(-1);
-  const sections = raw.kind === 'json' ? null : sectionTitles(rows, titles, new Set(data.map(line => line.rawIndex)), data, body, raw.sectionEnds);
+  const sections = raw.kind === 'json' ? null : sectionTitles(rows, titles, new Set(data.map(line => line.rawIndex)), data, body, raw);
   let sectionColumn: string | undefined;
   if (sections) {
     const titled = sections.findIndex(section => section !== null);
@@ -424,9 +426,10 @@ function sharedLabel(sections: (string | null)[]): string | null {
 
 /**
  * The section title above each row, or null if the table has fewer than two sections. A long text that is
- * not a title ends the section above it, because the rows below it can belong to another one.
+ * not a title ends the section above it, because the rows below it can belong to another one. A row with
+ * a reason in `problems` is still a record, but a person must look at it.
  */
-function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: Line[], body: Line[], breaks: number[] = []): (string | null)[] | null {
+function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: Line[], body: Line[], { sectionEnds: breaks = [], problems = [], titled }: RawTable): (string | null)[] | null {
   const ends = new Set<Row>();
   const label = (row: Row): string | null => {
     if (!row.problem || isBlank(row.cells[0])) return null;
@@ -437,7 +440,7 @@ function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: L
     const value = filled.map(text).join(' ').replace(/\s?:$/, '');
     // A notice between two rows is not a title.
     if (TOTAL_START.test(value) || value.startsWith('*')) return null;
-    if (value.length > LONGEST_NAME || (value.length > LONGEST_TITLE && SENTENCE.test(value))) { ends.add(row); return null; }
+    if (value.length > LONGEST_NAME || (!titled && value.length > LONGEST_TITLE && SENTENCE.test(value))) { ends.add(row); return null; }
     return value.replace(CONTINUED, '').trim() || null;
   };
   // If the header comes again under a section title, the title over the first header is a section title too.
@@ -450,7 +453,7 @@ function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: L
     const title = label(row);
     if (title) section = open && section !== title ? `${section} / ${title}` : title;
     else if (ends.has(row)) section = null;
-    else if (!row.problem && section) used.add(section);
+    else if (section && (!row.problem || problems[data[index]!.rawIndex])) used.add(section);
     open = Boolean(title);
     return title ? null : section;
   });
