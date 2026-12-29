@@ -2,7 +2,7 @@
 // differ in one word. The word is corrected only if something else proves the reading of the model: the arithmetic of the
 // document, the form of the number, or the same value in another place. All labels and columns are checked after that.
 import { amountsIn, conceptOf, datesIn, headerOf, labelIn, plainNumber } from './labels.js';
-import { distance, looksSame, once } from './lookalike.js';
+import { distance, hasExtraLetter, looksSame, once } from './lookalike.js';
 import { normalizeName } from '../names.js';
 import type { ChildSchema, SchemaColumn, TableSchema } from '../types.js';
 import type { Line, Segment } from './pages.js';
@@ -182,6 +182,16 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
 
   // --- The fields. ---
   const cellLines = new Set([...rowIndexes]);
+  /** The model can misread a name too. OCR read a similar name here, and both read that name on another document. */
+  function printedName(text: string): string | null {
+    const similar = new Map<string, string>();
+    for (const line of out) for (const segment of line.segments) {
+      const own = squash(segment.text);
+      if (known.names.has(own.toLowerCase()) && own.length >= 6 && own[0]!.toLowerCase() === text[0]!.toLowerCase() && distance(own.toLowerCase(), text.toLowerCase(), 2) <= 2 && digitsOf(own) === digitsOf(text)) similar.set(own.toLowerCase(), own);
+    }
+    return similar.size === 1 ? [...similar.values()][0]! : null;
+  }
+
   const labeled = (concept: string, kind: 'money' | 'date' | 'code'): number[] => out.flatMap((line, index) => !cellLines.has(index) && line.segments.some(({ text }) => { const label = labelIn(text, kind)?.concept; return label === concept || (concept === 'total' && (label === 'due' || label === 'balance')) || (concept === 'due' && label === 'total'); }) ? [index] : []);
 
   const sums = schema.columns.filter(isNumeric).flatMap(column => {
@@ -252,7 +262,8 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
         const lead = /^[#:(]*/.exec(match[0])![0].length;
         const word = match[0].slice(lead).replace(/[,;:)]+$/, '');
         // The model wrote a space into a number that is printed as one word.
-        if (word === tight || (agreed && looksSame(tight, word) && orderly(tight) && (!orderly(word) || /^\p{L}/u.test(tight)))) {
+        const extra = known.numbers.has(compact(text)) && known.forms.has(formOf(text)) && hasExtraLetter(tight, word);
+        if (word === tight || extra || (agreed && looksSame(tight, word) && orderly(tight) && (!orderly(word) || /^\p{L}/u.test(tight)))) {
           if (word !== tight) change(index, segment, match.index + lead, match.index + lead + word.length, tight);
           if (own && word !== tight) found = tight;
           if (raw.fields[column.name]!.some(item => item.value !== null && item.value !== tight)) changed = true;
@@ -262,7 +273,9 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
       continue;
     }
     // A name that OCR read correctly on another document of the file, or that stands in another place of this one.
-    if (conceptOf(names, 'party') && known.names.has(text.toLowerCase())) for (const index of out.keys()) if (index < 12 || index > out.length - 6) repairText(text, [index]);
+    if (!conceptOf(names, 'party')) continue;
+    if (!known.names.has(text.toLowerCase())) { const name = printedName(text); if (name) { raw.fields[column.name] = raw.fields[column.name]!.map(item => item.value === null ? item : { ...item, value: name }); changed = true; } continue; }
+    for (const index of out.keys()) if (index < 12 || index > out.length - 6) repairText(text, [index]);
   }
   return changed || JSON.stringify(raw) !== JSON.stringify(answer) ? { raw, lines: out, ...(found ? { number: found } : {}) } : null;
 }

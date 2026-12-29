@@ -4,9 +4,10 @@ import { amountFlow, isBefore, near } from './flow.js';
 import { coerce, ConversionError, parseDate } from '../ops.js';
 import { normalizeName, similarity } from '../names.js';
 import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, TableSchema, TotalCheck } from '../types.js';
-import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, headerOf, isSummary, joinMarks, labelAt, labelFor, labelIn, namedDate, notSale, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
+import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, joinMarks, labelAt, labelFor, labelIn, namedDate, notSale, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
 import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isIntro, isRegistration, isRivalName, letters, notName, sameBrand, withoutIntro } from './parties.js';
+import { tableHeader } from './table-header.js';
 import { checkTotal, rankTotals } from './totals.js';
 import { TOP, leadOf, rankNames } from './vendors.js';
 
@@ -68,6 +69,8 @@ const TOTALS = new Set(['subtotal', 'total', 'tax', 'tax-included', 'due', 'bala
 const ZONE = /^(?:UTC|UT|GMT|MSK|MSD|WIB|WITA|WIT|THA|[ECMP]T|(?:[ECMPAHIJKYNB]|AK|HA|MS|NZ|AE|AC|AW|SA|WA|CH|PK|HK|SG|IR|ND)[SD]T|(?:C|W|E)E?S?T|(?:[WCE]A|SG|HK|PK|PH|IC|MY|BR|CL|CO|PE|VE|AR|NP)T)$/;
 
 /** The first word of a phrase that makes another amount out of a total, such as "per month" and "excl. tax". */
+/** Words of a sentence such as "Please pay this invoice within 10 days". */
+const PAYING = new Set(['please', 'kindly', 'pay', 'payment', 'payments', 'payable', 'due', 'is', 'are', 'this', 'the', 'your', 'invoice', 'bill', 'account', 'amount', 'balance', 'total', 'in', 'full', 'settle']);
 const CHANGES_TOTAL = /^\W*(?:[-+]|(?:per|each|every|excl?\w*|before|without|not|un\w+|past|overdue|plus|less|minus|part\w*|deposit|month\w*|week\w*|year\w*|annual\w*|[ymq]td)\b)/i;
 /** What a form prints in the cell behind a total. */
 const HARMLESS_NEXT = /\b(?:signatures?|received\s+by|e\s?&\s?oe?|unpaid|overdue|past\s+due|credit\s+terms?|not\s+an?\s+(?:tax\s+)?(?:invoice|receipt))(?!\p{L})/giu;
@@ -103,7 +106,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   const usedAmounts = new Set<string>();
 
   const headers = new Map<number, Header[]>();
-  lines.forEach((line, index) => { const header = headerOf(line); if (header && !isSummary(lines, index)) headers.set(index, header); });
+  lines.forEach((line, index) => { const header = tableHeader(line); if (header && !isSummary(lines, index)) headers.set(index, header); });
   const headerAbove = (index: number): Header[] | undefined => [...headers].filter(([at]) => at < index && index - at <= 80).at(-1)?.[1];
 
   // Dates that can have only one order settle the others. Only a labeled date or the date at the top counts, because "21-06-2024" can be a part number.
@@ -458,7 +461,10 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     const concept = cellConcept(column);
     const proven = proof === 'proven';
     if (kind === 'cell') {
-      const text = squash(value);
+      // The item code has its own column, and it is not a part of the name.
+      const codes = concept === 'description' && header?.some(cell => cell.concept === 'description') ? lines[within[0]!]!.segments.filter((_, segment) => columnAt({ index: within[0]!, segment }, header) === 'code').map(cell => squash(cell.text)) : [];
+      const code = codes.find(item => squash(value).startsWith(`${item} `));
+      const text = squash(value).slice(code ? code.length + 1 : 0);
       const place = find(text, 'cell', within)[0];
       const words = (part: string): string[] => part.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
       const printed = words(within.map(index => lines[index]!.text).join(' '));
@@ -794,12 +800,12 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       // "#1421" that stands alone can be a store, a table or a cashier.
       if (kind === 'code' && label === 'document' && concept !== 'document' && !titled(place)) return refuse('no-label', 'Only a number sign stands in front of this number.');
     } else {
-      // "Payment Terms Net 30 days": the words in front are the label of this field.
+      // "Payment Terms Net 30 days": the words in front are the label of this field. "Payment due within 10 days" is a sentence about it.
       const label = new Set(names.flatMap(name => normalizeName(name).split(' ')));
       const labeled = (item: Place): boolean => {
         const { text } = lines[item.index]!.segments[item.segment]!;
         const before = normalizeName(text.slice(0, item.start)).split(' ').filter(word => word && word !== 'of');
-        return before.length > 0 && before.every(word => label.has(word)) && !/[\p{L}\p{N}]/u.test(text.slice(item.end));
+        return before.length > 0 && before.every(word => label.has(word) || (label.has('terms') && PAYING.has(word))) && !/[\p{L}\p{N}]/u.test(text.slice(item.end));
       };
       const whole = places.find(item => complete(item, kind) || labeled(item));
       if (!whole) return refuse('partial-text', 'The value is only a part of the printed text.');
@@ -961,13 +967,13 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     // In "SI 1001" the letters are a part of the number.
     if (kind === 'code' && /\p{L}/u.test(before.slice(labelIn(before, 'code')?.end ?? 0))) return false;
     if (kind === 'code' && /^ \p{L}{1,2}\W*$/u.test(after)) return false;
-    // The letters can stand in their own column, as in "Invoice # | SI | 1001".
+    // The letters can stand in their own column, as in "Invoice # | SI | 1001". In "Bill to: | Inv #: | 1001", the first cell is the heading of an address.
     const { segments } = lines[index]!;
     const [outer, prefix] = [segments[segment - 2]?.text ?? '', segments[segment - 1]?.text ?? ''];
     // Under "Status | Invoice #", the cell "Open" has its own header, and "PO # 55" has its own number.
     const over = (at: number): string[] => segments[at] ? cellsAt(lines, index - 1, segments[at]!, lines[index]!.page) : [];
     const headed = over(segment).some(item => labelIn(item, 'code')) && over(segment - 1).length > 0 && over(segment - 1)[0] !== over(segment)[0];
-    if (kind === 'code' && !headed && !/[\p{L}\p{N}]/u.test(before) && /^\W*\p{L}{1,5}\W*$/u.test(prefix) && (!labelIn(prefix, 'code') || (labelIn(outer, 'code') && !/\d/.test(outer)))) return false;
+    if (kind === 'code' && !headed && !/[\p{L}\p{N}]/u.test(before) && /^\W*\p{L}{1,5}\W*$/u.test(prefix) && (!labelIn(prefix, 'code') || (labelIn(outer, 'code') && !/\d|\b(?:to|for|from|by|address)\W*$/i.test(outer)))) return false;
     const tail = kind === 'code' && !/[\p{L}\p{N}]/u.test(before) ? /(?:[#:]|\b(?:number|num|no|nbr|nr|id)\b)[\s.:#]*(\p{L}{1,6})\W*$/iu.exec(prefix)?.[1] : undefined;
     if (tail && !/^(?:number|num|no|nbr|nr|id)$/i.test(tail)) return false;
     if (kind === 'code' && !/[\p{L}\p{N}]/u.test(after) && /^(?:\W*\p{L}{1,2}\W*|[-/]\s*[\p{L}\p{N}]+)$/u.test(segments[segment + 1]?.text ?? '') && !labelIn(segments[segment + 1]!.text, 'code')) return false;

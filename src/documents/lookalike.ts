@@ -18,6 +18,10 @@ const SHAPES: Record<string, string> = { O: '0', o: '0', Q: '0', D: '0', I: '1',
 export const once = (text: string): string => text.replace(/(?:0[Oo]|[Oo]0)(?![\p{L}\p{N}])/gu, 'O').replace(/(?:1[lI|]|[lI|]1)(?![\p{L}\p{N}])/gu, '1');
 export const shape = (text: string): string => [...once(text)].map(sign => SHAPES[sign] ?? sign.toUpperCase()).join('');
 
+/** True if OCR read one letter too many between digits: "A8B69436" for "A869436". */
+export const hasExtraLetter = (model: string, ocr: string): boolean => ocr.length === model.length + 1
+  && [...ocr.matchAll(/(?<=\d)\p{L}(?=\d)/gu)].some(({ index }) => ocr.slice(0, index) + ocr.slice(index + 1) === model);
+
 /** True if OCR saw the same signs, and read a letter as the digit that looks like it. Two different digits never match. */
 export function looksSame(model: string, ocr: string): boolean {
   const [a, b] = [once(model.replace(/\s+/g, '')), once(ocr.replace(/\s+/g, ''))];

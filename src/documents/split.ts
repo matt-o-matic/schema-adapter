@@ -133,11 +133,13 @@ function misread(a: string, b: string): boolean {
   return row.at(-1)! * 4 <= Math.max(a.length, b.length);
 }
 
-/** The page number of a line. OCR reads "2 of 3" as "20f 3", "2 0f 3", "20of3" or "lof3". Without the word "page", nothing else can be there. */
+/** The page number of a line. OCR reads "2 of 3" as "20f 3", "2 0f 3", "20of3" or "lof3", and "1 of 3" as "l1of3". Without the word "page", nothing else can be there. */
 const positionIn = (text: string, image: boolean): { n: number; of: number | null } | null =>
-  pageOf(image ? text.replace(/(\bpage\W{0,3}|^\W*)(\d{1,3}|[lI|])[.,]?\s?[0oO]{1,2}\s?f\s?(\d{1,3})(?!\d)/i, (found, lead: string, n: string, of: string, at: number) => {
+  pageOf(image ? text.replace(/(\bpage\W{0,3}|^\W*)([lI|]?\d{1,3}|[lI|])[.,]?\s?[0oO]{1,2}\s?f\s?(\d{1,3})(?!\d)/i, (found, lead: string, n: string, of: string, at: number) => {
     if (!/page/i.test(lead) && /[\p{L}\p{N}]/u.test(text.slice(at + found.length))) return found;
-    const page = /\d/.test(n) ? n : '1';
+    // "l1 of 13" can be page 1 or page 11.
+    if (/^\D\d/.test(n) && +`1${n.slice(1)}` <= +of) return found;
+    const page = /\d/.test(n) ? n.replace(/^\D/, '') : '1';
     return `${lead}${+page > +of && page.endsWith('0') ? page.slice(0, -1) : page} of ${of}`;
   }) : text);
 
@@ -221,6 +223,16 @@ export async function splitPages(pages: Page[], { provider, concurrency, signal,
   return { ...join(pages, answers, failed), failed: failed.sort((a, b) => a.pages[0]! - b.pages[0]!), errors };
 }
 
+/**
+ * True for a page behind the last page of a document, for example "Page 46 of 46", that shows no part of it: no number, no page number
+ * and no amounts. The model can repeat its answer for the pages before it.
+ */
+function isBeyond(segment: Segment, last: Segment['position'] | undefined): boolean {
+  if (!last?.of || last.n !== last.of || segment.position || segment.lines.reduce((sum, line) => sum + line.text.split(/\s+/).length, 0) < 20) return false;
+  const shown = segment.number && segment.lines.some(line => normal(line.text).includes(segment.number!));
+  return !shown && !labeledNumbers(segment.lines).length && !hasTotal(segment.lines) && !amountLines(segment.lines);
+}
+
 function segmentsOf(page: Page, answer: Answer['pages'][number]): Segment[] {
   const list = answer.segments;
   const starts = list.map((item, index) => {
@@ -288,6 +300,7 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
     }
     for (const segment of segments.get(page.page)!) {
       const before: FoundRecord | null = current;
+      if (segment.role === 'continues' && isBeyond(segment, before?.segments.at(-1)?.position)) segment.role = /\b(?:terms|conditions)\b/i.test(segment.lines.slice(0, 3).map(line => line.text).join(' ')) ? 'terms' : 'other';
       if (segment.role !== 'start' && segment.role !== 'continues') {
         const text = segment.lines.map(line => line.text).filter(line => !pageOf(line) && !/intentionally\s+(?:left\s+)?blank/i.test(line));
         const words = text.flatMap(line => line.split(/[^\p{L}\p{N}]+/u)).filter(word => word.length > 2);

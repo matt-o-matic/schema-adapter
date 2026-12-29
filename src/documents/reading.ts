@@ -5,6 +5,8 @@ import type { Segment } from './pages.js';
 export interface Word { text: string; x0: number; x1: number; y0: number; y1: number; confidence?: number }
 type Row = Word[];
 
+/** A word of strokes only is a piece of a ruled line or dirt. Between two cells it hides the gap. */
+const STROKES = /^[~_|¬«»‹›]+$/u;
 /** The size of a spot, as a part of the height of the text. */
 const SPOT = 0.2;
 
@@ -21,7 +23,7 @@ function slopeOf(ocrLines: { words: Word[] }[]): number {
 
 /** Puts OCR words back on their printed lines. OCR splits a wide line, such as a label and its amount, into blocks. */
 export function rowsOf(ocrLines: { words: Word[] }[]): { rows: Row[]; slope: number } {
-  const read = ocrLines.flatMap(line => line.words).filter(word => word.text.trim());
+  const read = ocrLines.flatMap(line => line.words).filter(word => word.text.trim() && !STROKES.test(word.text));
   const slope = slopeOf(ocrLines);
   const height = heightOf(read);
   // OCR reads a spot of dirt as "i", ")" or "¢". A dot is part of a word, and a dash is wider.
@@ -33,7 +35,16 @@ export function rowsOf(ocrLines: { words: Word[] }[]): { rows: Row[]; slope: num
     const row = rows.at(-1);
     if (!row || y - sum / row.length > height * 0.7) { rows.push([word]); sum = y; } else { row.push(word); sum += y; }
   }
-  return { rows: rows.map(row => row.sort((a, b) => a.x0 - b.x0)), slope };
+  return { rows: rows.map(row => withoutInner(row.sort((a, b) => a.x0 - b.x0))), slope };
+}
+/** Leaves out a small word inside the box of a larger one. OCR reads the dot of a large "i" as a word of its own. */
+function withoutInner(row: Row): Row {
+  let around: Word | undefined;
+  return row.filter(word => {
+    if (around && word.x1 <= around.x1 && word.y0 >= around.y0 - 2 && word.y1 <= around.y1 + 2 && word.y1 - word.y0 < (around.y1 - around.y0) / 2) return false;
+    if (!around || word.x1 > around.x1) around = word;
+    return true;
+  });
 }
 const levelOf = (word: Word, slope: number): number => (word.y0 + word.y1) / 2 - slope * (word.x0 + word.x1) / 2;
 
