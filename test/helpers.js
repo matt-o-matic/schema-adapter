@@ -60,3 +60,41 @@ export function workbook(sheets, { styles = '<styleSheet/>', extra = [], sheetXm
     ...extra
   ]);
 }
+
+const WIDTHS = { '.': 278, ',': 278, ' ': 278, '-': 333, '/': 278, '$': 556 };
+const widthOf = (value, size) => [...value].reduce((sum, char) => sum + (WIDTHS[char] ?? 556), 0) * size / 1000;
+
+/**
+ * Draws a PDF. Each page is a list of marks, with y from the top of the page:
+ * ['t', x, y, text, size?] is text from the left, ['r', x, y, text, size?] is text that ends at x (digits and points only),
+ * ['l', x0, y0, x1, y1] is a line, and ['b', x, y, width, height, gray] is a filled box.
+ */
+export function drawPdf(pages, { rotate = 0 } = {}) {
+  const [width, height] = [612, 792];
+  const escaped = value => value.replace(/[\\()]/g, '\\$&').replace(/€/g, '\x80');
+  const mark = ([kind, x, y, a, b, c]) => {
+    if (kind === 'l') return `${x} ${height - y} m ${a} ${height - b} l S`;
+    if (kind === 'b') return `${c} g ${x} ${height - y - b} ${a} ${b} re f 0 g`;
+    const size = b ?? 8;
+    return `BT /F1 ${size} Tf 1 0 0 1 ${kind === 'r' ? x - widthOf(a, size) : x} ${height - y} Tm (${escaped(a)}) Tj ET`;
+  };
+  const kids = pages.map((_, index) => `${4 + index * 2} 0 R`).join(' ');
+  const objects = ['<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Kids[${kids}]/Count ${pages.length}>>`, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>'];
+  // A turned page is drawn sideways, as a landscape table in a portrait file.
+  const turn = rotate === 90 ? `0 1 -1 0 ${height} 0 cm\n` : '';
+  const box = rotate === 90 ? [height, width] : [width, height];
+  pages.forEach((marks, index) => {
+    const stream = `0.5 w\n${turn}${marks.map(mark).join('\n')}`;
+    objects.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${box.join(' ')}]/Rotate ${rotate}/Contents ${5 + index * 2} 0 R/Resources<</Font<</F1 3 0 R>>>>>>`, `<</Length ${stream.length}>>stream\n${stream}\nendstream`);
+  });
+  let out = '%PDF-1.4\n';
+  const offsets = objects.map((object, index) => { const start = out.length; out += `${index + 1} 0 obj${object}endobj\n`; return start; });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map(start => `${String(start).padStart(10, '0')} 00000 n \n`).join('')}trailer<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF`;
+  return { bytes: new Uint8Array(Buffer.from(out, 'latin1')), fileName: 'list.pdf' };
+}
+
+/** The lines of a table: every row and every column edge from (x0, y0). */
+export function ruled(xs, ys) {
+  return [...ys.map(y => ['l', xs[0], y, xs.at(-1), y]), ...xs.map(x => ['l', x, ys[0], x, ys.at(-1)])];
+}

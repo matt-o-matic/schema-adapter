@@ -458,7 +458,11 @@ function findRegions(lines: Line[]): { start: number; end: number }[] {
 }
 
 const headerKey = (cells: string[]): string => cells.filter(Boolean).join('\u0000');
-const aligned = (lines: Line[], columns: Span[]): number => lines.filter(line => new Set(line.segments.map(segment => columnFor(segment, columns))).size === line.segments.length).length;
+/** The lines with no more than one text in each column. A currency sign and its amount are one text. */
+const aligned = (lines: Line[], columns: Span[]): number => lines.filter(({ segments }) => {
+  const at = segments.map(segment => columnFor(segment, columns));
+  return at.every((column, index) => column !== at[index + 1] || CURRENCY.test(segments[index]!.text)) && at.every((column, index) => !index || column >= at[index - 1]!);
+}).length;
 
 function looksLikeTable(lines: Line[], columns: Span[], header?: string): boolean {
   const multi = lines.filter(line => line.segments.length >= 2);
