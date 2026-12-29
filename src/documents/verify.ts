@@ -4,7 +4,7 @@ import { amountFlow, isBefore, near } from './flow.js';
 import { coerce, ConversionError, parseDate } from '../ops.js';
 import { normalizeName, similarity } from '../names.js';
 import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, TableSchema, TotalCheck } from '../types.js';
-import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, isWhole, joinMarks, joinedDate, labelAt, labelFor, labelIn, namedDate, notSale, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
+import { CURRENCIES, amountsIn as readAmountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, isWhole, joinMarks, joinedDate, labelAt, labelFor, labelIn, namedDate, notSale, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
 import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isIntro, isRegistration, isRivalName, isScrap, letters, notName, sameBrand, withoutIntro } from './parties.js';
 import { tableHeader } from './table-header.js';
@@ -60,6 +60,14 @@ interface Stamp { place: Place; day: string; label: string | null; time: boolean
 const TIME = /(?<!\d)(?:[01]?\d|2[0-3])(?:[:h][0-5]\d(?!\d|[.,]\d)|\.[0-5]\d\s*(?:uhr|[ap]\.?m))/i;
 /** Words of a payment at a counter. */
 const RECEIPT = /(?<!\p{L})(?:cash|change|visa|master\s?card|amex|debit|tender\w*|eftpos|card|receipt|table|server|cashier|tips?|check|ticket|recibo|troco|multibanco|dinheiro|efectivo|tarjeta|ticket|bon|kassenbon|quittung|bilhete|park\w*|estacion\w*|parcheggio|tunai|kembali\w*|wechselgeld|r[uü]ckgeld|wisselgeld|scontrino|contanti)(?!\p{L})/iu;
+
+/** An amount that a page takes over from the page before it, or hands on to the next one. */
+const CARRIED = /(?<!\p{L})(?:[bc]\s?[/.]?\s?f(?:wd)?|(?:brought|carried)\s+(?:forward|fwd|over|down)|(?:previous|prior)\s+pages?|page\s+(?:sub-?\s?)?total)(?!\p{L})/iu;
+const FROM_OTHER_PAGES = /(?<!\p{L})(?:[bc]\s?[/.]\s?f(?:wd)?|(?:brought|carried)\s+(?:forward|fwd|over|down))(?!\p{L})/iu;
+/** Words in front of a date that say when to pay: "Remit By", "Payment Required By", "Payment Deadline". "Paid by" says who paid. */
+const PAY_UNTIL = /(?<!\p{L})(?:(?:pay|payable|payment|remit|remittance|settle|be\s+(?:paid|settled)|due|net)\b[^\d:]{0,24}\b(?:by|before|until|no\s+later\s+than|deadline)|last\s+da(?:y|te)\s+(?:to\s+pay|for\s+payment))\W*$/iu;
+/** Words of a sum without the tax and the shipping: "Net Invoice Total", "Value of Goods". "Net Payable" is the amount to pay. */
+const ITEMS_ONLY = /(?<!\p{L})(?:nett?|sub|taxable|goods|merchandise|items?|lines?|products?|services?|materials?|before\s+\p{L}+|excl\p{L}*|without\s+\p{L}+)(?!\p{L})(?!.*\b(?:pay\w*|due|owing|remit)\b)/iu;
 
 const ACCEPTS: Record<string, string[]> = {
   total: ['total', 'due'], due: ['due', 'balance', 'total'], balance: ['balance', 'due'], tax: ['tax', 'tax-included'],
@@ -124,7 +132,15 @@ export function dayOf(printed: string, assume: Assume, order = assume.dateOrder)
 }
 
 export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: Line[], pages: Page[], assume: Assume, number: string | null): CheckedRecord {
-  return readAmounts(printedLines, () => checkLines(schema, raw, printedLines, pages, assume, number));
+  seenCells = new Map();
+  try { return readAmounts(printedLines, () => checkLines(schema, raw, printedLines, pages, assume, number)); } finally { seenCells = null; }
+}
+/** The amounts of each cell while one record is checked. The checks look at the same cells many times. */
+let seenCells: Map<string, Amount[]> | null = null;
+function amountsIn(text: string): Amount[] {
+  let found = seenCells?.get(text);
+  if (!found) { found = readAmountsIn(text); seenCells?.set(text, found); }
+  return found;
 }
 
 function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], pages: Page[], assume: Assume, number: string | null): CheckedRecord {
@@ -143,11 +159,14 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   const cited = new Map<string, string[]>(); // the place of a printed value, with the fields that use it
   const usedLines = new Set<number>();
   const usedAmounts = new Set<string>();
+  const concepts = new Map<SchemaColumn, string | null>(); // what each column of the items is for
   const unusedAmounts = new Map<RecordReview, number>(); // the review entries for amounts below the items, with their lines
 
   const headers = new Map<number, Header[]>();
   lines.forEach((line, index) => { const header = tableHeader(line); if (header && !isSummary(lines, index)) headers.set(index, header); });
-  const headerAbove = (index: number): Header[] | undefined => [...headers].filter(([at]) => at < index && index - at <= 80).at(-1)?.[1];
+  let nearest = -1;
+  const above = lines.map((_, index) => { const at = nearest; if (headers.has(index)) nearest = index; return at; });
+  const headerAbove = (index: number): Header[] | undefined => { const at = above[index] ?? -1; return at >= 0 && index - at <= 80 ? headers.get(at) : undefined; };
 
   // Dates that can have only one order settle the others. Only a labeled date or the date at the top counts, because "21-06-2024" can be a part number.
   const orders = new Set<DateOrder>();
@@ -568,7 +587,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   }
 
   function cellConcept(column: SchemaColumn): string | null {
-    return conceptOf([column.name, ...(column.aliases ?? [])], 'cell');
+    let concept = concepts.get(column);
+    if (concept === undefined) concepts.set(column, concept = conceptOf([column.name, ...(column.aliases ?? [])], 'cell'));
+    return concept;
   }
 
   function checkCell(column: SchemaColumn, value: string, within: number[], header: Header[] | undefined, path: string, proof: Proof, shown: Shown | null): { value: OutputValue } | null {
@@ -736,25 +757,49 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
 
   /**
    * "Taxable amount 200.00" is the subtotal if it is the sum of the items, and the total is this amount with the tax or the shipping.
-   * The model can leave it out, because the document does not call it a subtotal.
+   * The model can leave it out, because the document does not call it a subtotal. Without a tax the two amounts are the same:
+   * "Net Invoice Total 200.00" above "Total Cost 200.00". The name must then say that it is the sum of the items.
    */
   function sumOfItems(sums: TotalResult[]): void {
     const column = schema.columns.find(item => isNumeric(item) && conceptOf([item.name, ...(item.aliases ?? [])], 'money') === 'subtotal');
-    const [child, name] = sums.find(({ ok, sum }) => ok && sum.length > 1 && sum[0]!.includes('.'))?.sum[0]!.split('.') ?? [];
-    if (!column || !child || data[column.name] !== null || review.some(entry => entry.path === column.name)) return;
+    // The total proves the sum of the items. Without a subtotal, it is checked against the items.
+    const proof = sums.find(({ equals, ok }) => ok && conceptOf([equals], 'money') === 'total');
+    const [child, name] = (proof && sums.flatMap(({ sum }) => sum).find(part => part.includes('.')))?.split('.') ?? [];
+    if (!column || !child || data[column.name] !== null) return;
+    // "Subtotal b/f 1,250.00" at the top of a page is the sum of the pages before it. If the model returned this one, the right one is still free.
+    const open = review.filter(entry => entry.path === column.name);
     const items = cents(children[child]!.reduce((sum, row) => sum + Number(row[name!] ?? 0), 0));
-    const taken = new Set([...cited.keys()].map(key => Number(key.split(':')[0])));
-    for (let index = Math.max(...usedLines, -1) + 1; index < lines.length; index++) {
-      const amounts = lines[index]!.segments.flatMap(({ text }) => amountsIn(text));
-      if (amounts.length !== 1 || taken.has(index) || !hasWords(lines[index]!.segments[0]!.text)) continue;
+    if (open.some(({ candidate }) => !candidate || !sameValue(candidate, String(items), 'money') && lines.some((line, index) => !usedLines.has(index) && !CARRIED.test(line.text) && line.segments.some(({ text }) => amountsIn(text).some(({ text: amount }) => sameValue(amount, candidate, 'money')))))) return;
+    const taken = new Set([...cited.keys()].map(key => key.split(':', 2).join(':')));
+    const same = proof!.sum.length === 1;
+    const total = [...cited].find(([, paths]) => paths.some(path => conceptOf([path], 'money') === 'total'))?.[0];
+    const end = same ? Number(total?.split(':')[0] ?? 0) : lines.length;
+    for (let index = Math.max(...usedLines, -1) + 1; index < end; index++) {
+      const amounts = lines[index]!.segments.flatMap(({ text }, segment) => amountsIn(text).map(item => ({ ...item, segment })));
+      if (amounts.length !== 1 || taken.has(`${index}:${amounts[0]!.segment}`) || !hasWords(lines[index]!.segments[0]!.text) || (same && !ITEMS_ONLY.test(lines[index]!.text))) continue;
       const plain = plainNumber(amounts[0]!.number, mark);
       if (plain === null || amounts[0]!.negative || !near(Number(plain), items)) continue;
       const result = convert(column, plain, column.name, amounts[0]!.text);
       if (!result) return;
       data[column.name] = result.value;
       sources[column.name] = sourceOf({ index, segment: 0, start: 0, end: 0 });
+      for (const entry of open) review.splice(review.indexOf(entry), 1);
       return;
     }
+  }
+
+  /** The date behind or below words such as "Payment Required By". */
+  function payUntil(): string | undefined {
+    for (const [index, line] of outside.entries()) for (const [segment, { text, x0, x1 }] of line.segments.entries()) {
+      const [date] = datesIn(text);
+      if (date && PAY_UNTIL.test(text.slice(0, date.start))) return date.text;
+      if (date || !PAY_UNTIL.test(text)) continue;
+      const below = outside[index + 1];
+      const near = [line.segments[segment + 1], below?.page === line.page ? below.segments.find(cell => cell.x0 < x1 && cell.x1 > x0) : undefined];
+      const next = near.map(cell => cell && datesIn(cell.text).find(({ start }) => start < 3)).find(Boolean);
+      if (next) return next.text;
+    }
+    return undefined;
   }
 
   /** "Balance Due" or "Balance" if the document has no total and no amount due. */
@@ -803,7 +848,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       // OCR can lose the amount and keep its label, such as "Tax".
       const bare = kind !== 'money' || !concept || own.length ? undefined : outside.find(line => (line.fromImage && MISSED[concept] !== undefined && !line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)) && line.segments.some(({ text }) => labelIn(withoutNames(text), 'money')?.concept === concept && !NO_AMOUNT.test(text) && normalizeName(text).split(' ').length <= 4)));
       own.push(...(MISSED[concept ?? ''] ?? []).flatMap(other => spotsOf(kind, other)));
-      if (bare) add(path, 'maybe-missed', 'The document has this label, but its amount could not be read.', squash(bare.text));
+      const until = concept === 'due' && !own.length ? payUntil() : undefined;
+      if (until) add(path, 'maybe-missed', 'The document says until when to pay, but the model did not return the date.', until);
+      else if (bare) add(path, 'maybe-missed', 'The document has this label, but its amount could not be read.', squash(bare.text));
       else if (own.length) add(path, 'maybe-missed', 'The document has a value with this label, but the model did not return it.', own[0]!.text);
       else if (column.required) add(path, 'missing', `The document shows no ${column.name}.`);
       return;
@@ -813,6 +860,11 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     const refuse = (reason: ReviewReason, message: string): void => add(path, reason, message, value);
     if (answers.some(item => !sameValue(item.value!, squash(answer.value!), kind))) return refuse('conflict', `The parts of the document give different values: ${answers.map(item => item.value).join(', ')}.`);
     let places = find(value, kind, all).filter(place => (kind !== 'money' && kind !== 'date') || !usedLines.has(place.index));
+    // "Subtotal b/f 1,250.00" is the sum of the pages before this one.
+    if (concept === 'subtotal' && places.length) {
+      places = places.filter(({ index }) => !FROM_OTHER_PAGES.test(lines[index]!.text));
+      if (!places.length) return refuse('label-mismatch', 'This amount is the sum of other pages.');
+    }
     // A logo or a web address can show the name of a shop without its spaces: "aldercafe".
     const joined = !places.length && agreed && kind === 'party' && letters(value).length > 3;
     if (joined) places = lines.flatMap((line, index) => line.segments.flatMap(({ text }, segment) => letters(text).includes(letters(value)) ? [{ index, segment, start: 0, end: text.length }] : [])).slice(0, 1);
@@ -1204,7 +1256,13 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
 
   // "Value of Goods 3,600.00" below the items is the subtotal if it passed as one, and not a missed item. The total is not an item too.
   const summed = new Set([...cited].filter(([, paths]) => paths.some(path => ['subtotal', 'total'].includes(conceptOf([path], 'money') ?? '') && data[path] !== null)).map(([key]) => Number(key.split(':')[0])));
-  for (let at = review.length - 1; at >= 0; at--) if (unusedAmounts.has(review[at]!) && summed.has(unusedAmounts.get(review[at]!)!)) review.splice(at, 1);
+  // The row "1.5 | 20.00 | 30.00" stays an item, also if the subtotal of the only item is 30.00 too.
+  const isRow = (index: number): boolean => {
+    const numbers = lines[index]!.segments.flatMap(({ text }) => amountsIn(text).map(({ number }) => Number(plainNumber(number, mark) ?? NaN)));
+    const amount = numbers.pop();
+    return amount !== undefined && numbers.some((one, at) => numbers.slice(at + 1).some(two => near(one * two, amount)));
+  };
+  for (let at = review.length - 1; at >= 0; at--) if (unusedAmounts.has(review[at]!) && summed.has(unusedAmounts.get(review[at]!)!) && !isRow(unusedAmounts.get(review[at]!)!)) review.splice(at, 1);
   // Two fields cannot come from one printed value.
   for (const [key, paths] of cited) {
     if (paths.length < 2) continue;
@@ -1224,6 +1282,16 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       data[path] = null;
     }
   }
+  // "Total 45.00", and "Pay this amount: 45.00" on the payment slip: a model can return the total as the balance too. If nothing was paid
+  // and no amount is called a balance, the two are the same. The balance stays only if the document asks for the amount in another place.
+  const [totalPath, balancePath] = ['total', 'balance'].map(concept => schema.columns.find(column => isNumeric(column) && conceptOf([column.name, ...(column.aliases ?? [])], 'money') === concept)?.name);
+  const twice = review.find(entry => entry.path === balancePath && entry.reason === 'label-mismatch' && entry.candidate);
+  if (totalPath && balancePath && twice && typeof data[totalPath] === 'number' && sameValue(twice.candidate!, String(data[totalPath]), 'money') && !money.some(({ concept, text, index }) => ['balance', 'due', 'paid', 'previous', 'tendered'].includes(concept ?? '') && /[1-9]/.test(text) && !(index < Math.max(...usedLines) && CARRIED.test(lines[index]!.text)))) {
+    const totalLines = new Set([...cited].filter(([, paths]) => paths.includes(totalPath)).map(([key]) => Number(key.split(':')[0])));
+    const asked = lines.findIndex((line, index) => !totalLines.has(index) && /\b(?:pay|remit|owe)\b/i.test(line.text) && line.segments.some(({ text }) => amountsIn(text).some(amount => sameValue(amount.text, twice.candidate!, 'money'))));
+    review.splice(review.indexOf(twice), 1);
+    if (asked >= 0) { data[balancePath] = data[totalPath]!; sources[balancePath] = sourceOf({ index: asked, segment: 0, start: 0, end: 0 }); }
+  }
   const byConcept = (concept: string, kind: 'party'): string | undefined => schema.columns.find(column => conceptOf([column.name], kind) === concept)?.name;
   const [vendor, customer] = [byConcept('vendor', 'party'), byConcept('customer', 'party')];
   if (vendor && customer && data[vendor] && String(data[vendor]).toLowerCase() === String(data[customer]).toLowerCase()) add(vendor, 'same-source', 'The vendor and the customer have the same name.', String(data[vendor]));
@@ -1237,13 +1305,13 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   groups(schema.requireOneOf, data, null, name => review.some(entry => entry.path === name));
   for (const child of schema.children ?? []) children[child.name]!.forEach((row, index) => groups(child.requireOneOf, row, `${child.name}[${index}]`, name => review.some(entry => entry.path === `${child.name}[${index}].${name}`)));
 
+  sumOfItems(checkTotals(schema, data, children, review.filter(entry => !unusedAmounts.has(entry)), lines));
   // If the items add up to the printed subtotal, and the parts to the total, no item is missing. The other amounts mean something else.
   if (unusedAmounts.size) {
     const others = review.filter(entry => !unusedAmounts.has(entry));
     const sums = checkTotals(schema, data, children, others, lines);
     if (sums.every(({ ok }) => ok) && sums.some(({ sum }) => sum.some(name => name.includes('.')))) review.splice(0, review.length, ...others);
   }
-  sumOfItems(checkTotals(schema, data, children, review, lines));
   const checks = checkTotals(schema, data, children, review, lines);
   for (const check of checks) if (check.ok === false) {
     // If the readings agree on the total, one of its parts has another meaning. If they agree on all, the document itself does not add up.

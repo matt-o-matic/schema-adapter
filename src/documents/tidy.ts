@@ -1,5 +1,5 @@
 // Prepares the lines and the answers of a record for the checks. The model and the sources keep the printed lines.
-import { conceptOf, type Header } from './labels.js';
+import { conceptOf, datesIn, type Header } from './labels.js';
 import { tableHeader } from './table-header.js';
 import type { TableSchema } from '../types.js';
 import type { Line } from './pages.js';
@@ -10,7 +10,31 @@ const PAGE_NUMBER = /^\W*page\W*\d+\s*(?:of|\/)\s*\d+\W*$|^\W*\d{1,3}\s+of\s+\d{
 const MISREAD_PAGE_NUMBER = /^\W*(?:page\W*)?[\dlI|]{1,3}\s*[o0]\s?f\s*[\dlI|]{1,3}\W*$/i;
 const isPageNumber = ({ text, fromImage }: Line): boolean => PAGE_NUMBER.test(text) || Boolean(fromImage && MISREAD_PAGE_NUMBER.test(text));
 /** Leaves out the lines that hold only a page number, such as "Page 1 of 2", and the column of row numbers. A quantity and its unit get their own cells. */
-export const tidyLines = (lines: Line[]): Line[] => withoutRowNumbers(withUnitsApart(withOneSign(withoutRates(lines.filter(line => !isPageNumber(line))))));
+export const tidyLines = (lines: Line[]): Line[] => withoutRowNumbers(withUnitsApart(withOneSign(withoutRates(withNamesApart(withoutSpots(lines.filter(line => !isPageNumber(line))))))));
+
+/**
+ * Two names of columns can touch: "Customer Order RefVendor ID" above "10-3685 | 42350-7". The line below then has more cells, and
+ * a capital letter in the middle of a word shows where the second name starts.
+ */
+const withNamesApart = (lines: Line[]): Line[] => lines.map((line, index) => {
+  const below = lines[index + 1], missing = below && below.page === line.page ? below.segments.length - line.segments.length : 0;
+  if (missing < 1 || missing > 2 || line.segments.length < 2 || /\d/.test(line.text)) return line;
+  const joints = line.segments.flatMap(({ text }, at) => [...text.matchAll(/(?<=\p{L}\p{Ll})(?=\p{Lu}\p{Ll}*\b)/gu)].map(match => ({ at, start: match.index })));
+  if (joints.length !== missing) return line;
+  const segments = line.segments.flatMap((segment, at) => {
+    const joint = joints.find(item => item.at === at);
+    if (!joint) return [segment];
+    const middle = segment.x0 + (segment.x1 - segment.x0) * joint.start / segment.text.length;
+    return [{ ...segment, text: segment.text.slice(0, joint.start), x1: middle }, { ...segment, text: segment.text.slice(joint.start), x0: middle }];
+  });
+  return { ...line, segments, text: segments.map(({ text }) => text).join('  ') };
+});
+
+/** OCR reads a dark spot between two cells as "oo". The label and its value then stand beside each other again. */
+const withoutSpots = (lines: Line[]): Line[] => lines.map(line => {
+  const segments = line.fromImage && /(?:^|\s)[oO]{2,3}(?:\s|$)/.test(line.text) ? line.segments.filter(({ text }) => !/^\s*[oO]{2,3}\s*$/.test(text)) : line.segments;
+  return segments.length && segments.length < line.segments.length ? { ...line, segments, text: segments.map(({ text }) => text).join('  ') } : line;
+});
 
 /** OCR reads "VAT 6%" as "VAT €%". This is not an amount in euros. */
 const withoutRates = (lines: Line[]): Line[] => lines.map(line => {
@@ -62,6 +86,12 @@ export function withoutContacts(schema: TableSchema, raw: RawRecord): RawRecord 
 /** The names without the words that have a digit: "Labour, 2 technicians" is "labourtechnicians". */
 const wordsOnly = (text: string): string => bare(text.split(/\s+/).filter(word => !/\d/.test(word)).join(' '));
 
+/** The header of a table with a column for the day of the work in front of the names: "Service Date, Description, Rate". The two columns can touch. */
+const hasDayColumn = (line: Line): boolean => {
+  const day = line.segments.find(({ text }) => /^\W*(?:\p{L}+\s+)?(?:date|day|datum|fecha)(?:\s+of\s+\p{L}+)?\W*$/iu.test(text));
+  return Boolean(day && tableHeader(line)?.some(({ concept, x0 }) => concept === 'description' && x0 > day.x0));
+};
+
 /**
  * Gives the names of line items their printed commas, hyphens and numbers. A model can write "2 in. box" for the printed "2 in, box", because
  * that is the usual form, or "Labour, technicians" for "Labour, 2 technicians". The lines show what is printed.
@@ -69,6 +99,7 @@ const wordsOnly = (text: string): string => bare(text.split(/\s+/).filter(word =
 export function withPrintedNames(schema: TableSchema, raw: RawRecord, lines: Line[]): RawRecord {
   const names = (schema.children ?? []).flatMap(child => child.columns.filter(column => column.type === 'string' && conceptOf([column.name, ...(column.aliases ?? [])], 'cell') === 'description').flatMap(column => (raw.children[child.name] ?? []).flatMap(row => row.cells[column.name] ? [{ row, name: column.name }] : [])));
   if (!names.length) return raw;
+  const dated = lines.some(hasDayColumn);
   const printed = new Map<string, string>();
   // Null if two printed names differ in their numbers only.
   const numbered = new Map<string, string | null>();
@@ -92,7 +123,11 @@ export function withPrintedNames(schema: TableSchema, raw: RawRecord, lines: Lin
   });
   const cells = new Map<object, Record<string, string | null>>();
   for (const { row, name } of names) {
-    const value = row.cells[name]!, own = printed.get(bare(value));
+    let value = row.cells[name]!;
+    const day = dated ? datesIn(value).find(({ start }) => start === 0) : undefined;
+    const rest = day ? value.slice(day.text.length).trim() : '';
+    if (/\p{L}{2}/u.test(rest)) cells.set(row, { ...(cells.get(row) ?? row.cells), [name]: value = rest });
+    const own = printed.get(bare(value));
     if (!own) {
       const complete = /\d/.test(value) ? null : numbered.get(bare(value));
       // The number stands inside the name. In front of it or behind it, it can be the quantity.

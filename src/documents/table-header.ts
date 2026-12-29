@@ -11,9 +11,9 @@ const NAMES: [RegExp, string][] = [
   [/^\W*(?:price|cost|rate|charge|fee|value|amt|amount)\s*(?:(?:\/|\bper\b)\s*\p{L}+|\(?(?:each|ea|per\s+(?:unit|item)|unit)\)?)\W*$|^\W*(?:units?|each|ea|u|per\s+(?:unit|item)|selling|sales?|list|hourly|single)\s*[/.]?\s*(?:\p{Sc}|price|cost|rate|value|amt|amount|charge|fee)\W*$|^\W*per\s+(?:unit|item|piece|hour)\W*$|^\W*\p{Sc}\s*(?:\/|per)\s*\p{L}+\W*$/iu, 'Unit price'],
   [/^\W*(?:total|line|ext(?:ended|\.)?|gross|net)\s*(?:price|cost|charge|value|amt|amount|sum)\W*$|^\W*(?:charges?|sum|ext(?:ended|ension)?)\W*$/i, 'Amount'],
   [/^\W*(?:qnty|qnt|quant|q['’]?ty|qté|qtà|menge|cantidad|pieces|pcs|hrs|hours|nos)\W*$|^\W*(?:qty|quantity|amt|amount|number|count|units?|no\.?)\s*(?:of\s+(?:units|items|pieces))?\s*(?:ordered|shipped|supplied|delivered|billed|sold)\W*$|^\W*(?:#|number|no\.?)\s*(?:of\s+)?(?:units|items|pieces|hours)\W*$/iu, 'Qty'],
-  [/^\W*(?:articles?|goods|merchandise|commodit(?:y|ies)|designation|scope|tasks?|materials?|parts|line\s+items?)(?:\s*(?:\/|&|and|or)\s*(?:services?|description|details?)|\s+(?:supplied|sold|delivered|provided|of\s+work))?\W*$|^\W*(?:job|service|work|item|product)\s*(?:\/\s*)?(?:description|name|details?|service|performed|done|completed)\W*$/i, 'Description']
+  [/^\W*(?:articles?|products?|activit(?:y|ies)|goods|merchandise|commodit(?:y|ies)|designation|scope|tasks?|materials?|parts|line\s+items?)(?:\s*(?:\/|&|and|or)\s*(?:services?|description|details?)|\s+(?:supplied|sold|delivered|provided|of\s+work))?\W*$|^\W*(?:job|service|work|item|product)\s*(?:\/\s*)?(?:description|name|details?|service|performed|done|completed)\W*$/i, 'Description']
 ];
-const MONEY_NAME = /^\W*(?:line\s+|item\s+)?(?:value|cost|price|charge|fee|payable|net|gross|sum)s?\W*$/i;
+const MONEY_NAME = /^\W*(?:line\s+|item\s+)?(?:value|cost|price|charge|fee|payable|net|gross|sum|(?:sub[\s-]?)?total)s?\W*$/i;
 const ONLY_UNIT = /^\W*units?\W*$/i;
 /** What a cell names if all of its words are one name. */
 function wholeName(text: string): string | null {
@@ -57,6 +57,14 @@ function withUsualNames(line: Line): Line {
  * A value below an unknown name counts for no field.
  */
 export function tableHeader(printed: Line): Header[] | null {
+  // A record is checked again after each correction, and most of its lines stay the same.
+  let header = headers.get(printed);
+  if (header === undefined) headers.set(printed, header = readHeader(printed));
+  return header;
+}
+const headers = new WeakMap<Line, Header[] | null>();
+
+function readHeader(printed: Line): Header[] | null {
   const line = withUsualNames(namesApart(printed));
   const known = headerOf(line);
   if (known || line.segments.length < 4 || line.segments.some(({ text }) => /\d/.test(text) || text.length > 30)) return known;

@@ -193,14 +193,24 @@ const bareText = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p
 /** OCR reads dirt as a sign between two digits: "3,57%,00" for "3,575.00". */
 const DAMAGED = /\d[.,]?[%&*?!{}[\]|~^_=+<>@"\\]+[.,]?\d/;
 /** True for two scans of one document. `values` are the values that the model read in both and that passed all checks. OCR can misread such a value in one of them. */
-export function areScansOfOne(a: Line[], b: Line[], values: string[]): boolean {
+export function areScansOfOne(left: Line[], right: Line[], values: string[]): boolean {
+  // A spot of dirt can look like a line with one letter.
+  const [a, b] = [left, right].map(lines => lines.filter(({ text }) => bareText(text).length > 1 || /\d/.test(text))) as [Line[], Line[]];
   if (!a[0]?.fromImage || !b[0]?.fromImage || a.length !== b.length) return false;
   const proven = new Set(values.flatMap(value => value.split(/\s+/)));
   // "5 1b" and "5 Ib" are two readings of the value "5 lb".
   const shapes = new Set([...proven].map(shape));
   const misreadBoth = (word: string, wanted: string): boolean => shapes.has(shape(word)) && shape(word) === shape(wanted);
-  const same = (word: string, wanted: string): boolean => misreadBoth(word, wanted) || (proven.has(word) || proven.has(wanted)) && (looksSame(word, wanted) || ((DAMAGED.test(word) || DAMAGED.test(wanted)) && distance(word, wanted, 2) <= 2));
-  const other = b.map((line, index) => {
+  // "P.0." for "P.O." in a label.
+  const isWord = (word: string, wanted: string): boolean => [word, wanted].every(text => /\p{L}/u.test(text)) && [word, wanted].some(text => !/\d/.test(text)) && looksSame(word, wanted);
+  const same = (word: string, wanted: string): boolean => misreadBoth(word, wanted) || isWord(word, wanted) || (proven.has(word) || proven.has(wanted)) && (looksSame(word, wanted) || ((DAMAGED.test(word) || DAMAGED.test(wanted)) && distance(word, wanted, 2) <= 2));
+  // Dirt can cover a part of a name, and the model read the same name in both: "Filter, MERV x Gu" for "Filter, MERV 11".
+  const names = new Set(values.filter(value => /\p{L}{3}/u.test(value)).map(bareText));
+  const isName = (text: string, wanted: string): boolean => bareText(wanted).length >= 8 && names.has(bareText(wanted)) && distance(bareText(text), bareText(wanted), 6) * 4 <= bareText(wanted).length;
+  const other = b.map((printed, index) => {
+    const own = a[index]!.segments;
+    const segments = printed.segments.map((segment, at) => printed.segments.length === own.length && segment.text !== own[at]!.text && isName(segment.text, own[at]!.text) ? { ...segment, text: own[at]!.text } : segment);
+    const line = { ...printed, segments, text: segments.map(({ text }) => text).join('  ') };
     const [words, wanted] = [line.text.split(/\s+/), a[index]!.text.split(/\s+/)];
     return words.length !== wanted.length ? line : { ...line, text: words.map((word, at) => same(word, wanted[at]!) ? wanted[at]! : word).join('  ') };
   });

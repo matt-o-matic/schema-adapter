@@ -70,6 +70,8 @@ export function dateOrders(schema: TableSchema, records: (Settled | null)[]): (D
 /** Words that say more than a date: a time, a discount or a fee. */
 const OTHER_TERMS = /[\d%]|\b(?:net|discount|interest|charge|fee|late|overdue|penalty|receipt|deposit|instal\w*|after|days?|weeks?|months?|eom)\b/i;
 const LATE_CHARGE = /\b(?:late|overdue|past\s+due|unpaid|interest|finance\s+charges?|penalt(?:y|ies))\b/i;
+/** "Net" of "Net Due By: 08-07-2026" names no time to pay. */
+const NO_TERMS = /^\W*(?:nett?|terms?|payment|days?|due)(?:\s+(?:terms?|payment|days?|due))*\W*$/i;
 const PAY_TIME = /\b(?:net|due\s+(?:in|within|on|upon)|within|\d+\s+days?|on\s+receipt|in\s+advance|prepa\w+|cod)\b/i;
 
 /**
@@ -88,6 +90,15 @@ export function clearTerms(schema: TableSchema, checked: CheckedRecord, lines: L
       delete checked.sources[column.name];
       if (review) checked.review.splice(checked.review.indexOf(review), 1);
     };
+    if (NO_TERMS.test(value)) {
+      // "Net" for the printed "Net 30" is a part of the terms.
+      const real = lines.find(({ text }) => /\bnett?\W{0,3}\d{1,3}(?![\d.,]*\d)|\bterms\b/i.test(text));
+      if (!real) { clear(); continue; }
+      checked.data[column.name] = null;
+      delete checked.sources[column.name];
+      if (!review) checked.review.push({ path: column.name, reason: 'partial-text', message: 'The value is only a part of the printed text.', candidate: value });
+      continue;
+    }
     const printed = lines.flatMap(line => line.segments).find(({ text }) => text.toLowerCase().includes(value.toLowerCase()))?.text ?? value;
     if (LATE_CHARGE.test(printed) && !PAY_TIME.test(printed) && !/\bterms\b/i.test(printed)) { clear(); continue; }
     const [date, ...others] = datesIn(value);

@@ -40,7 +40,7 @@ const LABELS: Record<Kind, Record<string, string>> = {
 /** Words of a date that is not the date of the document, and words of a date that is not the due date. */
 const OTHER_DATES: Record<string, RegExp> = {
   issue: /\b(?:due|pay\w*|ship\w*|deliver\w*|order\w*|start\w*|begin\w*|end\w*|print\w*|expir\w*|valid\w*|service|period|from|until|to|receiv\w*|deadline|settle\w*|remit\w*|paid)\b/i,
-  due: /\b(?:ship\w*|deliver\w*|order\w*|issue\w*|start\w*|begin\w*|end\w*|print\w*|expir\w*|valid\w*|service|period|from|receiv\w*|invoiced?|billed|discount\w*|(?<!\bto\s+be\s+)paid)\b/i
+  due: /\b(?:ship\w*|deliver\w*|order\w*|issue\w*|start\w*|begin\w*|end\w*|print\w*|expir\w*|valid\w*|service|period|from|receiv\w*|invoiced?|billed|discount\w*|(?<!\bbe\s+)paid)\b/i
 };
 /** The amounts between the subtotal and the total. */
 const PARTS = new Set(['tax', 'shipping', 'discount']);
@@ -95,12 +95,17 @@ function withText(lines: Line[], { index, segment, start, end }: Spot, text: str
   });
 }
 
+/** How many printed places of one value are tried. */
+const MOST_PLACES = 8;
+const INVOICE_REFERENCE = /^\W*(?:our\s+|tax\s+|sales\s+)?(?:inv(?:oice)?|bill(?:ing)?|doc(?:ument)?)\W+ref(?:erence)?\b(?:\W+(?:number|num|no|nbr|nr))?\W*$/i;
 const CORRECTION = /\b(?:credit|debit|correction|corrective|corrected|amended|replacement|refund)\s+(?:note|memo|invoice|slip)\b|^\W*(?:refund|credit|correction)\W*$/i;
 /** "Reference invoice 915" is the number of the document if it has no other number. A credit note prints the number of another document there. */
 const isOnlyNumber = (lines: Line[]): boolean => !codeSpots(lines, [...NUMBERS]).length && !lines.some(({ segments }) => segments.some(({ text }) => CORRECTION.test(text)));
 
 /** True if the printed words are the label of something else, for example "Ship date" for the date of an invoice. */
 function isOther(label: string, kind: Kind, concept: string | null, lines: Line[]): boolean {
+  // "Inv Ref No" is the number of the invoice, and "Invoice reference" is one of its forms.
+  if (kind === 'code' && concept === 'invoice' && INVOICE_REFERENCE.test(label)) return false;
   if (kind === 'code' && concept === 'invoice' && labelIn(label, kind)?.concept === 'original') return !isOnlyNumber(lines);
   if (kind === 'date') return Boolean(concept && OTHER_DATES[concept]?.test(label));
   const known = labelIn(label, kind)?.concept;
@@ -411,7 +416,9 @@ function settle(target: Target, answer: Look, item: Reading, pages: Map<number, 
   const placesOf = (text: Line[]): Spot[] => {
     const all = spotsOf(kind, look.value, text).filter(({ index }) => within.includes(index));
     const exact = all.filter(spot => signs(textAt(text, spot)) === signs(look.value));
-    return exact.length ? exact : all;
+    // A long document prints its number on each page in the same way, and each place needs a complete check.
+    const places = [...new Map((exact.length ? exact : all).map(spot => [`${text[spot.index]!.text} ${spot.segment}`, spot])).values()];
+    return places.length > MOST_PLACES ? [...places.slice(0, MOST_PLACES - 2), ...places.slice(-2)] : places;
   };
   const labels: Kind | null = child ? 'cell' : kindOfLabels(kind);
   const spots = placesOf(lines);

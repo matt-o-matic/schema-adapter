@@ -2,6 +2,7 @@
 // differ in one word. The word is corrected only if something else proves the reading of the model: the arithmetic of the
 // document, the form of the number, or the same value in another place. All labels and columns are checked after that.
 import { amountsIn, conceptOf, datesIn, labelIn, plainNumber } from './labels.js';
+import type { Header } from './labels.js';
 import { distance, hasExtraLetter, looksSame, once, withLetters } from './lookalike.js';
 import { normalizeName } from '../names.js';
 import { tableHeader } from './table-header.js';
@@ -202,8 +203,12 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
   function repairWrapped(wanted: string, index: number): void {
     for (const [segment, { text, x0 }] of out[index]!.segments.entries()) {
       const cells = [{ index, segment, text }];
-      for (let at = index + 1; at < out.length && at <= index + 3 && out[at]!.page === out[index]!.page; at++) {
-        const below = out[at]!.segments.findIndex(item => Math.abs(item.x0 - x0) < 15);
+      const beside = out[index]!.segments[segment + 1];
+      for (let at = index; at < out.length && at <= index + 3 && out[at]!.page === out[index]!.page; at++) {
+        // A wide space can cut a name in two cells: "Letter paper, | 20 Ib".
+        const apart = at === index && beside !== undefined && similarPart(wanted, `${text} ${beside.text}`) !== null;
+        const below = at === index ? apart ? segment + 1 : -1 : out[at]!.segments.findIndex(item => Math.abs(item.x0 - x0) < 15);
+        if (at === index && !apart) continue;
         if (below < 0) break;
         cells.push({ index: at, segment: below, text: out[at]!.segments[below]!.text });
         const all = cells.map(cell => cell.text).join(' ');
@@ -351,7 +356,75 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     if (!known.names.has(text.toLowerCase())) { const name = printedName(text); if (name) { raw.fields[column.name] = raw.fields[column.name]!.map(item => item.value === null ? item : { ...item, value: name }); changed = true; } continue; }
     for (const index of out.keys()) if (index < 12 || index > out.length - 6) repairText(text, [index]);
   }
-  return changed || JSON.stringify(raw) !== JSON.stringify(answer) ? { raw, lines: out, ...(found ? { number: found } : {}) } : null;
+  const complete = withChargeRows(schema, raw, out);
+  return changed || JSON.stringify(complete) !== JSON.stringify(answer) ? { raw: complete, lines: out, ...(found ? { number: found } : {}) } : null;
+}
+
+/** The cell of a line that covers the most of a column. A name can be a little wider than its column. */
+function cellBelow(column: Header, line: Line): Segment | undefined {
+  const cover = ({ x0, x1 }: Segment): number => Math.min(x1, column.x1 + 12) - Math.max(x0, column.x0 - 12);
+  return line.segments.filter(cell => cover(cell) > 0).sort((a, b) => cover(b) - cover(a))[0];
+}
+
+/**
+ * "Freight, 3 pallets | 2 | 61.00 | 122.00" between the items is an item, and a model can return its amount as the shipping of the
+ * document. The subtotal proves it: the items add up to it only with this row, and the row has a quantity, a price and an amount that fit.
+ */
+export function withChargeRows(schema: TableSchema, raw: RawRecord, lines: Line[]): RawRecord {
+  const mark = usualMark(lines);
+  const valueOf = (text: string | null | undefined): number | null => { const [amount, ...others] = text ? amountsIn(text) : []; const plain = amount && !others.length ? plainNumber(amount.number, mark) : null; return plain === null ? null : Number(plain) * (amount!.negative ? -1 : 1); };
+  const near = (a: number, b: number): boolean => Math.abs(a - b) < 0.0051;
+  const answered = (column: SchemaColumn): number | null => { const values = [...new Set((raw.fields[column.name] ?? []).map(({ value }) => valueOf(value)).filter(value => value !== null))]; return values.length === 1 ? values[0]! : null; };
+  const meaning = (column: SchemaColumn): string | null => conceptOf([column.name, ...(column.aliases ?? [])], 'money');
+  const sum = schema.columns.filter(column => isNumeric(column) && meaning(column) === 'subtotal').map(answered).find(value => value !== null) ?? null;
+  const charges = schema.columns.filter(column => isNumeric(column) && ['shipping', 'fee'].includes(meaning(column) ?? '') && answered(column));
+  if (sum === null || !charges.length) return raw;
+  for (const child of schema.children ?? []) {
+    const columnOf = (concept: string): string | undefined => child.columns.find(column => conceptOf([column.name, ...(column.aliases ?? [])], 'cell') === concept && isNumeric(column) === (concept !== 'description'))?.name;
+    const [description, quantity, price, amount] = ['description', 'quantity', 'price', 'amount'].map(columnOf);
+    const rows = raw.children[child.name] ?? [];
+    if (!description || !quantity || !price || !amount || !rows.length) continue;
+    const amounts = rows.map(row => valueOf(row.cells[amount]));
+    if (amounts.includes(null)) continue;
+    const items = amounts.reduce((total: number, value) => total + value!, 0);
+    for (const charge of charges) {
+      const value = answered(charge)!;
+      if (!near(items + value, sum)) continue;
+      let header: Header[] | null = null, passed = 0;
+      for (const [index, line] of lines.entries()) {
+        header = tableHeader(line) ?? header;
+        if (!header) continue;
+        const cell = (concept: string): string | undefined => { const column = header!.find(item => item.concept === concept); return column && cellBelow(column, line)?.text; };
+        // Without a known name above them, the names stand in the only cell with words.
+        const named = line.segments.filter(({ text }) => /\p{L}{2}/u.test(text) && !datesIn(text).length);
+        const words = header.some(item => item.concept === 'description') ? cellBelow(header.find(item => item.concept === 'description')!, line) : named.length === 1 ? named[0] : undefined;
+        const own = valueOf(cell('amount'));
+        if (own === null) continue;
+        const [count, each] = [valueOf(cell('quantity')), valueOf(cell('price'))];
+        if (!near(own, value) || count === null || each === null || !near(count * each, value) || !words || !/\p{L}{2}/u.test(words.text)) {
+          // The row of the next item, in the order of the document. OCR can misread the amounts of one or two of them.
+          const next = amounts.slice(passed, passed + 3).findIndex(other => near(own, other!));
+          if (next >= 0) passed += next + 1;
+          continue;
+        }
+        const name = [words.text];
+        // The name can go on below, in a line of its own.
+        for (const below of lines.slice(index + 1, index + 3)) {
+          const [next, ...others] = below.segments;
+          if (!next || others.length || below.page !== line.page || Math.abs(next.x0 - words.x0) > 15 || labelIn(next.text, 'money') || valueOf(next.text) !== null) break;
+          name.push(next.text);
+        }
+        const place = rows[0]!.line === null ? null : line.id;
+        const row: CitedRow = { line: place, lastLine: place === null ? null : lines[index + name.length - 1]!.id, page: line.page, cells: { ...Object.fromEntries(child.columns.map(column => [column.name, null])), [description]: name.join(' '), [quantity]: cell('quantity')!, [price]: cell('price')!, [amount]: cell('amount')! } };
+        return {
+          ...raw,
+          fields: { ...raw.fields, [charge.name]: raw.fields[charge.name]!.map(item => ({ ...item, value: null })) },
+          children: { ...raw.children, [child.name]: [...rows.slice(0, passed), row, ...rows.slice(passed)] }
+        };
+      }
+    }
+  }
+  return raw;
 }
 
 /** Takes a dot or a comma off the front of a number that has its own separators: ".821.50" is "821.50" beside a spot of dirt. The rate "0%" is no amount of tax. */

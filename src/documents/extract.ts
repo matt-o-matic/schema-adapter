@@ -10,9 +10,10 @@ import { requireSchema } from '../schema.js';
 import type { JsonSchema, Limits, ModelProvider, ModelResponse, OutputRow, SchemaColumn, TableSchema } from '../types.js';
 import { confirmValues } from './confirm.js';
 import { compareReadings } from './agreement.js';
-import { conceptOf } from './labels.js';
+import { conceptOf, readAmounts } from './labels.js';
 import { readPages, type Line, type Page } from './pages.js';
 import { isAddress } from './parties.js';
+import { withChargeRows } from './repair.js';
 import { lookAgain, useUsualSpelling, type Reading } from './second-look.js';
 import { clearTerms, dateOrders } from './settle.js';
 import { areScansOfOne, pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
@@ -263,7 +264,7 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
         clearTerms(schema, checked, within);
         return checked;
       };
-      const values = withPrintedNames(schema, withoutContacts(schema, raw), lines);
+      const values = readAmounts(lines, () => withChargeRows(schema, withPrintedNames(schema, withoutContacts(schema, raw), lines), lines));
       found[index] = { record, raw: values, numbers, lines, check, checked: check(assume, lines, values) };
     } catch (error) {
       if (!(error instanceof AdapterError) || error.code === 'ABORTED') throw error;
