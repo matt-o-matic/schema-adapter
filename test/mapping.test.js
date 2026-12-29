@@ -177,3 +177,46 @@ test('a unique alias can have another number than its target', async () => {
   assert.equal((await suggestMapping({ schema: people, table: table(['Person 3 SSN Number'], [['1']]) })).fields['person_2.ssn'].op, 'skip');
   assert.ok(similarity('jan_code', 'Months Covered 1 Code') >= 0.55 && similarity('feb_code', 'Months Covered 1 Code') === 0);
 });
+
+test('a decimal comma, a currency and a percent sign are read only as the mapping says', () => {
+  const comma = { decimal: ',' };
+  for (const [value, format, expected] of [
+    ['149,00 €', comma, 149], ['1.234,56', comma, 1234.56], ['1 234,56 EUR', comma, 1234.56], ['1.500', comma, 1500], ['-€5,50', comma, -5.5],
+    ['1,666', undefined, 1666], ['12.50 USD', undefined, 12.5], ['CHF 12.50', undefined, 12.5], ['US$ 1,200', undefined, 1200], [12.5, comma, 12.5],
+    ['56.0%', { percent: 'number' }, 56], ['56.1%', { percent: 'fraction' }, 0.561], ['7,5 %', { decimal: ',', percent: 'fraction' }, 0.075], ['(2%)', { percent: 'number' }, -2],
+    ['12', { percent: 'number' }, 12], [0.56, { percent: 'fraction' }, 0.56], ['0', { percent: 'fraction' }, 0]
+  ]) assert.equal(parseNumber(value, format), expected, String(value));
+  for (const [value, format, reason] of [
+    ['149,00', undefined, /set decimal to ","/], ['1.5', comma, /set decimal to "\."/], ['1,23,456', comma, /^Not a number$/], ['56%', undefined, /percentage; set percent/],
+    ['12', { percent: 'fraction' }, /no percent sign/], [0.56, { percent: 'number' }, /without a percent sign/], ['$5 USD', undefined, /Not a number/], ['12.50 ea', undefined, /Not a number/]
+  ]) assert.throws(() => parseNumber(value, format), { message: reason }, String(value));
+});
+
+test('the decimal mark comes from the whole column, and then from the other columns', async () => {
+  const schema = schemaOf(text('code'), { name: 'price', type: 'number' }, { name: 'weight', type: 'number' });
+  const comma = table(['Code', 'Price', 'Weight'], [['A', '1,666', '1.250'], ['B', '149,00', '1.500'], ['C', '12,5', '2.000']]);
+  const mapping = await suggestMapping({ schema, table: comma });
+  assert.deepEqual([mapping.fields.price.decimal, mapping.fields.price.status], [',', 'ok']);
+  assert.deepEqual([mapping.fields.weight.decimal, mapping.fields.weight.status], [',', 'review']);
+  assert.deepEqual((await previewMapping({ schema, table: comma, mapping })).rows.map(row => [row.price, row.weight]), [[1.666, 1250], [149, 1500], [12.5, 2000]]);
+  const profile = values => profileTable(table(['Price'], values.map(value => [value])))[0].decimal;
+  assert.deepEqual([['1,666'], ['1,234,567'], ['1.234.567'], ['1,666', '2.50'], ['2,50', '2.50'], ['0,125'], ['12'], [12.5]].map(profile), ['either', '.', ',', '.', 'ambiguous', ',', null, null]);
+  const plain = await suggestMapping({ schema, table: table(['Code', 'Price', 'Weight'], [['A', '1,666', '1.25'], ['B', '900', '3']]) });
+  assert.deepEqual([plain.fields.price.decimal, plain.fields.price.status], [undefined, 'ok']);
+});
+
+test('percentages and mixed currencies go to review unless the target names a percentage', async () => {
+  const source = table(['Item', 'Discount', 'Price'], [['A', '56.0%', '$5.00'], ['B', '12.5%', '7.00 EUR']]);
+  const schema = schemaOf(text('item'), { name: 'discount', type: 'number' }, { name: 'price', type: 'number' });
+  const mapping = await suggestMapping({ schema, table: source });
+  assert.deepEqual([mapping.fields.discount.percent, mapping.fields.discount.status], ['number', 'review']);
+  assert.equal(mapping.fields.price.status, 'review');
+  assert.match(mapping.fields.price.why, /different currencies: \$, EUR/);
+  mapping.fields.discount.percent = 'fraction';
+  assert.deepEqual((await previewMapping({ schema, table: source, mapping })).rows.map(row => row.discount), [0.56, 0.125]);
+  const named = await suggestMapping({ schema: schemaOf({ name: 'discount', type: 'number', description: 'The discount in percent' }), table: source });
+  assert.deepEqual([named.fields.discount.percent, named.fields.discount.status], ['number', 'ok']);
+  const field = extra => draft({ discount: { op: 'number', source: 'Discount', ...extra } });
+  const problems = extra => validateMapping(field(extra), schemaOf({ name: 'discount', type: 'number' }), source).length;
+  assert.deepEqual([problems({ percent: 'fraction', decimal: ',' }), problems({ percent: 'whole' }), problems({ decimal: ';' })], [0, 1, 1]);
+});

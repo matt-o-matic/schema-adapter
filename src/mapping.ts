@@ -7,7 +7,7 @@ import { NAME_PARTS, OPERATION_NAMES } from './ops.js';
 import { runTask } from './pool.js';
 import type { MovedRecord } from './run.js';
 import { requireSchema } from './schema.js';
-import type { ApprovedMapping, DateOrder, Mapping, MappingResult, Operation, SuggestedField, Table, TableSchema } from './types.js';
+import type { ApprovedMapping, DateOrder, Mapping, MappingResult, NumberFormat, Operation, SuggestedField, Table, TableSchema } from './types.js';
 
 export interface RunOptions { timeoutMs?: number; maxMemoryMb?: number; signal?: AbortSignal }
 
@@ -15,7 +15,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => Boolean(v
 const SCALARS = new Set(['string', 'number', 'boolean']);
 const ADVICE = ['op', 'confidence', 'status', 'why'];
 const PROPERTIES: Record<string, string[]> = {
-  text: ['source', 'fillDown'], number: ['source', 'fillDown'], integer: ['source', 'fillDown'], boolean: ['source', 'fillDown'],
+  text: ['source', 'fillDown'], number: ['source', 'decimal', 'percent', 'fillDown'], integer: ['source', 'decimal', 'percent', 'fillDown'], boolean: ['source', 'fillDown'],
   date: ['source', 'order', 'fillDown'], datetime: ['source', 'order', 'fillDown'], name: ['source', 'part', 'fillDown'],
   join: ['sources', 'separator'], map: ['source', 'values', 'default', 'fillDown'], constant: ['value'], skip: []
 };
@@ -54,6 +54,10 @@ export function validateMapping(mapping: unknown, schema: TableSchema, table: Pi
     if (field.op === 'map' && field.default !== undefined && typeof field.default !== 'string') add('The default must be text.');
     if (field.op === 'constant' && !SCALARS.has(typeof field.value)) add('Constant needs a text, number or boolean value.');
     if ((field.op === 'date' || field.op === 'datetime') && field.order !== undefined && field.order !== 'MDY' && field.order !== 'DMY') add('Use MDY or DMY for the date order.');
+    if (field.op === 'number' || field.op === 'integer') {
+      if (field.decimal !== undefined && field.decimal !== '.' && field.decimal !== ',') add('Use "." or "," for the decimal mark.');
+      if (field.percent !== undefined && field.percent !== 'number' && field.percent !== 'fraction') add('Use "number" or "fraction" for percent.');
+    }
     if (field.fillDown !== undefined && typeof field.fillDown !== 'boolean') add('fillDown must be true or false.');
   }
   return problems;
@@ -99,11 +103,17 @@ export function approveMapping({ schema, table, mapping, reviewed }: { schema: T
     format: 'approved-mapping' as const,
     version: 1 as const,
     schemaFingerprint: schemaFingerprint(schema),
-    sourceColumns: [...table.columns],
+    sourceColumns: columnsFor(table, mapping.fields),
     fields: Object.fromEntries(schema.columns.map(column => [column.name, operationOf(mapping.fields[column.name]!)]))
   };
   return { ...saved, digest: fingerprint(saved) };
 }
+
+/** Next month's file can have no section titles, so the added column counts only if a field reads it. */
+const columnsFor = (table: Table, fields: Record<string, Operation>): string[] => {
+  const read = new Set(Object.values(fields).flatMap(field => 'sources' in field ? field.sources : 'source' in field ? [field.source] : []));
+  return table.columns.filter(label => label !== table.sectionColumn || read.has(label));
+};
 
 // "Balance (2)" and "Column 3" name a position, so those files must keep their column order.
 const positional = (label: string): boolean => / \(\d+\)$/.test(label) || /^Column \d+$/.test(label);
@@ -115,12 +125,13 @@ function requireApproved(approved: ApprovedMapping, schema: TableSchema, table: 
   const { digest, ...saved } = approved;
   if (fingerprint(saved) !== digest) throw new AdapterError('MAPPING_CHANGED', 'The approved mapping was edited. Review and approve it again.');
   if (saved.schemaFingerprint !== schemaFingerprint(schema)) throw new AdapterError('SCHEMA_CHANGED', 'The schema changed after approval. Review the mapping again.');
-  const ordered = saved.sourceColumns.some(positional) || table.columns.some(positional);
+  const current = columnsFor(table, saved.fields);
+  const ordered = saved.sourceColumns.some(positional) || current.some(positional);
   const key = (labels: string[]): string => JSON.stringify(ordered ? labels : [...labels].sort());
-  if (key(saved.sourceColumns) !== key(table.columns)) {
-    const [was, is] = [new Set(saved.sourceColumns), new Set(table.columns)];
+  if (key(saved.sourceColumns) !== key(current)) {
+    const [was, is] = [new Set(saved.sourceColumns), new Set(current)];
     const gone = saved.sourceColumns.filter(label => !is.has(label));
-    const added = table.columns.filter(label => !was.has(label));
+    const added = current.filter(label => !was.has(label));
     const detail = gone.length || added.length ? `Missing: ${gone.join(', ') || 'none'}. New: ${added.join(', ') || 'none'}.` : 'The order changed, and some columns are known only by position.';
     throw new AdapterError('SOURCE_CHANGED', `The source columns changed after approval. ${detail} Review the mapping again.`);
   }
@@ -155,7 +166,7 @@ export async function applyMapping({ schema, table, approved, valuesReviewed = f
 }
 
 export interface MovedTable {
-  columns: { target: string; op: Operation['op']; sources: string[]; order?: DateOrder }[];
+  columns: ({ target: string; op: Operation['op']; sources: string[]; order?: DateOrder } & NumberFormat)[];
   records: MovedRecord[];
   sourceColumns: string[];
   sheet: string | null;
@@ -173,7 +184,7 @@ export async function moveColumns({ schema, table, approved, valuesReviewed = fa
   const columns = schema.columns.flatMap(({ name }) => {
     const field = approved.fields[name]!;
     if (field.op === 'skip') return [];
-    return [{ target: name, op: field.op, sources: 'sources' in field ? field.sources : 'source' in field ? [field.source] : [], ...('order' in field && field.order ? { order: field.order } : {}) }];
+    return [{ target: name, op: field.op, sources: 'sources' in field ? field.sources : 'source' in field ? [field.source] : [], ...('order' in field && field.order ? { order: field.order } : {}), ...('decimal' in field && field.decimal ? { decimal: field.decimal } : {}), ...('percent' in field && field.percent ? { percent: field.percent } : {}) }];
   });
   return { columns, records, sourceColumns: table.columns, sheet: table.sheet ?? null, headerRow: table.headerRow ?? null };
 }

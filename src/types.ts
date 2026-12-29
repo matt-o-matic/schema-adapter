@@ -22,8 +22,10 @@ export interface Table {
   /** Lines above the header, such as a report title. */
   titles: string[];
   columns: string[];
-  /** The position of each column in the source, from zero. */
+  /** The position of each column in the source, from zero. It is -1 for the section column. */
   columnIndexes: number[];
+  /** The name of the added column that repeats the section title above each row, if the table has sections. */
+  sectionColumn?: string;
   rows: Row[];
   notes: string[];
   /** Set if the values need a person's review before use. */
@@ -72,9 +74,16 @@ export interface TotalCheck {
 
 export type NamePart = 'given' | 'first' | 'middle' | 'last' | 'prefix' | 'suffix';
 export type DateOrder = 'MDY' | 'DMY';
+export interface NumberFormat {
+  /** The decimal mark of the source. `,` reads `1.234,56` as 1234.56. The default is `.`. */
+  decimal?: '.' | ',';
+  /** What `56%` becomes: 56 for `number`, or 0.56 for `fraction`. Without it, a percentage is refused. */
+  percent?: 'number' | 'fraction';
+}
 
 export type Operation =
-  | { op: 'text' | 'number' | 'integer' | 'boolean'; source: string; fillDown?: boolean }
+  | { op: 'text' | 'boolean'; source: string; fillDown?: boolean }
+  | { op: 'number' | 'integer'; source: string; fillDown?: boolean } & NumberFormat
   | { op: 'date' | 'datetime'; source: string; order?: DateOrder; fillDown?: boolean }
   | { op: 'name'; source: string; part: NamePart; fillDown?: boolean }
   | { op: 'join'; sources: string[]; separator?: string }

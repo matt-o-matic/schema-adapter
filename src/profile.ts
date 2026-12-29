@@ -1,6 +1,6 @@
 // Facts about each column, from every row. All rows are needed for questions that a sample
 // cannot settle, such as whether 03/07/1984 is in March or in July.
-import { isBlank, parseBoolean, parseDate, parseNumber, toText } from './ops.js';
+import { isBlank, parseBoolean, parseDate, readNumber, toText } from './ops.js';
 import type { Cell, DateOrder, Table } from './types.js';
 
 export interface ColumnProfile {
@@ -13,6 +13,12 @@ export interface ColumnProfile {
   values: string[];
   shares: { number: number; integer: number; date: number; boolean: number };
   dateOrder: DateOrder | 'ambiguous' | null;
+  /** The decimal mark that the values prove. `either` is a column such as 1,666, which can be 1666 or 1.666. */
+  decimal: '.' | ',' | 'either' | 'ambiguous' | null;
+  /** Values with a percent sign. */
+  percents: number;
+  /** The different currencies beside the amounts. */
+  currencies: string[];
   hasTime: boolean;
   leadingZeros: boolean;
   longDigits: boolean;
@@ -25,6 +31,20 @@ const accepts = (parse: (value: Cell) => unknown, value: Cell): boolean => {
 };
 const isDate = (value: Cell): boolean => typeof value === 'string' && /\d\D+\d/.test(value) && value.length <= 40 && (accepts(v => parseDate(v, { order: 'MDY' }), value) || accepts(v => parseDate(v, { order: 'DMY' }), value));
 const DATE_TIME = /\d[T ]+\d{1,2}:\d{2}/;
+
+const HAS_DIGIT = /\d/;
+
+/** The mark that starts the decimals, if the text proves it. 1,666 proves nothing. */
+function decimalMark(printed: string): '.' | ',' | 'either' | null {
+  const marks = printed.replace(/[^.,]/g, '');
+  if (!marks) return null;
+  const last = marks.at(-1) as '.' | ',';
+  const other = last === ',' ? '.' : ',';
+  if (marks.includes(other)) return last;
+  if (marks.length > 1) return other; // 1,234,567
+  const [before, after] = printed.split(last) as [string, string];
+  return after.length !== 3 || !/^[1-9]\d{0,2}$/.test(before) ? last : 'either';
+}
 
 // A share of a type needs no more than this many different values. Facts that one late value
 // can change, such as the date order, always use every row.
@@ -43,17 +63,30 @@ function profileColumn(label: string, index: number, table: Table, exact: boolea
     counts.set(value, (counts.get(value) ?? 0) + 1);
   }
   let monthFirst = false, dayFirst = false, eitherOrder = false;
+  let comma = false, point = false, either = false, percents = 0;
+  const currencies = new Set<string>();
   const totals = { number: 0, integer: 0, date: 0, boolean: 0 };
   let hasTime = false, leadingZeros = false, longDigits = false, maxLength = 0, words = 0, seen = 0, sampled = 0;
   for (const [value, count] of counts) {
     const text = toText(value).trim();
+    const number = typeof value === 'string' && HAS_DIGIT.test(text) ? readNumber(text) ?? readNumber(text, ',') : null;
+    if (number) {
+      const mark = decimalMark(number.printed);
+      comma ||= mark === ',';
+      point ||= mark === '.';
+      either ||= mark === 'either';
+      if (number.percent) percents += count;
+      if (number.currency) currencies.add(number.currency);
+    }
     if (exact || seen++ < SHARE_SAMPLE) {
       sampled += count;
-      // The cheap tests come first, because a refused value costs much more than an accepted one.
-      if (!/\p{L}/u.test(text) && accepts(parseNumber, value)) {
+      const digits = typeof value === 'number' && Number.isFinite(value) ? text : number?.digits;
+      // More digits than JavaScript holds are not a number that a column can take.
+      if (digits && digits.replace(/\D/g, '').length <= 17) {
         totals.number += count;
-        if (!/[.]\d*[1-9]/.test(text)) totals.integer += count;
+        if (!/[.]\d*[1-9]/.test(digits)) totals.integer += count;
       }
+      // The cheap tests come first, because a refused value costs much more than an accepted one.
       if (text.length <= 5 && accepts(parseBoolean, value)) totals.boolean += count;
       if (isDate(value)) totals.date += count;
     }
@@ -76,6 +109,8 @@ function profileColumn(label: string, index: number, table: Table, exact: boolea
     values: [...counts.keys()].slice(0, 50).map(toText),
     shares: { number: totals.number / of, integer: totals.integer / of, date: totals.date / of, boolean: totals.boolean / of },
     dateOrder: monthFirst !== dayFirst ? (monthFirst ? 'MDY' : 'DMY') : monthFirst || eitherOrder ? 'ambiguous' : null,
+    decimal: comma !== point ? comma ? ',' : '.' : comma ? 'ambiguous' : either ? 'either' : null,
+    percents, currencies: [...currencies],
     hasTime, leadingZeros, longDigits, maxLength, meanWords: words / (filled || 1)
   };
 }

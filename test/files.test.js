@@ -1,7 +1,7 @@
 // Conversion details, limits and hostile files.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readDocument } from '@matt-o-matic/schema-adapter';
+import { applyMapping, approveMapping, readDocument } from '@matt-o-matic/schema-adapter';
 import { sniffDelimiter } from '../dist/convert/convert.js';
 import { wordXmlToMarkdown } from '../dist/convert/office-markdown.js';
 import { parseMarkdownTables, splitRow } from '../dist/convert/markdown-tables.js';
@@ -154,4 +154,25 @@ test('numbers from 1 to 12 under a merged label are header names', async () => {
   const { tables: [table] } = await readDocument({ bytes: workbook({ S: rows }, { sheetXml: { S: merges } }), fileName: 'x.xlsx' });
   assert.deepEqual(table.columns, ['Payer Last', 'Payer First', 'Person Last', 'Person First', 'Origin', ...months.map(m => `Months Covered ${m}`)]);
   assert.equal(table.rows.length, 2);
+});
+
+test('section titles become a column, and a mapping that does not use it accepts a file without sections', async () => {
+  const read = async csv => (await readDocument(text(csv, 'x.csv'))).tables[0];
+  const sections = found => [found.sectionColumn, found.rows.filter(row => !row.problem).map(row => row.cells.at(-1))];
+  const list = await read('Code,Size,Price\nBolts,,\nA1,M4,1.00\nA2,M5,1.20\nTotal,2,\nNuts (continued),,\nImperial,,\nB1,1/4,0.10\n* Prices can change,,\nB2,1/2,0.20\n');
+  assert.deepEqual(sections(list), ['Section', ['Bolts', 'Bolts', 'Nuts / Imperial', 'Nuts / Imperial']]);
+  assert.deepEqual([list.columns, list.columnIndexes], [['Code', 'Size', 'Price', 'Section'], [0, 1, 2, -1]]);
+  assert.ok(list.rows.every(row => row.cells.length === 4));
+  // The title over the first header is a section only if the header comes again under the next title.
+  assert.deepEqual(sections(await read('Bolts,,\nCode,Size,Price\nA1,M4,1.00\nNuts,,\nCode,Size,Price\nB1,1/4,0.10\n')), ['Section', ['Bolts', 'Nuts']]);
+  assert.equal((await read('Price list,,\nCode,Size,Price\nA1,M4,1.00\nNuts,,\nB1,1/4,0.10\n')).sectionColumn, undefined);
+  assert.equal((await read('Code,Section,Price\nBolts,,\nA1,x,1.00\nNuts,,\nB1,y,0.10\n')).sectionColumn, 'Section title');
+
+  const schema = { name: 's', columns: [{ name: 'code', type: 'string' }, { name: 'price', type: 'number' }] };
+  const mapping = { version: 1, schema: 's', engine: 'rules', fields: { code: { op: 'text', source: 'Code' }, price: { op: 'number', source: 'Price' } } };
+  const approved = approveMapping({ schema, table: list, mapping, reviewed: ['code', 'price'] });
+  const plain = await read('Code,Size,Price\nA1,M4,1.00\n');
+  assert.equal((await applyMapping({ schema, table: plain, approved })).ready, true);
+  const used = approveMapping({ schema, table: list, mapping: { ...mapping, fields: { ...mapping.fields, code: { op: 'text', source: 'Section' } } }, reviewed: ['code', 'price'] });
+  await assert.rejects(applyMapping({ schema, table: plain, approved: used }), { code: 'SOURCE_CHANGED' });
 });

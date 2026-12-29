@@ -38,6 +38,20 @@ export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, ta
       else if (profile.dateOrder) { field.order = profile.dateOrder; notes.push(`The dates can only be ${profile.dateOrder}.`); }
       else delete field.order;
     }
+    if (field.op === 'number' || field.op === 'integer') {
+      const others = new Set(profiles.map(item => item.decimal));
+      if (profile.decimal === ',') { field.decimal = ','; notes.push('The numbers have a decimal comma.'); }
+      else if (profile.decimal === 'ambiguous') { limit = Math.min(limit, 0.6); notes.push('Some numbers have a decimal comma and others a decimal point. Rows with the other mark are set aside.'); }
+      else if (profile.decimal === 'either' && others.has(',')) { field.decimal = ','; limit = Math.min(limit, 0.6); notes.push('Other columns have a decimal comma, so 1.234 is read as 1234 and 1,234 as 1.234. Check this column.'); }
+      else delete field.decimal;
+      if (profile.percents) {
+        const named = [column.name, column.description ?? '', ...(column.aliases ?? [])].some(name => /\b(?:percent(?:age)?|pct)\b/.test(normalizeName(name)));
+        field.percent ??= 'number';
+        if (!named) limit = Math.min(limit, 0.6);
+        notes.push(field.percent === 'number' ? 'The values are percentages, and 56% becomes 56. If you need 0.56, set percent to "fraction".' : 'The values are percentages, and 56% becomes 0.56.');
+      } else delete field.percent;
+      if (profile.currencies.length > 1) { limit = Math.min(limit, 0.6); notes.push(`The amounts are in different currencies: ${profile.currencies.join(', ')}. The number does not keep the currency.`); }
+    }
     if (column.type === 'enum' && field.op === 'text') {
       const allowed = new Set(column.values!.map(value => value.trim().toLowerCase()));
       const unknown = profile.values.filter(value => !allowed.has(value.trim().toLowerCase())).length;

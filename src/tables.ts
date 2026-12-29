@@ -23,7 +23,7 @@ export interface RawTable {
   problems?: (string | undefined)[];
 }
 
-const NUMERIC = /^[-+(]?\s*[$€£]?\s*-?\d[\d,.\s]*\)?\s*%?$/;
+const NUMERIC = /^[-+(]?\s*(?:[$€£]|EUR|USD|GBP|CHF)?\s*-?\d[\d,.\s]*\)?\s*(?:[%€£$]|EUR|USD|GBP|CHF)?$/;
 const DATE = /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b/;
 const YEAR = /^(19|20)\d\d$/;
 const EMAIL = /\S@\S+\.\S/;
@@ -218,6 +218,14 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
   if (headerSuspect) notes.push('The header row looks like data. Check it, or set headerRows.');
 
   const first = header.at(-1);
+  const sections = raw.kind === 'json' ? null : sectionTitles(rows, titles, new Set(data.map(line => line.rawIndex)), data, body);
+  let sectionColumn: string | undefined;
+  if (sections) {
+    sectionColumn = ['Section', 'Section title'].find(name => !columns.includes(name)) ?? uniqueLabels([...columns, 'Section'], [...used, -1]).at(-1)!;
+    columns.push(sectionColumn);
+    rows.forEach((row, index) => { row.cells = [...row.cells, sections[index] ?? null]; });
+    notes.push(`The column "${sectionColumn}" was added. It repeats the section title above each row.`);
+  }
   return {
     id,
     label: raw.heading || titles[0] || id,
@@ -227,7 +235,8 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
     headerSuspect,
     titles,
     columns,
-    columnIndexes: used,
+    columnIndexes: sectionColumn ? [...used, -1] : used,
+    ...(sectionColumn ? { sectionColumn } : {}),
     rows,
     notes,
     review: raw.review ?? null
@@ -255,6 +264,33 @@ function markSummaries(rows: Row[]): number {
     marked += 1;
   });
   return marked;
+}
+
+const CONTINUED = /\s?[([]\s?(?:continued|cont['’]?d|cont)\.?\s?[)\]]|(?:\s?-)?\s(?:continued|cont['’]?d|cont\.)$/gi;
+
+const LONGEST_TITLE = 100;
+
+/** The section title above each row, or null if the table has fewer than two sections. */
+function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: Line[], body: Line[]): (string | null)[] | null {
+  const label = (row: Row): string | null => {
+    if (!row.problem || countFilled(row.cells) !== 1 || isBlank(row.cells[0])) return null;
+    const value = text(row.cells[0]).replace(/\s?:$/, '');
+    // A notice between two rows is not a title.
+    return TOTAL_START.test(value) || value.startsWith('*') || value.length > LONGEST_TITLE ? null : value.replace(CONTINUED, '').trim() || null;
+  };
+  // If the header comes again under a section title, the title over the first header is a section title too.
+  const headerAfter = new Set(body.flatMap((line, index) => index && !kept.has(line.rawIndex) ? [body[index - 1]!.rawIndex] : []));
+  let section: string | null = rows.some((row, index) => label(row) && headerAfter.has(data[index]!.rawIndex)) ? titles.at(-1)?.replace(CONTINUED, '').trim() || null : null;
+  let open = false;
+  const used = new Set<string>();
+  const result = rows.map(row => {
+    const title = label(row);
+    if (title) section = open && section !== title ? `${section} / ${title}` : title;
+    else if (!row.problem && section) used.add(section);
+    open = Boolean(title);
+    return title ? null : section;
+  });
+  return used.size >= 2 ? result : null;
 }
 
 const widest = (rows: Cell[][]): number => rows.reduce((width, row) => Math.max(width, row.length), 0);

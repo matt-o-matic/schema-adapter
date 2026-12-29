@@ -1,6 +1,6 @@
 // The closed set of conversions. Each one returns a correct value or throws, and the throw
 // sends the row to quarantine. None of them guess.
-import type { Cell, ColumnType, DateOrder, NamePart, OperationName, OutputValue, SchemaColumn, SuggestedField } from './types.js';
+import type { Cell, ColumnType, DateOrder, NamePart, NumberFormat, OperationName, OutputValue, SchemaColumn, SuggestedField } from './types.js';
 
 export class ConversionError extends Error {
   readonly value: unknown;
@@ -26,27 +26,51 @@ export function toText(value: unknown): string {
   return String(value ?? '');
 }
 
-export function parseNumber(value: unknown): number | null {
-  if (isBlank(value)) return null;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : reject('Not a number', value);
-  if (typeof value === 'boolean') return reject('Not a number', value);
-  let text = String(value).trim().replace(/\s+/g, ' ');
-  if (text.length > 60) return reject('Not a number', value);
+const MONEY = String.raw`(?:(?:US|CA|AU|NZ|HK|[CARS])?\$|[€£¥]|USD|EUR|GBP|CHF|CAD|AUD|NZD|JPY|CNY|INR|MXN|BRL|SGD|HKD|ZAR|SEK|NOK|DKK|PLN|CZK|HUF)`;
+const AMOUNTS = { '.': String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+`, ',': String.raw`(?:\d{1,3}(?:\.\d{3})+|\d{1,3}(?: \d{3})+|\d+)(?:,\d+)?|,\d+` };
+const amount = (mark: '.' | ','): RegExp => new RegExp(String.raw`^(-)?\s*(${MONEY})?\s*(-)?\s*(${AMOUNTS[mark]})\s*(${MONEY}|%)?$`);
+const PATTERNS = { '.': amount('.'), ',': amount(',') };
+
+export interface NumberText { printed: string; digits: string; negative: boolean; percent: boolean; currency: string | null }
+
+/** Takes a printed number apart: the digits with a decimal point, the sign, the currency and a percent sign. */
+export function readNumber(printed: string, mark: '.' | ',' = '.'): NumberText | null {
+  if (printed.length > 200) return null;
+  let text = printed.trim().replace(/\s+/g, ' ');
   const parenthesized = /^\(.*\)$/.test(text);
   if (parenthesized) text = text.slice(1, -1).trim();
-  const match = /^(-)?\s*[$€£]?\s*(-)?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)$/.exec(text);
-  if (!match || [parenthesized, match[1], match[2]].filter(Boolean).length > 1) return reject('Not a number', value);
-  const digits = match[3]!.replace(/,/g, '');
-  const number = Number(digits);
-  const significant = digits.replace('.', '').replace(/^0+/, '').replace(digits.includes('.') ? /0+$/ : /$^/, '');
-  if (significant.length > 15 && toText(number).replace('.', '').replace(/^0+/, '') !== significant) {
-    return reject('Too many digits to store exactly as a number; use a string column', value);
-  }
-  return parenthesized || match[1] || match[2] ? -number : number;
+  const match = PATTERNS[mark].exec(text);
+  if (!match || [parenthesized, match[1], match[3]].filter(Boolean).length > 1 || (match[2] && match[5])) return null;
+  const digits = mark === ',' ? match[4]!.replace(/[. ]/g, '').replace(',', '.') : match[4]!.replace(/,/g, '');
+  const percent = match[5] === '%';
+  return { printed: match[4]!, digits, negative: Boolean(parenthesized || match[1] || match[3]), percent, currency: match[2] ?? (percent ? null : match[5] ?? null) };
 }
 
-export function parseInteger(value: unknown): number | null {
-  const number = parseNumber(value);
+export function parseNumber(value: unknown, { decimal = '.', percent }: NumberFormat = {}): number | null {
+  if (isBlank(value)) return null;
+  if (typeof value === 'number') {
+    // A spreadsheet holds 56% as 0.56, and nothing in the value says so.
+    if (percent === 'number' && value !== 0) return reject('The cell holds a number without a percent sign, and the column holds percentages', value);
+    return Number.isFinite(value) ? value : reject('Not a number', value);
+  }
+  if (typeof value === 'boolean') return reject('Not a number', value);
+  const read = readNumber(String(value), decimal);
+  if (!read) {
+    const other = decimal === '.' ? ',' : '.';
+    return reject(readNumber(String(value), other) ? `Not a number with a decimal ${decimal === '.' ? 'point' : 'comma'}; set decimal to "${other}" if the source uses it` : 'Not a number', value);
+  }
+  if (read.percent && !percent) return reject('The value is a percentage; set percent to "number" for 56 or to "fraction" for 0.56', value);
+  const number = Number(read.percent && percent === 'fraction' ? `${read.digits}e-2` : read.digits);
+  if (percent === 'fraction' && !read.percent && number !== 0) return reject('The value has no percent sign, and the column holds percentages', value);
+  const significant = read.digits.replace('.', '').replace(/^0+/, '').replace(read.digits.includes('.') ? /0+$/ : /$^/, '');
+  if (significant.length > 15 && toText(Number(read.digits)).replace('.', '').replace(/^0+/, '') !== significant) {
+    return reject('Too many digits to store exactly as a number; use a string column', value);
+  }
+  return read.negative ? -number : number;
+}
+
+export function parseInteger(value: unknown, format?: NumberFormat): number | null {
+  const number = parseNumber(value, format);
   if (number === null) return null;
   if (!Number.isInteger(number)) return reject('Not a whole number', value);
   if (!Number.isSafeInteger(number)) return reject('Too large to store exactly as a number; use a string column', value);
@@ -160,8 +184,8 @@ export function runOperation(field: SuggestedField, read: (source: string) => Ce
   };
   switch (field.op) {
     case 'text': { const value = cell(field.source); return isBlank(value) ? null : toText(value).trim(); }
-    case 'number': return parseNumber(cell(field.source));
-    case 'integer': return parseInteger(cell(field.source));
+    case 'number': return parseNumber(cell(field.source), field);
+    case 'integer': return parseInteger(cell(field.source), field);
     case 'boolean': return parseBoolean(cell(field.source));
     case 'date': return parseDate(cell(field.source), { order: field.order });
     case 'datetime': return parseDateTime(cell(field.source), { order: field.order });
