@@ -73,6 +73,7 @@ export function drawPdf(pages, { rotate = 0 } = {}) {
   const [width, height] = [612, 792];
   const escaped = value => value.replace(/[\\()]/g, '\\$&').replace(/€/g, '\x80');
   const mark = ([kind, x, y, a, b, c]) => {
+    if (kind === 'path') return x; // drawing commands, with y from the bottom
     if (kind === 'l') return `${x} ${height - y} m ${a} ${height - b} l S`;
     if (kind === 'b') return `${c} g ${x} ${height - y - b} ${a} ${b} re f 0 g`;
     const size = b ?? 8;

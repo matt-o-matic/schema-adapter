@@ -21,23 +21,34 @@ const MOST_CORNERS = 60;
 /** A page with more pieces than this is a drawing and not a table. */
 const MOST_PIECES = 200_000;
 
-/** The points of each part of a path. A curve is kept as null, so that its part is not read as a box. */
-function partsOf(path: ArrayLike<number>): ([number, number][] | null)[] {
-  const parts: ([number, number][] | null)[] = [];
-  let points: [number, number][] | null = [];
-  const flush = (): void => { if (points === null || points.length > 1) parts.push(points); points = []; };
+/** A part of a path. `curved` tells for each point that a curve leads to it. */
+interface Part { points: [number, number][]; curved: boolean[] }
+
+function partsOf(path: ArrayLike<number>): Part[] {
+  const parts: Part[] = [];
+  let part: Part = { points: [], curved: [] };
+  const flush = (): void => { if (part.points.length > 1) parts.push(part); part = { points: [], curved: [] }; };
+  const add = (point: [number, number], curved = false): void => { part.points.push(point); part.curved.push(curved); };
   for (let at = 0; at < path.length;) {
     const kind = path[at]!;
-    if (kind === 0 || kind === 1) {
-      if (kind === 0) flush();
-      (points as [number, number][] | null)?.push([path[at + 1]!, path[at + 2]!]);
-      at += 3;
-    } else if (kind === 2 || kind === 3) { points = null; at += kind === 2 ? 7 : 5; }
-    else if (kind === 4) { const first: [number, number] | undefined = (points as [number, number][] | null)?.[0]; if (first) points!.push(first); at += 1; }
+    if (kind === 0) flush();
+    const size = kind === 2 ? 7 : kind === 3 ? 5 : 3;
+    if (kind <= 3) { add([path[at + size - 2]!, path[at + size - 1]!], kind >= 2); at += size; }
+    else if (kind === 4) { if (part.points[0]) add(part.points[0]); at += 1; }
     else break;
   }
   flush();
   return parts;
+}
+
+/** The corners of a box with round corners, or null if the shape with curves is another one. Most of its outline is straight. */
+function roundBox({ points, curved }: Part): [number, number][] | null {
+  if (points.length > 12) return null;
+  const xs = points.map(point => point[0]), ys = points.map(point => point[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  if (!points.every(([x, y]) => x - x0 < 0.7 || x1 - x < 0.7 || y - y0 < 0.7 || y1 - y < 0.7)) return null;
+  const straight = points.reduce((sum, [x, y], index) => index && !curved[index] ? sum + Math.hypot(x - points[index - 1]![0], y - points[index - 1]![1]) : sum, 0);
+  return straight >= (x1 - x0 + y1 - y0) * 1.2 ? [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]] : null;
 }
 
 interface Operators { fnArray: ArrayLike<number>; argsArray: ArrayLike<any> }
@@ -49,6 +60,7 @@ const isWhite = (color: unknown): boolean => typeof color === 'string' && /^#f[a
 export function collectRules({ fnArray, argsArray }: Operators, OPS: Record<string, number>, toPage: Matrix = IDENTITY, { width, height } = { width: Infinity, height: Infinity }): PageRules {
   const across: Rule[] = [], down: Rule[] = [];
   const shades: Box[] = [];
+  let filledBoxes: (Box & { color: unknown })[] = [];
   let color: unknown = '#000000';
   const colors: unknown[] = [];
   const strokes = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
@@ -74,8 +86,12 @@ export function collectRules({ fnArray, argsArray }: Operators, OPS: Record<stri
       if (!stroked && !filled) continue;
       const place = ([x, y]: [number, number]): [number, number] => [matrix[0] * x + matrix[2] * y + matrix[4], matrix[1] * x + matrix[3] * y + matrix[5]];
       for (const part of partsOf(args[1][0] as ArrayLike<number>)) {
-        if (!part) continue;
-        const points = part.map(place);
+        const round = part.curved.includes(true) ? { ...part, points: part.points.map(place) } : null;
+        const box = round && roundBox(round);
+        // The round corners of a table are left open. A box with round corners is read as a box.
+        if (stroked && round && !box) for (let i = 1; i < round.points.length; i++) if (!round.curved[i]) segment(...round.points[i - 1]!, ...round.points[i]!);
+        if (round && !box) continue;
+        const points = box ?? part.points.map(place);
         if (stroked) for (let i = 1; i < points.length; i++) segment(...points[i - 1]!, ...points[i]!);
         if (!filled || points.length < 4 || points.length > MOST_CORNERS) continue;
         const xs = points.map(point => point[0]), ys = points.map(point => point[1]);
@@ -93,7 +109,11 @@ export function collectRules({ fnArray, argsArray }: Operators, OPS: Record<stri
         if (y1 - y0 <= THIN) across.push({ at: (y0 + y1) / 2, from: x0, to: x1 });
         if (x1 - x0 <= THIN) down.push({ at: (x0 + x1) / 2, from: y0, to: y1 });
         if (y1 - y0 > THIN && x1 - x0 > THIN && !stroked) {
-          segment(x0, y0, x1, y0); segment(x0, y1, x1, y1); segment(x0, y0, x0, y1); segment(x1, y0, x1, y1);
+          // Some programs shade each line of text again in the shaded cell. A box in a box of the same color cannot be seen.
+          if (filledBoxes.some(box => box.color === color && box.x0 <= x0 + 0.5 && box.x1 >= x1 - 0.5 && box.y0 <= y0 + 0.5 && box.y1 >= y1 - 0.5)) continue;
+          filledBoxes = [...filledBoxes.slice(-3), { x0, x1, y0, y1, color }];
+          segment(x0, y0, x1, y0); segment(x0, y1, x1, y1);
+          segment(x0, y0, x0, y1); segment(x1, y0, x1, y1);
         }
       }
     }

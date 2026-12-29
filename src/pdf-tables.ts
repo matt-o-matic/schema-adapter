@@ -910,7 +910,9 @@ function settleHeader(rows: Row[], divided: (a: number, b: number) => boolean): 
   // Lists that stand side by side repeat their names.
   const widest = Math.max(0, ...above.map(row => row.label ? 0 : filled(row.cells) - values(row.cells)));
   if (most < 2 || widest < used * 0.4) {
-    const strong = above.every(row => row.label || filled(row.cells) < Math.max(2, used * 0.4)) && rows[first]!.cells.some((cell, column) => decimal[column] && STRONG.test(cell));
+    // Names do not come again below in a row with other values.
+    const again = rows.some((row, index) => index > first && !row.label && row.cells.some((cell, column) => cell && cell === rows[first]!.cells[column]) && row.cells.some((cell, column) => cell && rows[first]!.cells[column] && cell !== rows[first]!.cells[column]));
+    const strong = above.every(row => row.label || filled(row.cells) < Math.max(2, used * 0.4)) && (again || rows[first]!.cells.some((cell, column) => decimal[column] && STRONG.test(cell)));
     return strong ? { rows: rows.filter((row, index) => index >= first || row.label || filled(row.cells) === 1), header: 'none' } : { rows };
   }
   const at = above.findIndex(row => names(row) >= Math.max(2, most * 0.7));
