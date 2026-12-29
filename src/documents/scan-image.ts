@@ -1,4 +1,4 @@
-// Prepares the image of a page for OCR: it takes out the ruled lines and enlarges small text.
+// Prepares the image of a page for OCR: it takes out punch holes and ruled lines, and enlarges small text.
 import sharp from 'sharp';
 
 /** The length of the longer side at which the text of a letter page is large enough for OCR. */
@@ -44,11 +44,43 @@ export function withoutRules(pixels: Uint8Array, width: number, height: number):
   return out;
 }
 
+/**
+ * Paints punch holes white. OCR reads a hole as "@" or "on", and it can misread the words beside it. A hole is a filled round spot
+ * near the edge of the page. It is larger than a dot, and letters are not filled.
+ */
+export function withoutHoles(pixels: Uint8Array, width: number, height: number): Uint8Array {
+  const out = Uint8Array.from(pixels);
+  const strip = Math.round(Math.min(width, height) * 0.08);
+  const [least, most] = [Math.max(8, Math.round(Math.min(width, height) / 75)), Math.round(Math.min(width, height) / 14)];
+  const seen = new Uint8Array(pixels.length);
+  const near = (x: number, y: number): boolean => x < strip || y < strip || x >= width - strip || y >= height - strip;
+  for (let y = 0; y < height; y += 4) for (let x = 0; x < width; x += 4) {
+    if (!near(x, y)) { x = Math.max(x, width - strip - 4); continue; }
+    if (seen[y * width + x] || pixels[y * width + x]! >= DARK) continue;
+    let [x0, x1, y0, y1, count] = [x, x, y, y, 0];
+    const open = [y * width + x];
+    seen[open[0]!] = 1;
+    while (open.length) {
+      const at = open.pop()!;
+      const [px, py] = [at % width, Math.floor(at / width)];
+      count += 1;
+      x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+      for (const [next, inside] of [[at - 1, px > 0], [at + 1, px < width - 1], [at - width, py > 0], [at + width, py < height - 1]] as const) {
+        if (inside && !seen[next] && pixels[next]! < DARK) { seen[next] = 1; open.push(next); }
+      }
+    }
+    const [w, h] = [x1 - x0 + 1, y1 - y0 + 1];
+    if (Math.min(w, h) < least || Math.max(w, h) > most || Math.max(w, h) > Math.min(w, h) * 1.3 || count < w * h * 0.7 || count > w * h * 0.9) continue;
+    for (let row = Math.max(0, y0 - 3); row <= Math.min(height - 1, y1 + 3); row++) out.fill(255, row * width + Math.max(0, x0 - 3), row * width + Math.min(width, x1 + 4));
+  }
+  return out;
+}
+
 /** The image for OCR, and how much larger it is than the page image. */
 export async function forOcr(png: Uint8Array): Promise<{ image: Uint8Array; scale: number }> {
   const { data, info: { width, height } } = await sharp(png).grayscale().raw().toBuffer({ resolveWithObject: true });
   const scale = Math.max(1, Math.min(MAX_SCALE, GOOD_SIDE / Math.max(width, height)));
-  const clean = sharp(withoutRules(data, width, height), { raw: { width, height, channels: 1 } });
+  const clean = sharp(withoutRules(withoutHoles(data, width, height), width, height), { raw: { width, height, channels: 1 } });
   const image = await (scale > 1 ? clean.resize({ width: Math.round(width * scale), kernel: 'cubic' }) : clean).toColourspace('b-w').png({ compressionLevel: 1 }).toBuffer();
   return { image, scale };
 }

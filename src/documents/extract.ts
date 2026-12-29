@@ -13,7 +13,7 @@ import { readPages, type Line, type Page } from './pages.js';
 import { lookAgain, type Reading } from './second-look.js';
 import { clearTerms, dateOrders } from './settle.js';
 import { pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
-import { withoutRowNumbers } from './tidy.js';
+import { tidyLines, withPrintedCommas } from './tidy.js';
 import { checkRecord, type Assume, type CheckedRecord, type Cited, type CitedRow, type RawRecord, type RecordReview, type TotalResult, type ValueSource } from './verify.js';
 
 export interface ExtractProgress { stage: 'read' | 'split' | 'extract'; done: number; total: number }
@@ -226,13 +226,14 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
       answers[index]![position] = () => readAnswer(output, part, fields, children, raw);
       if (broken.has(index) || Object.keys(answers[index]!).length < parts[index]!.length) return;
       for (const add of answers[index]!) add();
-      const lines = withoutRowNumbers(record.segments.flatMap(segment => segment.lines));
+      const lines = tidyLines(record.segments.flatMap(segment => segment.lines));
       const check = (options: Assume, within: Line[], values: RawRecord, number = record.number): CheckedRecord => {
         const checked = checkRecord(schema, values, within, numbers.map(number => byNumber.get(number)!), options, number);
         clearTerms(schema, checked, within);
         return checked;
       };
-      found[index] = { record, raw, numbers, lines, check, checked: check(assume, lines, raw) };
+      const values = withPrintedCommas(schema, raw, lines);
+      found[index] = { record, raw: values, numbers, lines, check, checked: check(assume, lines, values) };
     } catch (error) {
       if (!(error instanceof AdapterError) || error.code === 'ABORTED') throw error;
       if (broken.has(index)) return;

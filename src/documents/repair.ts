@@ -25,6 +25,8 @@ export interface Repaired { raw: RawRecord; lines: Line[]; /** The number of the
 export const compact = (text: string): string => text.replace(/^#\s*/, '').replace(/\s+/g, '').toUpperCase();
 interface Token { segment: number; start: number; end: number; text: string }
 const digitsOf = (text: string): string => text.replace(/\D/g, '');
+/** The letters and digits of a text. */
+const signs = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 /** "S1/0000689" and "P0-48308" mix letters and digits. "SI/0000689" has a group of letters and a group of digits. */
 const orderly = (text: string): boolean => text.split(/[^\p{L}\p{N}]+/u).every(part => /^(?:\p{L}*|\p{N}*|\p{L}+\p{N}+)$/u.test(part));
@@ -48,6 +50,8 @@ function usualMark(lines: Line[], text = ''): '.' | ',' | null {
   return points * 3 > ends.length * 2 ? '.' : (ends.length - points) * 3 > ends.length * 2 ? ',' : null;
 }
 
+/** Usual labels, to compare a misread label with. */
+const LABELS: Record<string, string[]> = { subtotal: ['net amount', 'net total', 'subtotal', 'sub total', 'sub-total', 'total before tax'] };
 /** The columns of a record that hold its parts and its total. */
 const PARTS: Record<string, number> = { subtotal: 1, tax: 1, shipping: 1, tip: 1, fee: 1, discount: -1 };
 
@@ -124,7 +128,7 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     for (const column of child.columns.filter(item => !isNumeric(item))) {
       const value = row.cells[column.name];
       if (!value || out[index]!.segments.some(({ text }) => text.toLowerCase().includes(squash(value).toLowerCase()))) continue;
-      repairText(value, [index]);
+      if (!repairText(value, [index])) repairWrapped(squash(value), index);
     }
     const read = () => child.columns.filter(isNumeric).flatMap(column => {
       const text = row.cells[column.name];
@@ -183,6 +187,30 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     return false;
   }
 
+  /** The same for a name in a narrow column, which goes on below: "Letter paper, 20" above "Ib, case". Each line gets its own words. */
+  function repairWrapped(wanted: string, index: number): void {
+    for (const [segment, { text, x0 }] of out[index]!.segments.entries()) {
+      const cells = [{ index, segment, text }];
+      for (let at = index + 1; at < out.length && at <= index + 3 && out[at]!.page === out[index]!.page; at++) {
+        const below = out[at]!.segments.findIndex(item => Math.abs(item.x0 - x0) < 15);
+        if (below < 0) break;
+        cells.push({ index: at, segment: below, text: out[at]!.segments[below]!.text });
+        const all = cells.map(cell => cell.text).join(' ');
+        const place = similarPart(wanted, all);
+        if (!place || place.start > 0 || place.end < all.length) continue;
+        let words = wanted.split(' ');
+        for (const [position, cell] of cells.entries()) {
+          const size = signs(cell.text).length;
+          const lengths = words.map((_, end) => Math.abs(signs(words.slice(0, end + 1).join('')).length - size));
+          const count = position === cells.length - 1 ? words.length : lengths.indexOf(Math.min(...lengths)) + 1;
+          change(cell.index, cell.segment, 0, cell.text.length, words.slice(0, count).join(' '));
+          words = words.slice(count);
+        }
+        return;
+      }
+    }
+  }
+
   // --- The fields. ---
   const cellLines = new Set([...rowIndexes]);
   /** OCR can join the currency with the label in front of it, and misread a letter: "Total to paysSD 45.00" for "Total to pay USD 45.00". */
@@ -221,6 +249,18 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
   })[0];
   const itemSum = items?.length && items.every(value => value !== null) ? (items as number[]).reduce((sum, value) => sum + value, 0) : null;
   const part = (concept: string) => sums.find(item => item.concept === concept);
+  /** "Nat amount 45.00" for "Net amount 45.00": the amount is proven, and one letter of its label is misread. */
+  function repairLabel(item: { concept: string; text: string }): void {
+    if (labeled(item.concept, 'money').some(index => holds(index, item.text))) return;
+    for (const [index, line] of out.entries()) {
+      if (cellLines.has(index) || !holds(index, item.text)) continue;
+      const cell = line.segments.findIndex(({ text }) => LABELS[item.concept]?.some(label => distance(label, text.toLowerCase().replace(/[\s:.]+$/, ''), 1) === 1));
+      const text = line.segments[cell]?.text;
+      if (text) { change(index, cell, 0, text.replace(/[\s:.]+$/, '').length, LABELS[item.concept]!.find(label => distance(label, text.toLowerCase().replace(/[\s:.]+$/, ''), 1) === 1)!); return; }
+    }
+  }
+  const itemsProve = (item: { concept: string; value: number }): boolean => item.concept === 'subtotal' && itemSum !== null && near(itemSum, item.value) && (items?.length ?? 0) > 0;
+  for (const item of sums.filter(entry => entry.printed && itemsProve(entry))) repairLabel(item);
   for (const item of sums.filter(entry => !entry.printed)) {
     // The sum must hold, and OCR must agree with every other amount in it.
     const [subtotal, total] = [part('subtotal'), part('total')];
@@ -292,7 +332,6 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
       continue;
     }
     // "N.14" for the printed "N14".
-    const signs = (word: string): string => word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     const short = signs(text).length < 4 && /\d/.test(text) ? out.flatMap(line => line.segments.flatMap(segment => segment.text.split(/\s+/))).find(word => signs(word) === signs(text!)) : undefined;
     if (short) { raw.fields[column.name] = raw.fields[column.name]!.map(item => item.value === null ? item : { ...item, value: short }); changed = true; continue; }
     if (/^[A-Z]{3}$/.test(text) && /\bcurrency\b/.test(normalizeName(column.name))) { repairCurrency(text); continue; }
@@ -304,13 +343,14 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
   return changed || JSON.stringify(raw) !== JSON.stringify(answer) ? { raw, lines: out, ...(found ? { number: found } : {}) } : null;
 }
 
-/** Takes a dot or a comma off the front of a number that has its own separators: ".821.50" is "821.50" beside a spot of dirt. */
+/** Takes a dot or a comma off the front of a number that has its own separators: ".821.50" is "821.50" beside a spot of dirt. The rate "0%" is no amount of tax. */
 function trimmed(schema: TableSchema, raw: RawRecord): RawRecord {
   const clean = (value: string | null): string | null => value?.replace(/^\s*[.,:;'’`·]\s*(?=\d{1,3}(?:[.,\s]\d{3})*[.,]\d{2}$)/, '') ?? null;
   const numeric = (columns: SchemaColumn[]) => new Set(columns.filter(isNumeric).map(column => column.name));
   const fields = numeric(schema.columns);
+  const amounts = numeric(schema.columns.filter(({ name }) => !/\b(?:rate|percent\w*|pct)\b/.test(normalizeName(name))));
   return {
-    fields: Object.fromEntries(Object.entries(raw.fields).map(([name, items]) => [name, fields.has(name) ? items.map(item => ({ ...item, value: clean(item.value) })) : items])),
+    fields: Object.fromEntries(Object.entries(raw.fields).map(([name, items]) => [name, fields.has(name) ? items.map(item => ({ ...item, value: amounts.has(name) && /^\s*0+(?:[.,]0+)?\s*%\s*$/.test(item.value ?? '') ? null : clean(item.value) })) : items])),
     children: Object.fromEntries(Object.entries(raw.children).map(([name, rows]) => {
       const cells = numeric(schema.children?.find(child => child.name === name)?.columns ?? []);
       return [name, rows.map(row => ({ ...row, cells: Object.fromEntries(Object.entries(row.cells).map(([key, value]) => [key, cells.has(key) ? clean(value) : value])) }))];
@@ -321,14 +361,13 @@ function trimmed(schema: TableSchema, raw: RawRecord): RawRecord {
 /** The part of a printed text that is the wanted text with a few misread letters. All digits must be the same. */
 export function similarPart(wanted: string, text: string): { start: number; end: number } | null {
   const have = [...text.matchAll(/\S+/g)];
-  const letters = (part: string): string => part.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-  const goal = letters(wanted);
+  const goal = signs(wanted);
   if (goal.length < 4) return null;
   const count = wanted.split(' ').length;
   let best: { start: number; end: number; far: number } | null = null;
   for (let size = Math.max(1, count - 2); size <= Math.min(have.length, count + 2); size++) for (let from = 0; from + size <= have.length; from++) {
     const [start, end] = [have[from]!.index, have[from + size - 1]!.index + have[from + size - 1]![0].length];
-    const part = letters(text.slice(start, end));
+    const part = signs(text.slice(start, end));
     // "5 1b" and "51b" for "5 lb": OCR read a letter as the digit that looks like it.
     if (looksSame(goal, part)) return { start, end };
     if (Math.abs(part.length - goal.length) * 5 > goal.length || digitsOf(once(part)) !== digitsOf(goal)) continue;

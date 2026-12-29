@@ -121,8 +121,10 @@ function onlyMisread(a: Line[], b: Line[]): boolean {
   const paired = left.every(({ word, noise }) => { const at = right.findIndex(other => misread(word, other.word)); if (at >= 0) right.splice(at, 1); return at >= 0 || noise; });
   return paired && right.every(item => item.noise);
 }
-/** Words of four letters or more, with one different letter for each four. */
+const MONTH = /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)$/;
+/** Words of four letters or more, with one different letter for each four, and "nat" for "net". "Mar" and "May" are two months. */
 function misread(a: string, b: string): boolean {
+  if (a.length === 3 && b.length === 3) return [a, b].every(word => /^\p{L}+$/u.test(word) && !MONTH.test(word) && !CURRENCIES.has(word.toUpperCase())) && [...a].filter((sign, at) => sign !== b[at]).length === 1;
   if (Math.min(a.length, b.length) < 4 || Math.max(a.length, b.length) > 60) return false;
   let row = Array.from({ length: b.length + 1 }, (_, index) => index);
   for (let i = 1; i <= a.length; i++) {
@@ -249,8 +251,14 @@ function isBeyond(segment: Segment, last: Segment['position'] | undefined): bool
   return !shown && !labeledNumbers(segment.lines).length && !hasTotal(segment.lines) && !amountLines(segment.lines);
 }
 
+/** The model can return "Bill No. 514" for the number "514". */
+const withoutLabel = (number: string): string => /^\s*(?:\p{L}+\s+){0,3}(?:no|nr|num|number|#)\s*[.:#]*\s+(?=\S*\d)(\S.*)$/iu.exec(number)?.[1] ?? number;
+
+/** True if OCR found words on the page, and not only the noise of an empty scan. */
+const hasClearWords = (page: Page): boolean => !page.words || page.words.flat().flatMap(line => line.words).filter(word => (word.confidence ?? 100) >= 60 && word.text.replace(/[^\p{L}\p{N}]/gu, '').length >= 3).length >= 3;
+
 function segmentsOf(page: Page, answer: Answer['pages'][number]): Segment[] {
-  const list = answer.segments;
+  const list = answer.segments.map(item => ({ ...item, number: item.number && withoutLabel(item.number) }));
   const starts = list.map((item, index) => {
     if (!index) return 0;
     if (item.first_line !== null) return page.lines.findIndex(line => line.id === item.first_line);
@@ -328,7 +336,7 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
           if (!last || /[\p{L}\p{N}]/u.test(withoutCurrency(text.slice(last.end)).replace(/\b(?:cr|credit)\b/gi, '')) || !(last.money || labeled.some(spot => spot.line.id === line.id && spot.segment === at && spot.start === last.start))) return false;
           return line.text.split(/\s+/).length <= 6 || (at > 0 && !hasWords(text)) || !PROSE.test(text);
         }));
-        const doubt = segment.role === 'blank' && (words.length > 3 || text.some(line => /\d/.test(line)) || page.incomplete) ? 'The model called this page blank, but it has text.'
+        const doubt = segment.role === 'blank' && (((words.length > 3 || text.some(line => /\d/.test(line))) && hasClearWords(page)) || page.incomplete) ? 'The model called this page blank, but it has text.'
           : segment.role !== 'blank' && (labeledNumbers(segment.lines).length || hasTotal(segment.lines) || amountLines(segment.lines) >= 2 || entry) ? 'This page has a document number or amounts, but it belongs to no record.'
           : page.images && !page.lines.length && segment.role !== 'blank' ? 'The text of this page could not be checked on this computer.' : null;
         uses.push({ page: page.page, role: doubt ? 'unassigned' : segment.role, ...(doubt ? { note: doubt } : {}) });

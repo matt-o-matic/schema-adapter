@@ -8,7 +8,7 @@ import { joinReadings, visualLines, wantedWords } from './reading.js';
 import { looksSame, withLetters } from './lookalike.js';
 import { compact, formOf, repairLines, type Known } from './repair.js';
 import type { FoundRecord } from './split.js';
-import { withoutRowNumbers } from './tidy.js';
+import { tidyLines } from './tidy.js';
 import type { Assume, CheckedRecord, RawRecord } from './verify.js';
 
 export interface Reading {
@@ -117,7 +117,7 @@ async function readAgain(item: Reading, pages: Map<number, Page>, signal?: Abort
     }
   }
   throwIfAborted(signal);
-  return changed ? withoutRowNumbers(out) : null;
+  return changed ? tidyLines(out) : null;
 }
 
 const readings = new WeakMap<Page, Awaited<ReturnType<NonNullable<Page['reread']>>>>();

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { extractPages } from '../dist/documents/extract.js';
 import { joinReadings, visualLines, wantedWords } from '../dist/documents/reading.js';
-import { withoutRules } from '../dist/documents/scan-image.js';
+import { withoutHoles, withoutRules } from '../dist/documents/scan-image.js';
 import { extract, invoice, only as record, reasons, start } from './record-helpers.js';
 
 const only = (content, answer) => record(content, answer, { assume: { dollar: 'USD' } });
@@ -459,4 +459,102 @@ test('a due date with its label is not the payment terms, also in two cells', as
 test('short payment terms keep the printed form', async () => {
   const record = await one(`${head}\nTerms: | N14\n${table}`, { ...facts, payment_terms: 'N.14' });
   assert.deepEqual([record.data.payment_terms, record.review], ['N14', []]);
+});
+
+test('punch holes are removed from the image, and letters, squares and dots stay', () => {
+  const [width, height] = [900, 1200];
+  const pixels = new Uint8Array(width * height).fill(255);
+  const disc = (cx, cy, radius) => { for (let y = cy - radius; y <= cy + radius; y++) for (let x = cx - radius; x <= cx + radius; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= radius ** 2) pixels[y * width + x] = 0; };
+  const paint = (x0, y0, x1, y1) => { for (let y = y0; y < y1; y++) pixels.fill(0, y * width + x0, y * width + x1); };
+  disc(30, 200, 14); // a hole at the left edge
+  disc(450, 1170, 14); // a hole at the bottom
+  disc(450, 600, 14); // a mark in the middle of the page
+  disc(40, 400, 3); // a dot at the edge
+  paint(30, 700, 58, 728); // a check box that is filled
+  paint(30, 800, 34, 828); paint(30, 824, 50, 828); // an "L"
+  const out = withoutHoles(pixels, width, height);
+  const dark = (x, y) => out[y * width + x] === 0;
+  assert.deepEqual([dark(30, 200), dark(30, 187), dark(450, 1170), dark(450, 600), dark(40, 400), dark(44, 714), dark(32, 810)], [false, false, false, true, true, true, true]);
+});
+
+test('a misread letter in a name on two lines is corrected', async () => {
+  const content = `${head}\nQuantity | Description | Unit Price | Amount\n2 | Letter paper, 20 | 10.00 | 20.00\n | Ib, case\n3 | Copper pipe | 5.00 | 15.00\nTotal | | | $35.00`;
+  const answer = { ...facts, subtotal: null, tax: null, total: '$35.00', rows: [{ ...rows[0], description: 'Letter paper, 20 lb, case' }, { ...rows[1], description: 'Copper pipe' }] };
+  const record = await one(content, answer);
+  assert.deepEqual([record.review, record.children.lines[0].description], [[], 'Letter paper, 20 lb, case']);
+  // Another number in the name is not a misread letter.
+  const wrong = await one(content, { ...answer, rows: [{ ...rows[0], description: 'Letter paper, 24 lb, case' }, answer.rows[1]] });
+  assert.deepEqual(reasons(wrong, 'lines[0].description'), ['not-found']);
+});
+
+test('the name of an item keeps the printed comma', async () => {
+  const content = `${head}\nQuantity | Description | Unit Price | Amount\n2 | Wood screws, #8 x2 | 10.00 | 20.00\n | in, box\n3 | Courier delivery, same day | 5.00 | 15.00\nTotal | | | $35.00`;
+  const record = await one(content, { ...facts, subtotal: null, tax: null, total: '$35.00', rows: [{ ...rows[0], description: 'Wood screws, #8 x 2 in. box' }, { ...rows[1], description: 'Courier delivery; same day' }] });
+  assert.deepEqual([record.review, record.children.lines.map(line => line.description)], [[], ['Wood screws, #8 x 2 in, box', 'Courier delivery, same day']]);
+  // A printed point stays.
+  const point = await one(content.replace('in, box', 'in. box'), { ...facts, subtotal: null, tax: null, total: '$35.00', rows: [{ ...rows[0], description: 'Wood screws, #8 x 2 in. box' }, { ...rows[1], description: 'Courier delivery, same day' }] });
+  assert.equal(point.children.lines[0].description, 'Wood screws, #8 x 2 in. box');
+});
+
+test('a page number above the name of the company is not a name', async () => {
+  const record = await one(`Page 1 of 1\nAlder Paving | Service Invoice\n311 Chapel St\n${head.replace('Alder Electric\n', '')}\n${table}`, { ...facts, vendor: 'Alder Paving' });
+  assert.deepEqual(record.review, []);
+});
+
+test('a column with the unit does not hide the row numbers and a misread column name', async () => {
+  const content = `Alder Electric | Document No. A-1\nDate: 2026-02-03\nNo. | Description | Qy | U/M | Rate | Ext. Price\n17 | Copper pipe | 1 | ea | 20.00 | 20.00\n18 | Pump seal kit | 1 | ea | 15.00 | 15.00\nTotal | | | | | $35.00`;
+  const record = await one(content, { ...facts, subtotal: null, tax: null, total: '$35.00', rows: rows.map(row => ({ ...row, quantity: '1', unit_price: row.amount })) });
+  assert.deepEqual(record.review.filter(entry => !/quantity/.test(entry.path)), []);
+});
+
+test('the rate "0%" is not an amount of tax', async () => {
+  const content = `${head}\nDescription | Qty | Price | Tax | Amount\nCopper pipe | 2 | 10.00 | 0% | 20.00\nPump seal kit | 3 | 5.00 | 0% | 15.00\nTotal Due | | | | $35.00`;
+  const record = await one(content, { ...facts, subtotal: null, tax: '0%', total: '$35.00' });
+  assert.deepEqual([record.review, record.data.tax], [[], null]);
+});
+
+test('a number with its label in the answer of the split call is the same number', async () => {
+  const second = table.replace(/^/, 'Alder Electric | No. A-1\nPage 2 of 2\n');
+  const first = `${head.replace('No: A-1', 'No. | A-1')}\nPage 1 of 2\nQuantity | Description | Unit Price | Amount\n4 | Ball bearing | 2.00 | 8.00`;
+  const answer = { ...facts, subtotal: null, tax: null, total: null, rows: [{ quantity: '4', description: 'Ball bearing', unit_price: '2.00', amount: '8.00' }, ...rows] };
+  const records = await scan([first, second], [answer], { numbers: ['A-1', 'Invoice No. A-1'], roles: ['start', 'continues'] });
+  assert.deepEqual(records.map(record => [record.pages, reasons(record, null)]), [[[1, 2], []]]);
+});
+
+test('a copy with one misread letter in a short word is a copy, and another month is another document', async () => {
+  const page = `${head.replace('2026-02-03', '3 Mar 2026')}\n${table.replace('Subtotal', 'Net total')}`;
+  const answer = { ...facts, issue_date: '3 Mar 2026' };
+  const copied = await scan([page, page.replace('Net total', 'Nat total')], [answer, answer], { numbers: ['A-1', 'A-1'] });
+  assert.deepEqual(copied.map(record => reasons(record, null)), [[]]);
+  const other = await scan([page, page.replace('Mar', 'May')], [answer, { ...answer, issue_date: '3 May 2026' }], { numbers: ['A-1', 'A-1'] });
+  assert.deepEqual(other.map(record => reasons(record, null)), [['same-number'], ['same-number']]);
+});
+
+test('noise on an empty page is not text', async () => {
+  const noise = 'EEE EERE A | Ni\nB | she | os]\n2\n£7 | El | 5\n50 | EST';
+  const words = (content, confidence) => wordsOf(content).map(line => ({ words: line.words.map(word => ({ ...word, confidence })) }));
+  const use = async confidence => {
+    let id = 0;
+    const pages = [`${head}\n${table}`, noise].map((content, index) => ({ page: index + 1, images: [new Uint8Array(1)], lines: content.split('\n').map(line => lineOf(line, ++id, index + 1)), words: [words(content, index ? confidence : 90)] }));
+    const provider = { name: 'fake', complete: async ({ task, responseSchema }) => task === 'split' ? { output: { pages: [{ page: 1, segments: [start(null, { number: 'A-1' })] }, { page: 2, segments: [start(null, { role: 'blank' })] }] } }
+      : { output: Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type }]) => [key, type === 'object' ? { value: null } : []])) } };
+    return (await extractPages(pages, { schema: invoice, provider, assume: { dollar: 'USD' }, concurrency: 1 })).pages[1].role;
+  };
+  assert.deepEqual([await use(20), await use(90)], ['blank', 'unassigned']);
+});
+
+test('a quantity and its unit in one cell are read under their two columns', async () => {
+  const content = `${head}\nUnits | Unit | Description | Rate | Line Total\n2 | ea | Copper pipe | 10.00 | 20.00\n3 = case | | Pump seal kit | 5.00 | 15.00\nTotal | | | | $35.00`;
+  const lines = content.split('\n').map((line, at) => { const own = lineOf(line, at + 1, 1); if (line.startsWith('3 =')) Object.assign(own.segments[0], { x0: 60, x1: 180 }); return own; });
+  const answer = { ...facts, subtotal: null, tax: null, total: '$35.00' };
+  const provider = { name: 'fake', complete: async ({ task, responseSchema }) => ({ output: task === 'split' ? { pages: [{ page: 1, segments: [start(null, { number: 'A-1' })] }] }
+    : Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type, items }]) => [key, type === 'object' ? { value: answer[key] ?? null } : rows.map(row => ({ ...Object.fromEntries(Object.keys(items.properties).map(name => [name, null])), ...row }))])) }) };
+  const { records } = await extractPages([{ page: 1, images: [new Uint8Array(1)], lines }], { schema: invoice, provider, assume: { dollar: 'USD' }, concurrency: 1 });
+  assert.deepEqual([records[0].review, records[0].children.lines.map(line => line.quantity)], [[], [2, 3]]);
+});
+
+test('a misread letter in the label of a proven subtotal is corrected', async () => {
+  const page = `${head}\nQuantity | Description | Unit Price | Amount\n2 | Copper pipe | 10.00 | 20.00\nNat amount | | | 20.00\nTax | | | 3.50\nTotal | | | $23.50`;
+  const answer = { ...facts, subtotal: '20.00', total: '$23.50', rows: [rows[0]] };
+  assert.deepEqual((await one(page, answer)).review, []);
 });
