@@ -26,9 +26,9 @@ Include a small file or script that shows the problem, with invented data only.
 
 Nothing, until you pass a provider. Then:
 
-- `share: 'masked'` sends the schema, column names, statistics and masked samples. Column names, and the names, descriptions and aliases in your schema, are not masked. If a header row looks like data, the column names are masked too.
+- `share: 'masked'` sends the schema, column names, statistics, masked samples, and what a check of the values found, such as "reference designators" or "this column is the product of two others". Column names, and the names, descriptions and aliases in your schema, are not masked. If a header row looks like data, the column names are masked too.
 - `share: 'raw'` also sends up to five real values for each column.
-- `sendDocument: true` sends the text and the page images of the file.
+- `sendDocument: true` sends the text and the page images of the file. This applies to `extractRecords`, `readImages` and `readPages`.
 
 The OpenAI provider sets `store: false`. The terms of your account decide what else the service keeps.
 

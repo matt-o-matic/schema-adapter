@@ -53,12 +53,13 @@ const provider = openai({ apiKey });           // GPT-6 Luna
 await suggestMapping({ schema, table, provider, share: 'masked' });
 await proposeSchema('members.xlsx', { provider, share: 'masked' });
 await readDocument('scan.png', { readImages: { provider, sendDocument: true } });
+await readDocument('prices.pdf', { readPages: { provider, sendDocument: true } });
 ```
 
 | `share` | What leaves the process |
 |---|---|
 | `'nothing'` | Nothing. The provider is not called. |
-| `'masked'` (default with a provider) | The target schema (names, types, descriptions, aliases), source column names, column statistics, and up to five samples per column. Samples and the schema's `values` have each letter and digit replaced (`A`, `a`, `9`), in every script. |
+| `'masked'` (default with a provider) | The target schema (names, types, descriptions, aliases), source column names, column statistics, what a check of the values found (such as "reference designators"), and up to five samples per column. Samples and the schema's `values` have each letter and digit replaced (`A`, `a`, `9`), in every script. |
 | `'raw'` | The same, with up to five real values per column. |
 
 Column names can be sensitive. A caller who cannot share them uses `'nothing'`.
@@ -140,6 +141,17 @@ These cases also go to `review`:
 
 If OCR is not installed or cannot read a line, the values from that image all go to `review`.
 
+#### Second readings of a picture
+
+One reading of a picture is not enough. OCR misses many words of a phone photo, and a model can misread a letter without a sign of doubt. So a value from a picture gets more evidence, and a value without evidence goes to a person.
+
+- **Before OCR**, `scan-image.ts` takes out dark bands, punch holes and ruled lines, and enlarges small text.
+- **A misread word is corrected** only if something else proves it: the sums of the document, the form of the number, or the same value in another place (`repair.ts`, `second-look.ts`).
+- **A scanned invoice** gets a second question about each value that did not pass. The question does not show the first answer. If both answers agree, the known label or the correct word takes the place of the misread one, and all checks run again (`confirm.ts`).
+- **A receipt** is read again as a complete picture, if OCR and the sums do not prove the first reading. The model copies every line and answers the fields from these lines. A third reading looks at single fields (`transcript.ts`, `agreement.ts`).
+- **If the readings differ, a majority is not enough.** For a letter in the name of a shop, OCR or the web address on the receipt must show the same letter. For the open names of the practice receipts, the majority had the wrong letter in about one of three.
+- **The sums can prove a total without a readable label:** a subtotal and its tax add up to the total, and cash less change is the total (`totals.ts`, `parts.ts`).
+
 #### Several records in one file
 
 One file returns a list of records. Finding the boundaries is a separate stage, before any value is extracted.
@@ -201,7 +213,7 @@ schema-adapter demo
 ```
 
 `--ai openai --share masked|raw` turns on the provider. The key comes only from `OPENAI_API_KEY`.
-Images need `--send-document`, and `convert` needs `--values-reviewed` for a file that was read from an image or a list.
+Images need `--send-document`. For a PDF with text, `--ai openai --send-document` lets the model read the tables. `convert` needs `--values-reviewed` for a file that was read from an image or a list.
 `demo` starts the local review page on 127.0.0.1. It refuses requests with another host name and requests that its own page did not send.
 
 ## Schema format
@@ -259,6 +271,7 @@ One table is one JSON object. Output rows are flat.
 One entry per target column. Operations: `text`, `number`, `integer`, `boolean`, `date`, `datetime`, `name`, `join`, `sum`, `map`, `constant`, `skip`.
 `sum` adds two or more number columns with exact decimals. Its status is always `review`, because the file does not hold the value. A blank part sets the row aside, unless a person turns on `blankAsZero`.
 `unusedColumns` lists the source columns that no target uses.
+A model gets each mapping two times, the second time with the source columns in reverse order. If the two answers differ on a field, its status is `review` and its confidence is low. One answer alone was nearly as often right, but nothing showed where it was wrong.
 There are no expressions and no code. An approved mapping holds no source rows, except constants and value maps that a person entered.
 It records a fingerprint of the source columns and of the schema parts that change a result. New aliases and descriptions do not make it invalid. If either changes, `applyMapping` refuses it.
 
@@ -313,6 +326,20 @@ A PDF holds no tables, only text and lines at places on the page. `src/pdf-rules
 - Text and lines outside the page are ignored.
 
 `test/pdf-tables.test.js` draws small price lists for each of these cases. Real price lists stay out of the repository.
+
+### With a model
+
+Some pages have no lines, and only their meaning shows which name belongs to which column. For these, `readPages` asks a model. `src/page-tables.ts` makes the request and checks the answer. `src/page-reader.ts` compares the readings.
+
+1. Each piece of text on the page gets a number. The model gets the pieces and the picture of the page. It returns tables of piece numbers, so it can only place text that the file holds. It cannot write a value.
+2. Code checks the answer against the page: every number exists, no piece is used two times, the cells of a column stand below each other, and no line with values is left out. If something does not fit, the model gets its answer back with a list of the places, up to two times.
+3. Code compares the answer with the tables that the rules read. If they are equal, the page is done. If not, the page is read again, up to three times, until two readings agree.
+4. A row on which the readings do not agree has a `problem`, so a mapping sets it aside. A table gets `review` with the reason `two-readings` if the readings do not agree on the whole table.
+5. If no answer fits the page, the tables of the rules stay, with `review` and the reason `read-by-rules`.
+
+`test/page-reader.test.js` has a test for each of these steps, with invented pages and a provider that gives fixed answers.
+
+### Measured
 The reader is measured on public price lists that were not used to adjust it. The right values are written down before the first run, and only the first run counts as unseen.
 
 | Test | Pages | Lists | Cells right | Column names right |

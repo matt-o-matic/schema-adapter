@@ -109,7 +109,7 @@ npx schema-adapter demo
 | Content | Support |
 |---|---|
 | **Tables** in XLSX, XLSM, CSV, TSV, JSON, DOCX, PPTX, HTML and Markdown | Full. No model is needed. |
-| **Tables** in PDF with text, such as price lists | No model is needed. The reader uses the drawn lines and the places of the text. Quality depends on the layout, see [Measured accuracy](#measured-accuracy). Compare the rows with the file before you approve a mapping. |
+| **Tables** in PDF with text, such as price lists | No model is needed. The reader uses the drawn lines and the places of the text. Quality depends on the layout, see [Measured accuracy](#measured-accuracy). A model can place the text instead (`readPages`). Compare the rows with the file before you approve a mapping. |
 | **Tables** in images (PNG, JPEG, WebP, GIF) and scanned PDFs | Full. Needs a model that reads images. Every value needs a review. |
 | **Receipts, quotes and invoices**, one or many in a file | Needs a model. Code checks every value against the document. A value that fails is null and goes to review. |
 | **Lists**, such as repeated "Name: ..." blocks or steady bullets | Best effort, only in a document without a table. Every value needs a review. An unsteady list gives no rows and a reason. |
@@ -176,6 +176,7 @@ const provider = openai({ apiKey: process.env.OPENAI_API_KEY });
 const mapping = await suggestMapping({ schema, table, provider });          // share: 'masked' is the default
 const proposal = await proposeSchema('members.xlsx', { provider });
 const scan = await readDocument('scan.png', { readImages: { provider, sendDocument: true } });
+const list = await readDocument('prices.pdf', { readPages: { provider, sendDocument: true } });
 ```
 
 `share` decides what the model sees of a table:
@@ -183,12 +184,12 @@ const scan = await readDocument('scan.png', { readImages: { provider, sendDocume
 | `share` | What leaves your process |
 |---|---|
 | `'nothing'` | Nothing. |
-| `'masked'` | The schema, the column names, statistics, and samples in which `Avery 12` becomes `Aaaaa 99`. |
+| `'masked'` | The schema, the column names, statistics, samples in which `Avery 12` becomes `Aaaaa 99`, and what a check of the values found, such as "reference designators". |
 | `'raw'` | The same, with up to five real values for each column. |
 
 A model can only choose from a closed set of operations. It cannot run code or return a converted value of a table.
 Column names are not masked. If they are sensitive, use `'nothing'`. A name that the reader took from a title between the rows is sent only if its words are common column words or stand in your schema or the header.
-For images, receipts, quotes and invoices, the provider must see the document. This needs `sendDocument: true`.
+For images, PDF pages, receipts, quotes and invoices, the provider must see the document. This needs `sendDocument: true`.
 
 A different provider is one object with a `name` and a `complete(request)` function. See [the API reference](docs/api.md#providers).
 

@@ -7,14 +7,19 @@ This project follows [semantic versioning](https://semver.org). Before 1.0, a mi
 The first version.
 
 - Reads tables from XLSX, XLSM, CSV, TSV, JSON, DOCX, PPTX, HTML, Markdown and PDF, and with a model from images and scanned PDFs.
-- Reads PDF tables with and without drawn lines: tight columns, wrapped and merged cells, lists side by side, several items in one box, and section titles, which become a column.
-- Reads sheets with a letterhead, titles between the rows, lists that go on in the next row, and two tables one below the other.
+- Reads PDF tables with and without drawn lines: tight columns, wrapped and merged cells, turned text, names on colored boxes, lists side by side, several items in one box, and section titles, which become a column.
+- Can use a model for the tables of a PDF with text (`readPages`). The model only says where each value stands. The values come from the text of the file. A row on which the readings differ is set aside for a person.
+- Reads sheets with a letterhead, titles between the rows, lists that go on in the next row, and two tables one below the other. It finds the column names below a form, a legend or a total.
+- Empty cells at the right side of a sheet do not count for the limit of columns. A row that repeats the same cells up to the last column of the sheet keeps one copy, with a note.
 - Reads decimal commas, percentages and currency signs, with the format set for each column.
 - Proposes a schema from SQL, JSON Schema, a data dictionary or sample data.
 - Suggests a column mapping with local rules or with a model, and converts rows with an approved mapping.
+- Asks a model two times for each mapping, with the columns in another order. Each difference between the two answers is marked for review.
+- Tells the model what a check of all values of a column found, such as reference designators, part numbers, or a price that is the product of two other columns.
 - Adds number columns for a target such as `total_hours`, always with a review.
 - Moves original cells for applications that have their own parser.
 - Reads receipts, quotes and invoices, with many records in one file.
-- Checks the total of a receipt with the amounts around it: tax, tip, rounding, cash and change.
+- Checks the total of a receipt with the amounts around it: tax, tip, rounding, cash and change. The sums can also prove a total with a damaged label.
+- Reads the picture of a receipt up to three times. A value on which the readings differ goes to review.
 - Reads steady lists in documents that have no table, as best effort.
 - Has a command line and a local review page.

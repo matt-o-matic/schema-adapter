@@ -44,7 +44,7 @@ A file is a path, or `{ bytes, fileName, contentType? }` with `bytes` as a `Uint
 |---|---|
 | `name` | The table name if the source has none |
 | `provider`, `share` | Lets a model improve names, types and descriptions. See [Providers](#providers). |
-| `readImages`, `headerRows`, `limits`, `signal` | As in `readDocument` |
+| `readImages`, `readPages`, `headerRows`, `limits`, `signal` | As in `readDocument` |
 
 The result is plain JSON, so you can store it and show it to a person:
 
@@ -65,6 +65,7 @@ Returns the schemas without the evidence. It throws `OPEN_QUESTIONS` if `questio
 |---|---|
 | `headerRows` | Corrects a header: `{ Members: 3, Notes: 'none' }`, by table label or id |
 | `readImages` | `{ provider, sendDocument: true, concurrency? }` reads tables from images and scanned pages |
+| `readPages` | `{ provider, sendDocument: true, concurrency? }` reads the tables of PDF pages that have text. The model sees the picture and the text of each page and says where each value stands. The values come from the text of the file. A row on which the readings do not agree has a `problem`. `markdown` does not change. |
 | `ocr` | Reads the text of images and scanned pages on this computer. It gives text and not tables. |
 | `limits`, `signal` | See [Limits](#limits) |
 
@@ -73,7 +74,7 @@ The result has `tables`, `skipped` (tables that were left out, with the reason),
 A table has `id`, `label`, `columns`, `rows` (`{ row, page, cells, problem? }`), `titles`, `notes`, and:
 
 - `headerSuspect`: true if the first row can be data, or if most columns have no name. Ask a person, and correct it with `headerRows`.
-- `review`: set if a person must compare the values with the original (`read-from-image` or `read-from-list`).
+- `review`: set if a person must compare the values with the original. The `reason` is `read-from-image`, `read-from-list`, `two-readings` (the model read the page more than one time, and the readings do not agree on this table) or `read-by-rules` (the model gave no answer that fits the page, so the rows come from the rules).
 - `sectionColumn`: the name of a column that the reader added, if titles stand between the rows of the table. It repeats the title above each row. Its entry in `columnIndexes` is -1.
   The name is usually `Section`. If every title reads like "Category: Bolts", the name is `Category` and the value is "Bolts".
 
@@ -90,6 +91,7 @@ Returns `{ table, score }[]`, with the best match first.
 ### `suggestMapping({ schema, table, provider?, share?, ... })`
 
 Returns a draft: `fields` has one operation for each target column, with `confidence`, `status` (`ok` or `review`) and `why`. `unusedColumns` lists source columns with data that no field uses.
+With a provider, each call sends two requests with the columns in a different order. A field on which the two answers differ gets the status `review`.
 
 | Operation | Properties |
 |---|---|
