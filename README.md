@@ -9,6 +9,7 @@ A row that does not convert safely is set aside with a reason. It is never guess
 - Works without a network and without a model. Local rules read files, propose schemas and suggest mappings.
 - With a model, it understands unusual column names, reads tables from scans, and reads receipts, quotes and invoices.
 - TypeScript, Node 22.13 or later, ESM. Files are read in worker threads.
+- [Measured accuracy](#measured-accuracy) on public files, with the weak results too.
 
 ## Install
 
@@ -108,12 +109,61 @@ npx schema-adapter demo
 | Content | Support |
 |---|---|
 | **Tables** in XLSX, XLSM, CSV, TSV, JSON, DOCX, PPTX, HTML and Markdown | Full. No model is needed. |
-| **Tables** in PDF with text, such as price lists | No model is needed. The reader uses the drawn lines and the places of the text. Quality depends on the layout. In two tests on public price lists that it had not seen, 95% of the cells were right on 35 pages, and 83% on 21 other pages. [The plan](docs/plan.md#tables-in-pdfs-with-text) has the details. Compare the rows with the file before you approve a mapping. |
+| **Tables** in PDF with text, such as price lists | No model is needed. The reader uses the drawn lines and the places of the text. Quality depends on the layout, see [Measured accuracy](#measured-accuracy). Compare the rows with the file before you approve a mapping. |
 | **Tables** in images (PNG, JPEG, WebP, GIF) and scanned PDFs | Full. Needs a model that reads images. Every value needs a review. |
 | **Receipts, quotes and invoices**, one or many in a file | Needs a model. Code checks every value against the document. A value that fails is null and goes to review. |
 | **Lists**, such as repeated "Name: ..." blocks or steady bullets | Best effort, only in a document without a table. Every value needs a review. An unsteady list gives no rows and a reason. |
 | **Prose**, such as contracts and letters | Not supported. |
 | `.doc`, `.xls`, `.ppt` | Not supported. Save the file in the current format. |
+
+## Measured accuracy
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/accuracy-dark.svg">
+  <img src="docs/accuracy-light.svg" width="760" alt="Bar chart of the measured accuracy. Stock and store lists 100%, bills of materials 87%, cells of PDF price lists 95% and 83%, receipt totals 88% and 68%, invoices found 100%. The tables below have every number.">
+</picture>
+
+Each number is the first run on files that were not used to adjust the library. Some of the errors are fixed since then. The chart does not include those fixes.
+Real documents are more varied than any test. Test with your own files before you rely on a rate.
+
+### Tables
+
+"Right" means that the cell has the right value in the right column. A cell that is wrong but marked for review, or that stands in a row that was set aside, counts as not right. Columns where more than one answer can be right were not scored.
+
+| Files | Right | Notes |
+|---|---|---|
+| Stock and store lists: 3 public CSV files, 4,600 rows | 100% of 37,700 cells | With `gpt-6-luna` and masked samples. Nobody corrected the mapping. |
+| Bills of materials: 12 public XLSX and CSV files, 440 rows | 87% of 2,842 cells | The same. 2 wrong cells were not marked. The rest was marked for review, set aside or left out. |
+| PDF price lists, first test: 35 pages of 20 public lists | 95% of the cells, 84% of the column names | Without a model |
+| PDF price lists, second test: 21 pages of 11 other lists | 83% of the cells, 80% of the column names | Without a model. 17 pages gave 90% or more, and 4 pages gave 38% or less. |
+
+[The plan](docs/plan.md#tables-in-pdfs-with-text) says what went wrong on the weak pages, and what is fixed.
+
+### Receipts
+
+The checks were measured alone on real receipts from two public research sets, SROIE and WildReceipt. This measurement uses the text and the answers of the sets, without a model and without OCR.
+The rules were adjusted on one half of each set. The numbers are from the other half, 1,182 receipts, which was scored only at the end.
+
+| Field | Right values that pass without a review | Wrong printed values that would pass |
+|---|---|---|
+| Date | 98% and 90% | 0 of 52 |
+| Total | 88% and 68% | 12 of 6,284 |
+| Vendor | 95% and 89% | 147 of 5,326 |
+
+The first percentage is for SROIE and the second is for WildReceipt. "Wrong printed values" are all the other amounts, dates and lines at the top of the same receipts. One of them reaches you only if the model also picks it.
+
+### Invoices
+
+These documents are made up. "Silent" means a wrong value that was not marked for review. Each file ran two times with `gpt-6-luna`.
+
+| Files | Invoices found, with the right pages | Records that need no review | Silent wrong money, dates, vendors or invoice numbers |
+|---|---|---|---|
+| 100-page PDFs with text (2, 37 and 100 invoices) | 139 of 139 (100%) | 136 (98%) | 0 |
+| 100-page scans (2, 37 and 100 invoices) | 139 of 139 (100%) | 116 and 117 (84%) | 0 |
+
+In the scans, one repeated copy of an invoice stayed as an extra record that is marked for review. Three payment terms were wrong and not marked in the six scan runs: a sentence such as "Payable by March 31, 2026" was taken as payment terms.
+
+A 100-page PDF with text took 33 to 65 seconds and 85,000 to 198,000 tokens. A 100-page scan took 111 to 156 seconds and 683,000 to 774,000 tokens, with up to 490 MB of memory.
 
 ## Use a model
 
@@ -168,35 +218,9 @@ Runnable examples, each with a sample file. They need `OPENAI_API_KEY`:
 
 These two need no key: [quick-start.mjs](examples/quick-start.mjs), and [your-own-rules.mjs](examples/your-own-rules.mjs) for an application that has its own parser.
 
-### Measured accuracy
+### What `ready: true` means
 
-The test documents are synthetic, and none of these files was used to adjust the rules. "Silent" means a wrong value that was not marked for review.
-Each file ran two times with `gpt-6-luna`.
-
-| Files | Invoices found, with the right pages | Records that need no review | Silent wrong money, dates, vendors or invoice numbers |
-|---|---|---|---|
-| 100-page PDFs with text (2, 37 and 100 invoices) | 139 of 139 | 136 | 0 |
-| 100-page scans (2, 37 and 100 invoices) | 139 of 139 | 116 and 117 | 0 |
-
-In the scans, one repeated copy of an invoice stayed as an extra record that is marked for review. Three payment terms were wrong and not marked in the six scan runs: a sentence such as "Payable by March 31, 2026" was taken as payment terms.
-
-A 100-page PDF with text took 33 to 65 seconds and 85,000 to 198,000 tokens. A 100-page scan took 111 to 156 seconds and 683,000 to 774,000 tokens, with up to 490 MB of memory.
-Real documents are more varied than these. Test with your own files before you rely on a rate.
-
-The checks were also measured alone on real receipts from two public research sets, SROIE and WildReceipt. This measurement uses the text and the answers of the sets, without a model and without OCR.
-The rules were adjusted on one half of each set. The numbers are from the other half, 1,182 receipts, which was scored only at the end.
-
-| Field | Right values that pass without a review | Wrong printed values that would pass |
-|---|---|---|
-| Date | 98% and 90% | 0 of 52 |
-| Total | 88% and 68% | 12 of 6,284 |
-| Vendor | 95% and 89% | 147 of 5,326 |
-
-The first percentage is for SROIE and the second is for WildReceipt. "Wrong printed values" are all the other amounts, dates and lines at the top of the same receipts. One of them reaches you only if the model also picks it.
-
-What `ready: true` means, and what it does not:
-
-- It means that every value passed the checks: the value is printed in the document, next to a label that fits. It does not prove that the value is right.
+- Every value passed the checks: the value is printed in the document, next to a label that fits. It does not prove that the value is right.
 - The checks know labels from lists, most of them English. A value with a label that they do not know goes to review.
 - A wrong value can still pass in rare layouts. One is the total of a section, such as "Labor | Total | 45.00", if the document shows no larger amount below it. Another is a slogan or a brand at the top of a receipt, which can pass as the name of the vendor.
 - Free text, such as payment terms and descriptions, is only compared with the printed text.
