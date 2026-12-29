@@ -6,7 +6,7 @@ import type { Line } from './pages.js';
 export type Kind = 'money' | 'date' | 'code' | 'party' | 'cell';
 
 const TAX = '(?:tax(?:es)?|vat|gst|hst|sst|mwst|ust|iva|tva|btw)';
-const ALL = '(?:total\\w*|totl|totaal|gesamt\\w*|summe|somme|somma|suma|toplam|razem|celkem|kokku|ukupno|jumlah|yhteens[aä]|итого|всего|σ[υύ]νολο|合計|合计|總計|总计|합계)';
+const ALL = '(?:total\\w*|totl|totaal|gesamt\\w*|summe|somme|somma|suma|toplam|razem|celkem|kokku|ukupno|jumlah|yhteens[aä]|[oö]sszesen|v[eé]g[oö]sszeg|fizetend[oő]|итого|всего|σ[υύ]νολο|合計|合计|總計|总计|합계)';
 const OF_AMOUNT = '(?:\\s+(?:amount|amt|sales?|price|cost|rm|usd|eur|gbp))*';
 
 // In each list, a specific label comes before a general one that it contains.
@@ -135,7 +135,7 @@ export function conceptOf(names: string[], kind: Kind): string | null {
 const NUMBER = String.raw`(?<=^\W*)\d{1,6}[.,] \d{2}(?=[\s)]*\p{Sc}?\s*$)|\d{1,3}(?:[ '’\u00a0]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)*|(?<=(?:^|RM|[-−–﹣－\p{Sc}])\s*)[.,]\d{2}(?=\s*$)`;
 // Every currency sign of Unicode, and "R$" and "zł", so that a sign in front of them is found.
 // "RM 45.00" is an amount in ringgit, and "RM 204" can be a room. "Euro 5" is a class of engines. "R15.00" and "P15.00" are rand and pesos. "Rs" is the rupee of several countries.
-const SYMBOL = String.raw`(?<![A-Z])[A-Z]{1,3}\$|\p{Sc}|zł|Kč|(?:RM|Eur(?:os?)?|EUROS?)(?!\p{L}|\s*\d+(?![\d.,]))|R[sp](?!\p{L})\.?|R[Pp]\.?(?=\s?\d{1,3}[.,]\d{3})|đ(?!\p{L})|(?<![\p{L}\p{N}])[RPKQLN](?=\d[\d.,]*[.,]\d{2}(?!\d))|(?<=\d\s?)[円원元]|(?:USD|CAD|AUD|NZD|EUR|GBP|CHF|JPY|CNY|INR|MXN|SEK|NOK|DKK|PLN|SGD|HKD|TWD|KRW|THB|MYR|IDR|PHP|VND|ILS|AED|SAR|CZK|HUF|RON|BRL|ZAR|CLP)(?:(?![\p{L}\d_])|(?=\d[\d.,]*[.,]\d{2}(?!\d)))`;
+const SYMBOL = String.raw`(?<![A-Z])[A-Z]{1,3}\$|\p{Sc}|zł|Kč|(?:RM|Eur(?:os?)?|EUROS?)(?!\p{L}|\s*\d+(?![\d.,]))|R[sp](?!\p{L})\.?|R[Pp]\.?(?=\s?\d{1,3}[.,]\d{3})|đ(?!\p{L})|(?<![\p{L}\p{N}])[RPKQLN](?=\d[\d.,]*[.,]\d{2}(?!\d))|(?<=\d\s?)[円원元]|(?<!\p{L})(?:P[Hh][Pp]|K[Ss][Hh]s?|D[Hh]s?|T[Kk])(?!\p{L})\.?|(?<=\d[.,\s]\d{3}\s?)Ft(?!\p{L})|(?<![\p{L}\p{N}])(?:L\.?E\.?|SR|QR|TL|[KBJ]D|EGP|QAR|TRY|KWD|BHD|OMR|JOD|LKR|PKR|KES|NGN|GHS|MAD|TND|COP|PEN|ARS|RSD|BGN|ISK)(?=\s?\d[\d.,]*[.,]\d{2,3}(?!\d))|(?<=\d[.,]\d{2}\s?)(?:L\.?E\.?|SR|QR|TL|EGP|QAR|TRY|LKR|PKR|KES|NGN|GHS|MAD|COP|PEN|ARS|RSD|BGN)(?!\p{L})|(?:USD|CAD|AUD|NZD|EUR|GBP|CHF|JPY|CNY|INR|MXN|SEK|NOK|DKK|PLN|SGD|HKD|TWD|KRW|THB|MYR|IDR|PHP|VND|ILS|AED|SAR|CZK|HUF|RON|BRL|ZAR|CLP)(?:(?![\p{L}\d_])|(?=\d[\d.,]*[.,]\d{2}(?!\d)))`;
 // Codes such as ALL, TOP and PEN are words too, so they count only where a currency is expected.
 export const CURRENCIES = new Set(Intl.supportedValuesOf('currency'));
 // Each optional part takes the spaces after it, so that a long run of spaces has one reading only.
@@ -166,14 +166,22 @@ const DATE = new RegExp([
   String.raw`(?<!\p{N})\d{4}(?<year>[-/.])\d{1,2}\k<year>(?:\d{2}(?=\d{2}:\d{2})|\d{1,2}(?!\p{N}))`,
   // OCR can join the year and the time: "4/4/20127:33AM".
   String.raw`(?<!\p{N})\d{1,2}(?<day>[-/.])\d{1,2}\k<day>(?:(?:19|20)\d{2}(?=\d{1,2}:\d{2})|(?:19|20)\d{2}(?!\p{N})|\d{2}(?=\d{2}:\d{2})|\d{4}(?!\p{N})|\d{2}(?!\p{N}))`,
+  // "2017. 12. 30", "30. 12. 2017", "12 / 30 / 2017"
+  String.raw`(?<!\p{N}|\p{N}[.,/-])(?:19|20)\d{2}\s?(?<gap>[-/.])\s?(?:0?[1-9]|1[0-2])\s?\k<gap>\s?(?:0?[1-9]|[12]\d|3[01])(?!\p{N}|[.,/-]\p{N})`,
+  String.raw`(?<!\p{N}|\p{N}[.,/-])(?:0?[1-9]|[12]\d|3[01])\s?(?<space>[-/.])\s?(?:0?[1-9]|[12]\d|3[01])\s?\k<space>\s?(?:19|20)\d{2}(?!\p{N}|[.,/-]\p{N})`,
+  // "2017年12月30日", "24 二月 15"
+  String.raw`(?<!\p{N})(?<y4>(?:19|20)?\d{2})\s?[年년]\s?(?<m4>\d{1,2}|[一二三四五六七八九十]{1,2})\s?[月월]\s?(?<d4>\d{1,2})\s?[日일]?(?!\p{N})`,
+  String.raw`(?<!\p{N})(?<d5>\d{1,2})\s?(?<m5>[一二三四五六七八九十]{1,2}|\d{1,2})\s?月\s?(?<y5>(?:19|20)?\d{2})(?!\p{N}|\s?日)`,
   // "Date: 20180428"
   String.raw`(?<=(?:date|datum|fecha|data|tarih|\bdt)\W{0,3})(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?!\p{N})`,
   // "20180428/191204" has the time behind it.
   String.raw`(?<=^\W*)(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=\s*[/T-]\s*(?:[01]\d|2[0-3])[0-5]\d[0-5]\d(?!\d)|\s+\d{1,2}:\d{2})`,
   // "05 May 2018", "18AVR2014", "15Aug-2016", "01APR'17", "3 de mayo de 2018"
-  String.raw`(?<!\p{N}|\p{N}[.,/-])(?<d>\d{1,2})(?:st|nd|rd|th|er|\.)?(?<a>[\s\-/.,\\]{0,3})(?:(?:de|of)\s+)?(?<m>\p{L}{3,12})\.?,?(?<b>[\s\-/.,\\]{0,3})(?:(?:de|del|of)\s+)?${APOSTROPHE}?(?<y>${YEAR})`,
+  String.raw`(?<!\p{N}|\p{N}[.,/-])(?<d>\d{1,2})(?:st|nd|rd|th|er|\.)?(?<a>[\s\-/.,\\]{0,3})(?:(?:de|of)\s+)?(?<m>\p{L}{3,12})\.?,?(?<b>[\s\-/.,\\]{0,3})(?:(?:de|del|of)\s+)?(?:${APOSTROPHE}\s?)?(?<y>${YEAR})`,
   // "May 5, 2018", "Dec06'15", "MONMAY11.2015", "Jul-28-2015"
-  String.raw`(?<!\p{L})(?<m2>\p{L}{3,20})(?<a2>[\s\-/.,\\]{0,3})(?<d2>\d{2}(?=(?:19|20)\d{2}(?!\d))|\d{1,2})(?:st|nd|rd|th)?(?<b2>[\s\-/.,\\]{0,3})(?<q>\s?${APOSTROPHE}\s?)?(?<y2>${YEAR})`
+  // "Feb 11 13:16:47 2017"
+  String.raw`(?<!\p{L})(?<m3>\p{L}{3,9})\s+(?<d3>\d{1,2})\s+\d{1,2}:\d{2}(?::\d{2})?\s+(?:[A-Z]{3,4}\s+)?(?<y3>(?:19|20)\d{2})(?!\d)`,
+  String.raw`(?<!\p{L})(?<m2>\p{L}{3,20})(?<a2>[\s\-/.,\\]{0,3}|${APOSTROPHE})(?<d2>\d{2}(?=(?:19|20)\d{2}(?!\d))|\d{1,2})(?:st|nd|rd|th)?(?<b2>[\s\-/.,\\]{0,3})(?<q>\s?${APOSTROPHE}\s?)?(?<y2>${YEAR})`
 ].join('|'), 'giu');
 
 /** Year, month and day of a date with the name of a month, or of "20180428". The year can have two digits. Null for all others. */
@@ -183,17 +191,23 @@ export function namedDate(text: string): { year: string; month: number; day: num
   const [match] = text.matchAll(DATE);
   return match ? monthOf(match) : null;
 }
+/** "十二" is 12. */
+const signNumber = (text: string): number => /^\d+$/.test(text) ? Number(text) : [...text].reduce((sum, sign) => sum + '一二三四五六七八九十'.indexOf(sign) + 1, 0);
 function monthOf(match: RegExpMatchArray): { year: string; month: number; day: number; skip: number } | null {
-  const { d, a, m, b, y, m2, a2, d2, b2, q, y2 } = match.groups!;
-  const word = LETTERS(m ?? m2 ?? '');
+  const { d, a, m, b, y, m2, a2, d2, b2, q, y2, m3, d3, y3, y4, m4, d4, y5, m5, d5 } = match.groups!;
+  if (m4 ?? m5) {
+    const month = signNumber((m4 ?? m5)!), day = Number(d4 ?? d5);
+    return month > 0 && month < 13 && day > 0 && day < 32 ? { year: (y4 ?? y5)!, month, day, skip: 0 } : null;
+  }
+  const word = LETTERS(m ?? m2 ?? m3 ?? '');
   if (!word) return null;
   const skip = m2 && !MONTHS.has(word) ? DAY_PREFIX.exec(word)?.[0].length ?? 0 : 0;
-  const name = word.slice(skip), month = MONTHS.get(name), day = Number(d ?? d2);
+  const name = word.slice(skip), month = MONTHS.get(name), day = Number(d ?? d2 ?? d3);
   if (!month || day < 1 || day > 31) return null;
-  if ((y ?? y2)!.length === 2) {
-    if (m ? !PLAIN_MONTH.has(name) && name.length < 4 && !/[-/.]/.test(a! + b!) : !q && !(/[-/.]/.test(a2!) && a2 === b2) && !/^\s+\d{1,2}:\d{2}/.test(match.input!.slice(match.index! + match[0].length))) return null;
+  if ((y ?? y2 ?? y3)!.length === 2) {
+    if (m ? !PLAIN_MONTH.has(name) && name.length < 4 && !/[-/.]/.test(a! + b!) : !q && !/,/.test(b2!) && !(/[-/.]/.test(a2!) && a2 === b2) && !/^\s+\d{1,2}:\d{2}/.test(match.input!.slice(match.index! + match[0].length))) return null;
   }
-  return { year: (y ?? y2)!, month, day, skip };
+  return { year: (y ?? y2 ?? y3)!, month, day, skip };
 }
 
 export const withoutCurrency = (text: string): string => text.replace(new RegExp(SYMBOL, 'gu'), ' ').replace(/\b[A-Z]{3}\b/g, word => CURRENCIES.has(word) ? ' ' : word);
@@ -346,7 +360,7 @@ export function datesIn(text: string): Printed[] {
   const found: Printed[] = [];
   DATE.lastIndex = 0;
   for (let match = DATE.exec(text); match; match = DATE.exec(text)) {
-    const named = match.groups!.m ?? match.groups!.m2 ? monthOf(match) : undefined;
+    const { m, m2, m3, m4, m5 } = match.groups!, named = m ?? m2 ?? m3 ?? m4 ?? m5 ? monthOf(match) : undefined;
     // After "12 Marble 10", the search goes on behind the first number.
     if (named === null) { DATE.lastIndex = match.index + (/^\d+|^\p{L}+/u.exec(match[0])?.[0].length ?? 1); continue; }
     const start = match.index + (named?.skip ?? 0);
@@ -355,8 +369,12 @@ export function datesIn(text: string): Printed[] {
   return found;
 }
 
+/** "2017. 12. 30" as "2017.12.30". */
+export const joinedDate = (text: string): string => text.replace(/\s?([-/.])\s?/g, '$1');
+
 /** False for "41-52-24", "2019-37-08" and "91.1.15", which no order of day, month and year can explain. */
-export function possibleDate(text: string): boolean {
+export function possibleDate(spaced: string): boolean {
+  const text = joinedDate(spaced);
   const [, month, day] = (/^\d{4}\D(\d{1,2})\D(\d{1,2})$/.exec(text) ?? []).map(Number);
   if (month !== undefined && day !== undefined) return month > 0 && month <= 12 && day > 0 && day <= 31;
   const [, a, b] = (/^(\d{1,2})\D(\d{1,2})\D\d+$/.exec(text) ?? []).map(Number);
@@ -409,7 +427,7 @@ const THREE_DECIMALS = /\b(?:KWD|BHD|OMR|JOD|TND|LYD|IQD|[Dd]inars?|DINARS?|fils
 /** Weights and volumes have three decimals too. */
 const MEASURED = /(?<!\p{L})(?:kgs?|kilo\w*|weight|gewicht|poids|peso|lit(?:er|re)s?|lbs?|tons?|tonnes?|[mc]m|m[²³23])(?!\p{L})/iu;
 /** Currencies that print no cents. */
-const NO_CENTS = /^(?:R[Pp]\.?|IDR|VND|KRW|JPY|[đ₫₩円원元])$/;
+const NO_CENTS = /^(?:Ft|R[Pp]\.?|IDR|VND|KRW|JPY|[đ₫₩円원元])$/;
 /** "4.00 items" and "2.00 x" are counts. */
 const COUNTED = /^\s*(?:x\s*)?(?:items?|pcs|pieces|qty|x)(?!\p{L})|^\s*\p{L}{2}/iu;
 /**
@@ -419,11 +437,16 @@ const COUNTED = /^\s*(?:x\s*)?(?:items?|pcs|pieces|qty|x)(?!\p{L})|^\s*\p{L}{2}/
 export function wholeAmounts(lines: Line[]): '.' | ',' | null {
   const found = new Set<string>();
   const clear = new Set<string>();
-  let [points, commas, rounded, large, measured, currency] = [0, 0, 0, false, false, false];
+  const rates = new Set<string>();
+  let [points, commas, rounded, large, measured, currency, foreign] = [0, 0, 0, false, false, false, false];
   for (const line of lines) for (const { text } of line.segments) {
     if (THREE_DECIMALS.test(text)) return null;
     measured ||= MEASURED.test(text);
     for (const { number, symbol, start, end } of amountsIn(text)) {
+      // "USD @21.080000" is a rate, and its mark is not the mark of the groups.
+      if (/^\d+[.,]\d{4,}$/.test(number) && /@\s*$/.test(text.slice(0, start))) { rates.add(number.replace(/\d/g, '')); continue; }
+      // "( 27.17 EUR)" below "8.150 Ft" is the same amount in a currency with cents.
+      if (/[.,]\d{2}$/.test(number) && symbol && !NO_CENTS.test(symbol)) { foreign = true; continue; }
       if (/[.,](?:\d{1,2}|\d{4,})$|^0[.,]/.test(number)) { if (!symbol && (/^0[.,]00?$/.test(number) || (/^\d{1,3}[.,]00?$/.test(number) && (COUNTED.test(text.slice(end)) || /(?:qty|quantity)\W*$/i.test(text.slice(0, start)))))) continue; return null; }
       if (!WHOLE.test(number)) continue;
       if (number.includes('.')) points++;
@@ -438,10 +461,14 @@ export function wholeAmounts(lines: Line[]): '.' | ',' | null {
     }
   }
   const count = points + commas;
-  if (!large || measured || count < 2) return null;
+  if ((points && rates.has('.')) || (commas && rates.has(',')) || (foreign && !currency)) return null;
+  if ((!large && !currency) || measured || count < 2) return null;
   if (points && commas ? count < 3 || clear.size < 2 : points && !currency && rounded * 3 < found.size) return null;
   return points > commas ? ',' : '.';
 }
+
+/** "8.150 Ft" is 8150, also if other amounts of the document have cents. */
+export const isWhole = ({ number, symbol }: Amount): boolean => symbol !== null && NO_CENTS.test(symbol) && WHOLE.test(number);
 
 /** The number as JavaScript writes it, or null if the marks can have two meanings. */
 export function plainNumber(number: string, mark: '.' | ',' | 'mixed' | null): string | null {

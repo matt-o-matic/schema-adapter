@@ -9,6 +9,7 @@ import { loadFile, type FileInput } from '../read.js';
 import { requireSchema } from '../schema.js';
 import type { JsonSchema, Limits, ModelProvider, ModelResponse, OutputRow, TableSchema } from '../types.js';
 import { confirmValues } from './confirm.js';
+import { compareReadings } from './agreement.js';
 import { conceptOf } from './labels.js';
 import { readPages, type Line, type Page } from './pages.js';
 import { lookAgain, useUsualSpelling, type Reading } from './second-look.js';
@@ -264,7 +265,9 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
 
   useUsualSpelling(schema, found, assume);
   await lookAgain(schema, found, byNumber, assume, signal);
-  await confirmValues(schema, found, byNumber, assume, { provider, concurrency, signal, onUsage: count });
+  // A photo of a receipt needs more than one reading of the model.
+  const { settled, absorbed } = await compareReadings(schema, found, byNumber, assume, { provider, concurrency, signal, onUsage: count });
+  await confirmValues(schema, found.map(item => item && settled.has(item) ? null : item), byNumber, assume, { provider, concurrency, signal, onUsage: count });
   // Other documents of the same vendor can show the order of the day and the month.
   if (!assume.dateOrder) dateOrders(schema, found).forEach((dateOrder, index) => { if (dateOrder) found[index]!.checked = found[index]!.check({ ...assume, dateOrder }, found[index]!.lines, found[index]!.raw, found[index]!.number); });
   useCorrectedNumbers(split.records, found);
@@ -279,7 +282,8 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
   const position = new Map<number, number>();
   results.forEach((record, index) => { if (record) position.set(index, position.size); });
   const records = results.filter((record): record is ExtractedRecord => record !== null);
-  const uses = split.pages.map(use => {
+  const uses = split.pages.map(page => {
+    const use = { ...page, records: page.records.filter(index => !absorbed.has(index)) };
     const kept = use.records.filter(index => position.has(index)).map(index => position.get(index)!);
     const copy = use.records.length === 1 ? copies.get(use.records[0]!) : undefined;
     if (copy !== undefined) return { page: use.page, role: 'duplicate' as const, records: [], note: `The same document as on page ${copy}.` };

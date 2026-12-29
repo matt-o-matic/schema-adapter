@@ -4,7 +4,7 @@ import { amountFlow, isBefore, near } from './flow.js';
 import { coerce, ConversionError, parseDate } from '../ops.js';
 import { normalizeName, similarity } from '../names.js';
 import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, TableSchema, TotalCheck } from '../types.js';
-import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, joinMarks, labelAt, labelFor, labelIn, namedDate, notSale, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
+import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, isWhole, joinMarks, joinedDate, labelAt, labelFor, labelIn, namedDate, notSale, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
 import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isIntro, isRegistration, isRivalName, isScrap, letters, notName, sameBrand, withoutIntro } from './parties.js';
 import { tableHeader } from './table-header.js';
@@ -40,7 +40,12 @@ export interface TotalResult { equals: string; sum: string[]; expected: number |
 export interface Cited { value: string | null; line: number | null; page: number | null }
 export interface CitedRow { line: number | null; lastLine: number | null; page: number | null; cells: Record<string, string | null> }
 /** Several answers for one field come from the parts of a long record. */
-export interface RawRecord { fields: Record<string, Cited[]>; children: Record<string, CitedRow[]> }
+export interface RawRecord {
+  fields: Record<string, Cited[]>;
+  children: Record<string, CitedRow[]>;
+  /** The fields for which independent readings of the picture gave the same value. They need no label. */
+  agreed?: ReadonlySet<string>;
+}
 
 export interface CheckedRecord {
   data: OutputRow;
@@ -87,6 +92,29 @@ const isDate = (column: SchemaColumn): boolean => column.type === 'date' || colu
 const CLEAR = 3, WEAK = -8;
 interface Place { index: number; segment: number; start: number; end: number; /** A name over several lines. */ joined?: { text: string; cells: Array<{ index: number; segment: number }> } }
 
+/** The day of a printed date, as 2026-03-31. It fails if the date can have two meanings. */
+/** "89" with the assumed century 2000 is 1989 and not 2089. A person has to say it. */
+function fullYear(digits: string, assume: Assume, printed: string): number {
+  const year = assume.century! + Number(digits);
+  if (year > new Date().getUTCFullYear() + 50) throw new ConversionError(`The year can be ${year - 100} or ${year}`, printed);
+  return year;
+}
+export function dayOf(printed: string, assume: Assume, order = assume.dateOrder): string {
+  const named = namedDate(printed);
+  if (named) {
+    if (named.year.length === 2 && assume.century === undefined) throw new ConversionError('The year has two digits. Set assume.century', printed);
+    const year = named.year.length === 2 ? fullYear(named.year, assume, printed) : Number(named.year);
+    return parseDate(`${year}-${named.month}-${named.day}`)!;
+  }
+  const text = joinedDate(printed);
+  const short = /^(\d{1,2}[/.-]\d{1,2}[/.-])(\d{2})$/.exec(text);
+  if (short) {
+    if (!assume.dateOrder || assume.century === undefined) throw new ConversionError('The year has two digits. Set assume.dateOrder and assume.century', text);
+    return parseDate(`${short[1]}${fullYear(short[2]!, assume, printed)}`, { order: assume.dateOrder })!;
+  }
+  return parseDate(text, { order })!;
+}
+
 export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: Line[], pages: Page[], assume: Assume, number: string | null): CheckedRecord {
   return readAmounts(printedLines, () => checkLines(schema, raw, printedLines, pages, assume, number));
 }
@@ -132,19 +160,22 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   }
   const order = assume.dateOrder ?? (orders.size === 1 ? [...orders][0] : undefined);
 
+  let days: { named: Set<string>; digits: Set<string> } | undefined;
+  /** "6/4/2024" has two meanings. A date with the name of a month, or "04/06/2024" on the same receipt, can show that the order is not the assumed one. */
   const convertDate = (text: string): string => {
-    const named = namedDate(text);
-    if (named) {
-      if (named.year.length === 2 && assume.century === undefined) throw new ConversionError('The year has two digits. Set assume.century', text);
-      const year = named.year.length === 2 ? assume.century! + Number(named.year) : Number(named.year);
-      return parseDate(`${year}-${named.month}-${named.day}`)!;
+    const day = dayOf(text, assume, order), parts = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/.exec(joinedDate(text))?.slice(1).map(Number);
+    if (!parts || parts[0]! > 12 || parts[1]! > 12 || parts[0] === parts[1]) return day;
+    if (!days) {
+      days = { named: new Set(), digits: new Set() };
+      for (const line of lines) for (const date of datesIn(line.text)) {
+        const digits = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/.exec(joinedDate(date.text));
+        if (digits) days.digits.add(digits.slice(1).map((part, at) => Number(part) % (at === 2 ? 100 : 1000)).join('/'));
+        else try { days.named.add(dayOf(date.text, assume, order)); } catch { /* it does not help */ }
+      }
     }
-    const short = /^(\d{1,2}[/.-]\d{1,2}[/.-])(\d{2})$/.exec(text);
-    if (short) {
-      if (!assume.dateOrder || assume.century === undefined) throw new ConversionError('The year has two digits. Set assume.dateOrder and assume.century', text);
-      return parseDate(`${short[1]}${assume.century + Number(short[2])}`, { order: assume.dateOrder })!;
-    }
-    return parseDate(text, { order })!;
+    const swapped = `${day.slice(0, 5)}${day.slice(8, 10)}-${day.slice(5, 7)}`;
+    if (!days.named.has(day) && (days.named.has(swapped) || days.digits.has(`${parts[1]}/${parts[0]}/${parts[2]! % 100}`))) throw new ConversionError('Another date of the document has the other order of day and month', text);
+    return day;
   };
   /** The sign of an amount can stand in its own column, or as CR behind it. */
   const signApart = ({ index, segment }: { index: number; segment: number }, amount: Amount, header?: Header[]): boolean => {
@@ -206,7 +237,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       ?? (negative ? null : [left, ...(proof?.certain ? [] : heading), ...[shortNext, ...(proof?.certain ? [] : under)].filter(text => !/^\W*(?:past\s+due|overdue|unpaid)\W*$/i.test(text))].map(qualifier).find(Boolean) ?? null);
   };
   const convertAmount = (amount: Amount): string => {
-    const plain = plainNumber(amount.number, mark);
+    const plain = isWhole(amount) ? amount.number.replace(/\D/g, '') : plainNumber(amount.number, mark);
     if (plain === null) throw new ConversionError('The separator can mean a thousand or a decimal', amount.text);
     return amount.negative && Number(plain) !== 0 ? `-${plain}` : plain;
   };
@@ -660,8 +691,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const found = (balance ? raw.fields[balance.name] ?? [] : []).filter(item => item.value && spotsOf('money', 'due').some(spot => sameValue(spot.text, item.value!, 'money')));
       if (found.length) answers = found;
     }
-    const own = spotsOf(kind, concept);
+    const own = spotsOf(kind, concept), agreed = raw.agreed?.has(path) ?? false;
     if (!answers.length) {
+      if (agreed) return;
       // OCR can lose the amount and keep its label, such as "Tax".
       const bare = kind !== 'money' || !concept || own.length ? undefined : outside.find(line => (line.fromImage && MISSED[concept] !== undefined && !line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)) && line.segments.some(({ text }) => labelIn(withoutNames(text), 'money')?.concept === concept && !TAX_DOCUMENT.test(text) && normalizeName(text).split(' ').length <= 4)));
       own.push(...(MISSED[concept ?? ''] ?? []).flatMap(other => spotsOf(kind, other)));
@@ -675,6 +707,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     const refuse = (reason: ReviewReason, message: string): void => add(path, reason, message, value);
     if (answers.some(item => !sameValue(item.value!, squash(answer.value!), kind))) return refuse('conflict', `The parts of the document give different values: ${answers.map(item => item.value).join(', ')}.`);
     let places = find(value, kind, all).filter(place => (kind !== 'money' && kind !== 'date') || !usedLines.has(place.index));
+    // A logo or a web address can show the name of a shop without its spaces: "aldercafe".
+    const joined = !places.length && agreed && kind === 'party' && letters(value).length > 3;
+    if (joined) places = lines.flatMap((line, index) => line.segments.flatMap(({ text }, segment) => letters(text).includes(letters(value)) ? [{ index, segment, start: 0, end: text.length }] : [])).slice(0, 1);
     if (!places.length) {
       const page = answer.page ?? (answer.line === null ? lines[0]?.page : lines[indexOf.get(answer.line) ?? -1]?.page) ?? pages[0]!.page;
       return refuse(readable(page) ? 'not-found' : 'not-readable', readable(page) ? 'The value is not printed like this in the document.' : 'The text of this page could not be read on this computer, so the value was not checked.');
@@ -692,15 +727,19 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     amountOf = amount;
     // The arithmetic of a receipt can prove a total that has no clear label, or show that it is another amount.
     const proof = amount === null || concept !== 'total' ? undefined : checkTotal(ranks ??= rankTotals(outside, mark), amount);
-    if (proof === 'other') return refuse('conflict', 'The other amounts of the document show another total.');
+    if (proof === 'other' && !(agreed && currencies() < 2)) return refuse('conflict', 'The other amounts of the document show another total.');
     const proven = proof === 'proven', best = ranks?.[0];
     // The total proves its subtotal and its tax, also if their labels are damaged or stand on the next line.
     const part = amount !== null && (concept === 'subtotal' || concept === 'tax') ? checkPart(pairs ??= partsOfTotal(), concept, amount) : undefined;
-    if (part === 'other') return refuse('conflict', `The other amounts of the document show another ${concept}.`);
+    if (part === 'other' && !agreed) return refuse('conflict', `The other amounts of the document show another ${concept}.`);
     const settled = part === 'proven' ? labeled.find(item => item.label === concept)?.place ?? places.find(item => !signApart(item, amountsIn(lines[item.index]!.segments[item.segment]!.text).find(other => other.start === item.start)!)) : undefined;
 
     if (settled) place = settled;
-    else if (kind === 'party') {
+    // On the slip of a card, the amounts before and after a change of currency can both be meant.
+    else if (agreed && kind !== 'code' && kind !== 'cell' && !(kind === 'money' && currencies() > 1)) {
+      const free = (item: Place): boolean => kind !== 'money' || !signApart(item, amountsIn(lines[item.index]!.segments[item.segment]!.text).find(other => other.start === item.start)!);
+      place = (labeled.find(item => item.label === concept && free(item.place)) ?? labeled.find(item => accepts(concept ?? '').includes(item.label ?? '') && free(item.place)))?.place ?? (kind === 'money' ? places.findLast(free) : places.find(item => complete(item, kind))) ?? places[0]!;
+    } else if (kind === 'party') {
       const other = concept === 'vendor' ? 'customer' : 'vendor';
       const named = labeled.filter(({ place, label }) => accepts(concept!).includes(label ?? '') && labelFor(outside, place.index, place.segment, place.start, kind, true) === label);
       // "Checks payable to Alder Electric LLC" does not cut the name "Alder Electric" at the top.
@@ -780,7 +819,10 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       };
       /** The points of an amount as the total. An amount that the search for the total leaves out, such as a tax rate, has none. */
       const pointsAt = (value: number | null): number => value === null ? Infinity : ranks!.find(item => near(item.value, Math.abs(value)))?.points ?? -Infinity;
-      const rival = label ? spotsOf(kind, label).find(spot => !sameValue(spot.text, value, kind) && (kind !== 'date' || possibleDate(spot.text)) && !(target && cents && /^\d+$/.test(spot.text)) && !isPart(spot)) : undefined;
+      const signOf = (text: string): string | null => currencyCode(amountsIn(text)[0]?.symbol?.toUpperCase() ?? '');
+      /** "( 27.17 EUR)" below "8.150 Ft" is the same amount in another currency. */
+      const isConverted = (text: string): boolean => { const [own, other] = [signOf(lines[place.index]!.segments[place.segment]!.text), signOf(text)]; return /^\s*\(.*\)\s*$/.test(text) && own !== null && other !== null && own !== other; };
+      const rival = label ? spotsOf(kind, label).find(spot => !sameValue(spot.text, value, kind) && !(kind === 'money' && isConverted(spot.text)) && (kind !== 'date' || possibleDate(spot.text)) && !(target && cents && /^\d+$/.test(spot.text)) && !isPart(spot)) : undefined;
       // "Total 84.50, Total includes GST of 7.68": a small amount with the same label is a part of the total.
       const explained = rival && proof && best && (pointsAt(flow.valueAt(rival)) < (proven ? best.points - 8 : -98) || proven && (best.change || best.misread.includes(flow.valueAt(rival) ?? 0) || (flow.valueAt(rival) ?? 0) <= best.value) || (best.larger === 0 && (flow.valueAt(rival) ?? best.value) < best.value / 4));
       if (rival && !explained) return refuse('conflict', `The document also has "${rival.text}" with the same label, on page ${rival.line.page}.`);
@@ -849,7 +891,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     }
     if (kind === 'code') text = text.replace(/^#\s*/, '');
     // Text from the file keeps its printed letters. OCR text does not, because OCR changes them.
-    if ((kind === 'party' || kind === 'cell') && !lines[place.index]!.fromImage) text = place.joined?.text ?? squash(printed.slice(place.start, place.end));
+    if ((kind === 'party' || kind === 'cell') && !joined && !lines[place.index]!.fromImage) text = place.joined?.text ?? squash(printed.slice(place.start, place.end));
     const result = convert(column, text, path, value);
     if (!result) return;
     data[column.name] = result.value;
@@ -1021,6 +1063,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     return startsClean && (!/[\p{L}\p{N}&]/u.test(after) || /^\s*[,;|(]/.test(after));
   }
 
+  /** The number of different currencies beside the amounts. */
+  function currencies(): number { return new Set([...symbols].map(currencyCode).filter(Boolean)).size; }
+
   function currencyField(column: SchemaColumn): void {
     const codes = new Set([...symbols].map(currencyCode));
     // "$" is the dollar that the document names, if it names one only.
@@ -1038,7 +1083,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     if (result) data[column.name] = result.value;
   }
   function currencyCode(symbol: string): string | null {
-    return ({ '$': assume.dollar ?? null, 'US$': 'USD', 'C$': 'CAD', 'CA$': 'CAD', 'A$': 'AUD', 'AU$': 'AUD', 'NZ$': 'NZD', 'HK$': 'HKD', 'R$': 'BRL', 'S$': 'SGD', 'MX$': 'MXN', 'NT$': 'TWD', '€': 'EUR', '£': 'GBP', '¥': null, '₹': 'INR', '₩': 'KRW', '₱': 'PHP', '₫': 'VND', '₪': 'ILS', '₺': 'TRY', '₴': 'UAH', '₦': 'NGN', '฿': 'THB', '₽': 'RUB', 'ZŁ': 'PLN', 'KČ': 'CZK', 'RM': 'MYR', 'RP': 'IDR', 'RP.': 'IDR', 'Đ': 'VND', '円': 'JPY', '원': 'KRW', '元': 'CNY', 'EURO': 'EUR', 'EUROS': 'EUR' } as Record<string, string | null>)[symbol] ?? (CURRENCIES.has(symbol) ? symbol : null);
+    return ({ '$': assume.dollar ?? null, 'US$': 'USD', 'C$': 'CAD', 'CA$': 'CAD', 'A$': 'AUD', 'AU$': 'AUD', 'NZ$': 'NZD', 'HK$': 'HKD', 'R$': 'BRL', 'S$': 'SGD', 'MX$': 'MXN', 'NT$': 'TWD', '€': 'EUR', '£': 'GBP', '¥': null, '₹': 'INR', '₩': 'KRW', '₱': 'PHP', '₫': 'VND', '₪': 'ILS', '₺': 'TRY', '₴': 'UAH', '₦': 'NGN', '฿': 'THB', '₽': 'RUB', 'ZŁ': 'PLN', 'KČ': 'CZK', 'RM': 'MYR', 'KSH': 'KES', 'KSHS': 'KES', 'DH': 'AED', 'DHS': 'AED', 'TK': 'BDT', 'FT': 'HUF', 'LE': 'EGP', 'L.E': 'EGP', 'L.E.': 'EGP', 'SR': 'SAR', 'QR': 'QAR', 'TL': 'TRY', 'KD': 'KWD', 'BD': 'BHD', 'JD': 'JOD', 'RP': 'IDR', 'RP.': 'IDR', 'Đ': 'VND', '円': 'JPY', '원': 'KRW', '元': 'CNY', 'EURO': 'EUR', 'EUROS': 'EUR' } as Record<string, string | null>)[symbol] ?? (CURRENCIES.has(symbol) ? symbol : null);
   }
   if (!schema.columns.some(column => /currency/.test(normalizeName(column.name)))) {
     const foreign = [...symbols].filter(symbol => symbol !== '$' && currencyCode(symbol) !== (assume.dollar ?? 'USD'));
@@ -1059,7 +1104,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       continue;
     }
     for (const path of paths) {
-      if (path.includes('[') || data[path] === null) continue;
+      if (path.includes('[') || data[path] === null || raw.agreed?.has(path)) continue;
       add(path, 'same-source', `${paths.filter(other => other !== path).join(', ')} comes from the same printed value.`, String(data[path]));
       data[path] = null;
     }
@@ -1078,7 +1123,14 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   for (const child of schema.children ?? []) children[child.name]!.forEach((row, index) => groups(child.requireOneOf, row, `${child.name}[${index}]`, name => review.some(entry => entry.path === `${child.name}[${index}].${name}`)));
 
   const checks = checkTotals(schema, data, children, review, lines);
-  for (const check of checks) if (check.ok === false) add(check.equals, 'total-mismatch', `${check.equals} is ${check.actual}, but ${check.sum.join(' + ')} is ${check.expected}.`, String(check.actual));
+  for (const check of checks) if (check.ok === false) {
+    // If the readings agree on the total, one of its parts has another meaning. If they agree on all, the document itself does not add up.
+    const parts = check.sum.map(name => name.replace(/^-/, ''));
+    // A total below the subtotal, without a discount, can be the part that was paid with one card.
+    const small = parts.some(name => typeof data[name] === 'number' && conceptOf([name], 'money') === 'subtotal' && (data[name] as number) - (check.actual ?? Infinity) > 0.055) && !check.sum.some(name => name.startsWith('-'));
+    const path = small ? check.equals : [check.equals, ...parts.map(name => name.split('.')[0]!)].find(name => !raw.agreed?.has(name));
+    if (path) add(path, 'total-mismatch', `${check.equals} is ${check.actual}, but ${check.sum.join(' + ')} is ${check.expected}.`, String(data[path] ?? check.actual));
+  }
 
   const title = lines.slice(0, 12).some(line => line.segments.some(({ text }) => /^\W*(?:[\p{L}\p{N}.,&-]+\s+){0,4}credit\s+(?:note|memo)\b|^\W*(?:(?:sales|customer|cash|tax)\s+)?refund(?:\s+(?:receipt|slip|note|invoice|voucher|ticket))?\W*$/iu.test(text)));
   const total = schema.columns.find(column => isNumeric(column) && conceptOf([column.name, ...(column.aliases ?? [])], 'money') === 'total');

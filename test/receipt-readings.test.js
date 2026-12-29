@@ -1,0 +1,156 @@
+// The picture of a receipt gets more than one reading. Equal readings prove a value, and different ones go to a person.
+// The receipts are invented, and a fake provider gives the readings.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import sharp from 'sharp';
+import { extractPages } from '../dist/documents/extract.js';
+
+const blank = async (width, height) => new Uint8Array(await sharp({ create: { width, height, channels: 3, background: '#fff' } }).png().toBuffer());
+const [SMALL, LARGE] = [await blank(300, 700), await blank(800, 1600)];
+const columns = [
+  { name: 'vendor', type: 'string', required: true }, { name: 'issue_date', type: 'date' }, { name: 'subtotal', type: 'number' },
+  { name: 'tax', type: 'number' }, { name: 'total', type: 'number', required: true }
+];
+const schema = { name: 'receipts', columns };
+
+const PAPER = 'Alder Kitchen\n12 Mill Road\n03/14/2026 18:20\nSoup | 8.00\nBread | 7.00\nSubtotal | 15.00\nTax | 1.05\nTotal | 16.05\nThank you';
+const VALUES = { vendor: 'Alder Kitchen', issue_date: '03/14/2026', subtotal: '15.00', tax: '1.05', total: '16.05' };
+
+const linesOf = text => text.split('\n').map((line, index) => {
+  const segments = line.split('|').map((part, at) => ({ text: part.trim(), x0: at * 200, x1: at * 200 + 90 }));
+  return { id: index + 1, page: 1, segments, text: segments.map(item => item.text).join('  '), fromImage: true };
+});
+/** Runs one picture. `ocr` is the text of OCR. `first` to `fourth` change the answers of the readings, and `copy` is the text that the second one copies. */
+async function read({ png = SMALL, ocr = PAPER, copy = PAPER, first = {}, second = {}, third = {}, fourth = {}, names = [], receipts = 1, split = [{ role: 'start', first_line: null, first_text: null, number: null, side_by_side: false }] } = {}) {
+  const calls = [];
+  const provider = { name: 'fake', async complete({ task, images, input, responseSchema }) {
+    const { properties } = responseSchema, kind = task !== 'extract' ? task : properties.lines ? 'second' : !properties.fields ? 'first' : calls.some(call => call.kind === 'third') ? 'fourth' : 'third';
+    calls.push({ kind, images: images.length, input });
+    if (task === 'split') return { output: { pages: [{ page: 1, segments: split }] } };
+    if (task === 'look') return { output: { answers: [] } };
+    const change = { first, second, third, fourth }[kind], single = kind === 'third' || kind === 'fourth';
+    if (change instanceof Error) throw change;
+    const values = { ...VALUES, ...change };
+    if (kind === 'first') return { output: Object.fromEntries(Object.entries(properties).map(([name, part]) => [name, { ...Object.fromEntries(Object.keys(part.properties).map(key => [key, null])), value: values[name] }])) };
+    const asked = JSON.parse(input.split('\n').find(line => line.startsWith('Fields: ')).slice(8));
+    const fields = Object.fromEntries(asked.map(({ key, name }) => [key, single ? { line: values[name], value: values[name] } : values[name]]));
+    return { output: single ? { names, fields } : { lines: copy.split('\n').map(line => ({ cells: line.split('|').map(cell => cell.trim()) })), receipts, names, fields } };
+  } };
+  const result = await extractPages([{ page: 1, lines: linesOf(ocr), images: [png] }], { schema, provider, assume: { dateOrder: 'MDY', century: 2000, dollar: 'USD' }, concurrency: 1 });
+  const [record] = result.records;
+  return { records: result.records, data: record.data, open: [...new Set(record.review.map(({ path }) => path))].sort(), review: record.review, calls: calls.map(({ kind }) => kind), requests: calls };
+}
+/** The text of OCR with one line that is not readable. */
+const without = (...words) => PAPER.split('\n').map(line => words.some(word => line.includes(word)) ? '~ . =' : line).join('\n');
+
+test('a second reading proves what OCR could not read', async () => {
+  const { data, open, requests } = await read({ ocr: '~ . =\n= . ~\nSoup | 8.00\n~ ~\nTotal | 1' });
+  assert.deepEqual([data, open], [{ vendor: 'Alder Kitchen', issue_date: '2026-03-14', subtotal: 15, tax: 1.05, total: 16.05 }, []]);
+  // The second reading gets the complete picture and larger parts, and it does not get the first answers.
+  const second = requests.find(({ kind }) => kind === 'second');
+  assert.ok(second.images > 2);
+  for (const { input } of requests) assert.doesNotMatch(input, /Alder|16\.05|03\/14/);
+});
+
+test('a clear receipt gets two readings, and a date that only the model sees gets three', async () => {
+  assert.deepEqual((await read()).calls, ['split', 'first', 'second']);
+  assert.deepEqual((await read({ ocr: without('03/14') })).calls, ['split', 'first', 'second', 'third']);
+});
+
+test('a digit on which the readings do not agree goes to a person, if OCR and the sums do not show it', async () => {
+  const other = { issue_date: '03/11/2026' }, copy = PAPER.replace('03/14', '03/11');
+  for (const change of [{ first: other }, { second: other, copy }, { third: other }, { second: other, third: other, copy }]) {
+    const { data, open } = await read({ ocr: without('03/14'), ...change });
+    assert.deepEqual([data.issue_date, open], [null, ['issue_date']], JSON.stringify(change));
+  }
+  // OCR shows the same day as two of the three readings.
+  const { data, open } = await read({ first: other });
+  assert.deepEqual([data.issue_date, open], ['2026-03-14', []]);
+});
+
+test('a fourth reading settles one digit on a picture of a good size', async () => {
+  const other = { issue_date: '03/11/2026' }, ocr = without('03/14');
+  const settled = await read({ png: LARGE, ocr, first: other });
+  assert.deepEqual([settled.data.issue_date, settled.open, settled.calls], ['2026-03-14', [], ['split', 'first', 'second', 'third', 'fourth']]);
+  // Two against two is no answer, and on a small picture nobody can read the digit.
+  assert.deepEqual((await read({ png: LARGE, ocr, first: other, fourth: other })).open, ['issue_date']);
+  const small = await read({ ocr, first: other });
+  assert.deepEqual([small.open, small.calls.at(-1)], [['issue_date'], 'third']);
+  // "03/1/2026" is "03/14/2026" with one digit less.
+  assert.deepEqual((await read({ ocr, first: { issue_date: '03/1/2026' } })).open, ['issue_date']);
+});
+
+test('a day without its year is not another day', async () => {
+  const copy = PAPER.replace('03/14/2026', "14 MAR '26");
+  const { data, open } = await read({ ocr: without('03/14'), copy, first: { issue_date: '14 MAR' }, second: { issue_date: "14 MAR '26" }, third: { issue_date: "MAR'14'26" } });
+  assert.deepEqual([data.issue_date, open], ['2026-03-14', []]);
+});
+
+test('a date that one of the readings cannot see goes to a person', async () => {
+  const { open, review } = await read({ ocr: without('03/14'), third: { issue_date: null } });
+  assert.deepEqual(open, ['issue_date']);
+  assert.match(review[0].message, /Not every reading/);
+});
+
+test('the sums choose between two totals', async () => {
+  const wrong = await read({ ocr: without('Total', 'Subtotal'), first: { total: '18.05' } });
+  assert.deepEqual([wrong.data.total, wrong.open], [16.05, []]);
+  // Nothing on this slip proves one of the two amounts.
+  const slip = 'Alder Kitchen\n03/14/2026\nTotal | 16.05';
+  const { data, open } = await read({ ocr: 'Alder Kitchen\n03/14/2026\n~ . =', copy: slip, first: { subtotal: null, tax: null, total: '18.05' }, second: { subtotal: null, tax: null }, third: { subtotal: null, tax: null } });
+  assert.deepEqual([data.total, open], [null, ['total']]);
+});
+
+test('a brand, a shop and a company are names of one business', async () => {
+  const copy = `ALDER\n${PAPER.replace('Alder Kitchen', 'Mill Road Foods Ltd')}`, names = ['ALDER', 'Mill Road Foods Ltd'];
+  const { data, open } = await read({ ocr: `~\n${without('Alder')}`, copy, names, first: { vendor: 'ALDER' }, second: { vendor: 'Mill Road Foods Ltd' }, third: { vendor: 'ALDER' } });
+  assert.deepEqual([names.includes(data.vendor), open], [true, []]);
+  // A name that no other reading lists is a doubt.
+  const doubt = await read({ ocr: without('Alder'), names: ['Alder Kitchen'], first: { vendor: 'Birch Cafe' }, second: { vendor: 'Alder Kitchen' }, third: { vendor: 'Cedar Bakery' } });
+  assert.deepEqual([doubt.data.vendor, doubt.open], [null, ['vendor']]);
+});
+
+test('two letters that one reading does not take for a name go to a person', async () => {
+  const copy = PAPER.replace('Alder Kitchen', 'OE');
+  assert.deepEqual((await read({ ocr: without('Alder'), copy, names: ['OE'], first: { vendor: null }, second: { vendor: 'OE' }, third: { vendor: 'OE' } })).open, ['vendor']);
+});
+
+test('the spelling that most readings give is the name', async () => {
+  const { data, open } = await read({ ocr: without('Alder'), names: ['Alder Kitchen'], first: { vendor: 'Aldar Kitchan' } });
+  assert.deepEqual([data.vendor, open], ['Alder Kitchen', []]);
+  // "The Alder Kitchen" is not another spelling of "Alder Kitchen".
+  const article = await read({ ocr: without('Alder'), copy: `Alder Kitchen\n${PAPER.replace('Alder', 'The Alder')}`, names: ['Alder Kitchen', 'The Alder Kitchen'], first: { vendor: 'The Alder Kitchen' }, second: { vendor: 'The Alder Kitchen' }, third: { vendor: 'The Alder Kitchen' } });
+  assert.deepEqual([article.data.vendor, article.open], ['The Alder Kitchen', []]);
+});
+
+test('a name on two lines stays complete', async () => {
+  const copy = PAPER.replace('Alder Kitchen', 'ALDER\nMILL KITCHEN'), full = { vendor: 'ALDER MILL KITCHEN' };
+  const { data, open } = await read({ ocr: without('Alder'), copy, names: ['ALDER', 'MILL KITCHEN'], first: full, second: { vendor: 'ALDER' }, third: full });
+  assert.deepEqual([data.vendor, open], ['ALDER MILL KITCHEN', []]);
+});
+
+test('a name that goes on in the next line gives its printed part', async () => {
+  const copy = PAPER.replace('Alder Kitchen', 'Restaurant: | Alder Kitchen\nHarbor'), full = { vendor: 'Alder Kitchen Harbor' };
+  const { data, open } = await read({ ocr: without('Alder'), copy, first: full, second: full, third: full });
+  assert.deepEqual([data.vendor, open], ['Alder Kitchen', []]);
+});
+
+test('a total below the subtotal stays in the review, also if all readings give it', async () => {
+  const part = { total: '6.05' }, copy = PAPER.replace('Total | 16.05', 'Total | 6.05');
+  const { open } = await read({ ocr: copy, copy, first: part, second: part, third: part });
+  assert.ok(open.includes('total'), open.join());
+});
+
+test('two halves of one receipt become one record, and two receipts stay two', async () => {
+  const part = (role, first_line) => ({ role, first_line, first_text: null, number: null, side_by_side: false });
+  const split = [part('start', 1), part('start', 6)];
+  const one = await read({ split });
+  assert.deepEqual([one.records.length, one.data.total, one.data.vendor, one.open], [1, 16.05, 'Alder Kitchen', []]);
+  const two = await read({ split, receipts: 2 });
+  assert.equal(two.records.length, 2);
+});
+
+test('the values stay in the review if the second reading fails', async () => {
+  const { data, open } = await read({ ocr: without('03/14'), second: new Error('busy') });
+  assert.deepEqual([data.total, open.includes('issue_date')], [16.05, true]);
+});
