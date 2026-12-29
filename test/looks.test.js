@@ -23,6 +23,8 @@ test('the values of a column show what it holds', () => {
   assert.deepEqual(looks('-K1', '-K1', '-K2', '-X1, -X2', '-F1'), ['reference designators']);
   assert.deepEqual(looks('R0603', 'R0603', 'C0805', 'SOT-23', 'Resistor_SMD:R_0402_1005Metric'), ['package codes']);
   assert.deepEqual(looks('R0603', 'C0805', 'C1206'), ['package codes']);
+  // No package comes twice here, but the names of cases are clear.
+  assert.deepEqual(looks('SOIC-8_L5.0', 'SOP-8_L4.9', 'QFN-24_L4.0', 'SOT-23', 'LQFP-48', 'SOD-323', 'DFN-10', 'TSSOP-20', 'BGA-96', 'large size', 'DIP-8'), ['package codes']);
   assert.deepEqual(looks('10k', '100nF', '4k7', 'Crystal'), ['component values']);
   assert.deepEqual(looks('C104021', 'C95518', 'C2040'), ['order codes of a distributor']);
   assert.deepEqual(looks('311-4099-1-ND', '296-1000-ND'), ['order codes of a distributor']);
@@ -62,6 +64,9 @@ test('a header with one name that is also a value still tells its common words',
   const seen = [];
   const ask = async (columns, rows) => { await suggestMapping({ schema: parts, table: table(columns, rows, { headerSuspect: true }), provider: fake([], seen) }); return JSON.parse(seen.at(-1).input).source.columns.map(column => column.name); };
   assert.deepEqual(await ask(['DNP', 'Designator', 'Qty', 'Supplier 1', 'Kettle Code'], [['DNP', 'R1', '1', 'x', 'y']]), ['AAA', 'Designator', 'Qty', 'Supplier 9', 'Aaaaaa Code']);
+  // Half of the words of a name are enough, and names in other languages count too.
+  assert.deepEqual(await ask(['Sr No', 'Qty Reqd', 'Price/piece', 'Kettle Price', 'Lantern'], [['x', '1', '2', '3', 'Lantern']]), ['Sr No', 'Qty Reqd', 'Price/piece', 'Aaaaaa Price', 'Aaaaaaa']);
+  assert.deepEqual(await ask(['序号', '名称', '数量', '网址', '灯笼'], [['x', 'y', '1', '网址', 'z']]), ['序号', '名称', '数量', '网址', 'aa']);
   // Most names here are not words for a column, so this can be a record. All of it is masked.
   assert.deepEqual(await ask(['Avery Jones', 'Store', 'Reno', 'Steel', '4417'], [['Avery Jones', 'a', 'b', 'c', 'd']]), ['Aaaaa Aaaaa', 'Aaaaa', 'Aaaa', 'Aaaaa', '9999']);
 });
@@ -87,13 +92,55 @@ test('an answer that the values do not support is changed or goes to a person', 
   assert.deepEqual([right.fields.quantity.status, right.fields.unit_price.source, right.fields.package.source, right.fields.supplier_part_number.source], ['ok', 'Cost', 'Part', 'Order']);
 });
 
-test('a column with a general name goes to a person, even if its values fit', async () => {
-  const list = await csv('Name,Pattern,Quantity\nCAP_0402,CAPC1005X55N,2\nRES_0603,RESC1608X55N,5\nSOT-23,SOT95P280X145,1\n');
-  const of = async source => (await suggestMapping({ schema: parts, table: list, provider: fake([answer('quantity', 'c3'), answer('package', source)]) })).fields.package;
-  const wrong = await of('c1');
-  assert.deepEqual([wrong.source, wrong.status], ['Name', 'review']);
-  assert.match(wrong.why, /Only the values speak for the column "Name"/);
-  assert.equal((await of('c2')).status, 'ok');
+test('a column with a general name gives a code only if its values look like that, and only for review', async () => {
+  const list = await csv('Name,Pattern,Quantity,Notes,Comment\nCAP_0402,CAPC1005X55N,2,"R1, R2",ask Avery\nRES_0603,RESC1608X55N,5,"C1, C2, C3",late\nSOT-23,SOT95P280X145,1,Q1,see page 4\n');
+  const fields = async (...answers) => (await suggestMapping({ schema: parts, table: list, provider: fake([answer('quantity', 'c3'), ...answers]) })).fields;
+  // "CAP_0402" is the name of the part here, and the comments have no order codes.
+  const wrong = await fields(answer('package', 'c1'), answer('supplier_part_number', 'c5'));
+  assert.deepEqual([wrong.package.op, wrong.package.status, wrong.supplier_part_number.op, wrong.supplier_part_number.status], ['skip', 'review', 'skip', 'review']);
+  const right = await fields(answer('package', 'c2'), answer('reference', 'c4'));
+  assert.deepEqual([right.package.source, right.package.status, right.reference.source, right.reference.status], ['Pattern', 'ok', 'Notes', 'review']);
+  assert.match(right.reference.why, /Only the values speak for the column "Notes"/);
+});
+
+test('a column with the name of one target is not copied to another one', async () => {
+  const list = await csv('Quantity,Manufacturer,Notes\n2,Acme,a\n5,Bolt,b\n1,Acme,c\n');
+  const { fields } = await suggestMapping({ schema: parts, table: list, provider: fake([answer('quantity', 'c1'), answer('manufacturer', 'c2'), answer('package', 'c2')]) });
+  assert.deepEqual([fields.manufacturer.source, fields.manufacturer.status, fields.package.op, fields.package.status], ['Manufacturer', 'ok', 'skip', 'review']);
+});
+
+test('a required text that no name fits gets the column that is most like it, for review', async () => {
+  const list = await csv('Pos,Code,Qty,Made by\n1,Left side panel,2,Acme\n2,Long screw with washer,5,Bolt\n3,Rear wheel,1,Acme\n');
+  const schema = { name: 'items', columns: [{ name: 'name', type: 'string', required: true }, { name: 'code', type: 'string' }, { name: 'quantity', type: 'number' }] };
+  const { fields } = await suggestMapping({ schema, table: list, provider: fake([answer('code', 'c2'), answer('quantity', 'c3')]) });
+  assert.deepEqual([fields.name.source, fields.name.status, fields.code.source], ['Code', 'review', 'Code']);
+  // With one match only, the table can be about something else.
+  const other = await suggestMapping({ schema: { name: 'items', columns: [schema.columns[0], schema.columns[2]] }, table: list, provider: fake([answer('quantity', 'c3')]) });
+  assert.equal(other.fields.name.op, 'skip');
+});
+
+test('running numbers in a column without a name are not a price', async () => {
+  const rows = prices => `Quantity,Maker,\n${prices.map(price => `${price % 3},Acme,${price}`).join('\n')}\n`;
+  const price = async prices => (await suggestMapping({ schema: parts, table: await csv(rows(prices)), provider: fake([answer('quantity', 'c1'), answer('unit_price', 'c3')]) })).fields.unit_price;
+  assert.deepEqual((await price([201, 202, 203, 204, 205, 206, 207, 208])).op, 'skip');
+  assert.deepEqual((await price([2.5, 7, 7, 1.25, 3, 9, 4, 8])).source, 'Column 3');
+});
+
+test('a text that describes the part is not its number too', async () => {
+  const list = await csv('Quantity,Section / Item\n2,Wide front panel\n5,Long screw with washer\n1,Small rear wheel\n');
+  const schema = { name: 'parts', columns: [{ name: 'item', type: 'string', description: 'Item or position number' }, { name: 'description', type: 'string' }, { name: 'quantity', type: 'number' }] };
+  const { fields } = await suggestMapping({ schema, table: list, provider: fake([answer('item', 'c2'), answer('description', 'c2'), answer('quantity', 'c1')]) });
+  assert.deepEqual([fields.item.op, fields.item.status, fields.description.source], ['skip', 'review', 'Section / Item']);
+  // The same is true if the model leaves the description out.
+  schema.columns[1].required = true;
+  const left = (await suggestMapping({ schema, table: list, provider: fake([answer('item', 'c2'), answer('quantity', 'c1')]) })).fields;
+  assert.deepEqual([left.item.op, left.description.source, left.description.status], ['skip', 'Section / Item', 'review']);
+});
+
+test('a note such as "(optional)" is no part of the name', async () => {
+  const list = await csv('Quantity,Manufacturer(optional),Part\n2,Acme,a\n5,Bolt,b\n');
+  const { fields } = await suggestMapping({ schema: parts, table: list, provider: fake([answer('quantity', 'c1')]) });
+  assert.deepEqual([fields.manufacturer.source, fields.manufacturer.status], ['Manufacturer(optional)', 'review']);
 });
 
 test('a required target that the model leaves out takes the best match of the local rules', async () => {

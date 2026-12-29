@@ -1,7 +1,7 @@
 // The one place that calls a provider. It checks consent options before the call and the
 // shape of the answer after it. It does not retry.
 import { AdapterError, throwIfAborted } from './errors.js';
-import { hasOnlyKnownWords, hideOtherWords, normalizeName } from './names.js';
+import { hasOnlyKnownWords, hideOtherWords, normalizeName, readsLikeColumnName } from './names.js';
 import type { JsonSchema, ModelProvider, ModelRequest, ModelResponse, Share } from './types.js';
 
 export function requireProvider(provider: unknown): asserts provider is ModelProvider {
@@ -95,7 +95,7 @@ export function maskedLabel(label: string, sectionColumn: string | undefined, ot
 export function maskedHeader(labels: string[], schemaNames: string[]): string[] {
   const known = new Set(schemaNames.flatMap(name => normalizeName(name).split(' ')));
   const words = labels.filter(label => /\p{L}/u.test(label));
-  const names = words.filter(label => hasOnlyKnownWords(label.replace(/\p{N}+/gu, ' '), known));
+  const names = words.filter(label => readsLikeColumnName(label) || hasOnlyKnownWords(label.replace(/\p{N}+/gu, ' '), known));
   const isHeader = names.length >= 3 && names.length * 2 >= words.length;
   return labels.map(label => isHeader ? hideOtherWords(label, known, maskValue) : maskValue(label));
 }

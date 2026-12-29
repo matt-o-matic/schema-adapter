@@ -120,7 +120,7 @@ export function looksOf(distinct: Map<Cell, number>, inOrder: Cell[]): Look[] {
   const short = values.filter(value => wordsIn(value) <= 3);
   if (short.length < values.length * 0.5 || share(values, value => DATE_OR_YEAR.test(value)) >= 0.3) return found;
   if (share(values, value => UNIT.test(value)) >= 0.7) found.push('units of measure');
-  else if ((rows < 10 || rows >= values.length * 1.2) && share(values, value => value.length <= 120 && wordsIn(value) <= 3 && (CHIP_SIZE.test(value) || CASE_NAME.test(value) || SHORT_CASE_NAME.test(value))) >= 0.4) found.push('package codes');
+  else if ((rows < 10 || rows >= values.length * 1.2 || share(values, value => CASE_NAME.test(value)) >= 0.5) && share(values, value => value.length <= 120 && wordsIn(value) <= 3 && (CHIP_SIZE.test(value) || CASE_NAME.test(value) || SHORT_CASE_NAME.test(value))) >= 0.4) found.push('package codes');
   else if (share(values, value => ORDER_CODE.test(value)) >= 0.5 && share(values, value => /[A-Za-z]/.test(value)) >= 0.3) found.push('order codes of a distributor');
   else if (share(values, value => COMPONENT_VALUE.test(value)) >= 0.3 && share(values, value => SURE_VALUE.test(value)) >= 0.1) found.push('component values');
   else {

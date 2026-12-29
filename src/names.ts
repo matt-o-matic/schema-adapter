@@ -16,7 +16,9 @@ const MONTHS: Record<string, string> = Object.create(null);
 });
 MONTHS.sept = 'm9';
 
-export const normalizeName = (text: string): string => text
+/** Templates say which columns a person can leave empty, as in "Part number (optional)". */
+const OPTIONAL = /[([（](?:optional|required|mandatory|opt|req|可选|必填|选填)\.?[)\]）]/gi;
+export const normalizeName = (text: string): string => text.replace(OPTIONAL, ' ')
   .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Za-z])(\d)/g, '$1 $2').replace(/(\d)([A-Za-z])/g, '$1 $2')
   .toLowerCase().replace(/#/g, ' number ').replace(/%/g, ' percent ').replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
@@ -33,7 +35,12 @@ const COLUMN_WORDS = new Set(`account address amount assembly balance barcode ba
   cantidad categoría categoria cliente código codigo descripción descripcion fecha importe marca nombre precio proveedor referencia teléfono telefono unidad
   adresse article client désignation designation fournisseur marque montant nom poids prix quantité quantite référence unité unite ville
   articolo codice descrizione fornitore prezzo quantità quantita data descrição descricao fornecedor nome preço preco quantidade valor
-  aantal bedrag leverancier naam omschrijving prijs`.split(/\s+/));
+  aantal bedrag leverancier naam omschrijving prijs
+  piece each reqd needed sr sl mfr mfg manuf pn component components device symbol datasheet tolerance voltage rating extended desc distributor manufacture gender
+  file drawing drawings pdf dxf stl cad coating covering cny eur gbp inr jpy rmb usd
+  序号 编号 编码 位号 项目 类别 分类 类型 名称 品名 商品名称 产品名称 物料 物料名称 物料编码 材料 材质 规格 型号 规格型号 参数 描述 说明 封装 品牌 厂家 厂商 制造商 供应商 店铺 店铺名称 数量 用量 单位 单价 价格 总价 金额 合计 小计 重量 尺寸 颜色 图片 链接 网址 购买链接 备注 日期
+  番号 部品番号 品番 部品名 名前 個数 数 単位 単価 金額 備考 材質 仕様 メーカー 품번 품명 규격 수량 단위 단가 금액 비고
+  номер позиция обозначение наименование количество единица цена сумма материал производитель поставщик примечание описание артикул ссылка`.split(/\s+/));
 const LINK_WORDS = new Set(['of', 'the', 'a', 'and', 'or', 'per', 'in', 'by', 'to', 'for', 'de', 'du', 'des', 'der', 'von', 'pro']);
 
 const columnWords = (label: string): string[] => normalizeName(label).split(' ').map(word => SYNONYMS[word] ?? word).filter(word => word && !LINK_WORDS.has(word));

@@ -156,10 +156,22 @@ const MONEY = /\b(?:price|cost|amount|total|sum)\b/;
 const PER_PIECE = /\b(?:unit|each|piece|per|one|single)\b/;
 /** A column with such a name describes the part itself. Its text can still hold a package or a maker, as in CAP_0402. */
 const GENERAL = /^(?:(?:part|item|component|product|article) )?(?:name|description|desc|value|comments?|notes?|remarks?)$/;
+const NAMING = /\b(?:name|description|desc|value)$/;
 /** The reader makes this name for a column without one. */
 const UNNAMED = /^Column \d+$/;
 /** Two of these never hold the same kind of value. */
 const APART = new Set<Look>(['reference designators', 'package codes', 'component values', 'web addresses', 'makers of parts', 'shops and distributors', 'order codes of a distributor', 'row numbers', 'units of measure']);
+
+/** Without a required target the rows cannot be used. If other targets match, a person gets the column that is most like it. */
+function fillRequired(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  if (Object.values(fields).filter(field => sourcesOf(field).length).length < 2) return;
+  for (const column of schema.columns) {
+    if (!column.required || column.type !== 'string' || column.values || fields[column.name]!.op !== 'skip' || lookFor(column)) continue;
+    const texts = profiles.filter(item => item.filled * 2 >= table.rows.length && item.distinct > 1 && item.shares.number < 0.5 && item.shares.date < 0.5 && !item.looks.some(look => APART.has(look)));
+    const [best] = texts.sort((a, b) => b.meanWords - a.meanWords || b.distinct - a.distinct);
+    if (best) fields[column.name] = applyColumnFacts({ ...operationFor(column, best.label), confidence: 0.3, status: 'review', why: `This target is required, and no name fits it. The column "${best.label}" could hold it.` }, column, table, profiles);
+  }
+}
 
 /** True if merged cells were repeated and this column has the same number in two rows, one below the other. */
 function repeatsMerged(table: Table, label: string): boolean {
@@ -180,6 +192,7 @@ function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[]
       field.status = 'review';
       field.why = `${field.why ?? ''} ${note}`.trim();
     };
+    const drop = (why: string): void => { fields[column.name] = { op: 'skip', confidence: 0, status: 'review', why }; };
     const other = profile?.looks.find(look => APART.has(look) && look !== wanted);
     const fits = wanted && (field.op === 'skip' || (other && !profile!.looks.includes(wanted))) ? profiles.filter(item => item.looks.includes(wanted) && !used.has(item.label)) : [];
     if (fits.length === 1) {
@@ -192,16 +205,27 @@ function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[]
     if (!profile) continue;
     if (other && wanted) doubt(`The values look like ${other}.`);
     else if (other === 'row numbers' && column.type !== 'string') doubt('The values look like the numbers of the rows.');
-    else if (wanted && GENERAL.test(normalizeName(profile.label))) doubt(`Only the values speak for the column "${profile.label}", and its name does not.`);
-    if (UNNAMED.test(profile.label)) doubt('This column has no name.', 0.8);
+    else if (wanted && GENERAL.test(normalizeName(profile.label))) {
+      // "Notes" has no order codes if its values do not look like them. "CAP_0402" in a column with names is a name.
+      const speaks = profile.looks.includes(wanted) && (wanted !== 'package codes' || !NAMING.test(normalizeName(profile.label)));
+      if (!speaks && !column.required) { drop(`The column "${profile.label}" does not hold this.`); continue; }
+      doubt(`Only the values speak for the column "${profile.label}", and its name does not.`);
+    }
+    if (UNNAMED.test(profile.label)) {
+      const numbered = profile.filled >= 8 && profile.distinct === profile.filled && profile.shares.integer === 1 && !profile.product;
+      if (numbered && column.type !== 'string' && !column.required) { drop('A column has no name, and each row has another whole number. This can be a number of the row.'); continue; }
+      doubt('This column has no name.', 0.8);
+    }
     const told = normalizeName(`${column.name} ${column.description ?? ''}`);
     if (column.type !== 'string' && MONEY.test(told) && repeatsMerged(table, profile.label)) doubt('Merged cells were repeated on each row, so a sum can count an amount twice.', 0.8);
     if (profile.product && PRICE.test(told) && PER_PIECE.test(told)) doubt(`The values are "${profile.product[0]}" times "${profile.product[1]}", so they can be totals.`);
   }
 }
 
+const isCode = ({ name, description }: SchemaColumn): boolean => /\b(?:number|no|nr|code|id|sku|pn|position)\b/.test(normalizeName(`${name} ${description ?? ''}`));
+
 /** One column copied to two targets is right for at most one of them, unless their names say otherwise. */
-function limitShared(schema: TableSchema, fields: Mapping['fields']): void {
+function limitShared(schema: TableSchema, profiles: ColumnProfile[], fields: Mapping['fields']): void {
   const bySource = new Map<string, { column: SchemaColumn; fit: number }[]>();
   for (const column of schema.columns) {
     const field = fields[column.name]!;
@@ -213,9 +237,21 @@ function limitShared(schema: TableSchema, fields: Mapping['fields']): void {
     if (users.length < 2) continue;
     const best = Math.max(...users.map(user => user.fit));
     const clear = users.filter(user => user.fit === best).length === 1;
+    const isText = profiles.some(item => item.label === source && item.meanWords >= 2.5 && item.shares.number < 0.2);
+    const [codes, texts] = [users.filter(user => isCode(user.column)), users.filter(user => !isCode(user.column))];
     for (const { column, fit } of users) {
+      // "Wide front panel" describes the part. It is not the number of the line too.
+      if (isText && texts.length && codes.some(user => user.column === column) && !column.required && best < 0.95) {
+        fields[column.name] = { op: 'skip', confidence: 0, status: 'review', why: `The column "${source}" holds text, and another target uses it.` };
+        continue;
+      }
       if (clear && fit === best) continue;
       const field = fields[column.name]!;
+      // "Category" is the category, so it is not the supplier too.
+      if (clear && best >= 0.95 && fit < 0.5 && !column.required) {
+        fields[column.name] = { op: 'skip', confidence: 0, status: 'review', why: `Another target has the name of the column "${source}".` };
+        continue;
+      }
       field.confidence = Math.min(field.confidence ?? 0, 0.6);
       field.status = 'review';
       field.why = `${field.why ?? ''} Another target also uses the column "${source}".`.trim();
@@ -246,6 +282,7 @@ export async function suggestByModel(schema: TableSchema, table: Table, profiles
   }
   addLeftOut(schema, fields, rules);
   checkLooks(schema, table, profiles, fields);
-  limitShared(schema, fields);
+  fillRequired(schema, table, profiles, fields);
+  limitShared(schema, profiles, fields);
   return { version: 1, schema: schema.name, engine: provider.name, fields };
 }
