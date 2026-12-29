@@ -183,11 +183,22 @@ In the scans, one repeated copy of an invoice stayed as an extra record that is 
 A 100-page PDF with text took 33 to 65 seconds and 85,000 to 198,000 tokens. A 100-page scan took 111 to 156 seconds and 683,000 to 774,000 tokens, with up to 490 MB of memory.
 Real documents are more varied than these. Test with your own files before you rely on a rate.
 
+The checks were also measured alone on real receipts from two public research sets, SROIE and WildReceipt. This measurement uses the text and the answers of the sets, without a model and without OCR.
+The rules were adjusted on one half of each set. The numbers are from the other half, 1,182 receipts, which was scored only at the end.
+
+| Field | Right values that pass without a review | Wrong printed values that would pass |
+|---|---|---|
+| Date | 98% and 90% | 0 of 52 |
+| Total | 88% and 68% | 12 of 6,284 |
+| Vendor | 95% and 89% | 147 of 5,326 |
+
+The first percentage is for SROIE and the second is for WildReceipt. "Wrong printed values" are all the other amounts, dates and lines at the top of the same receipts. One of them reaches you only if the model also picks it.
+
 What `ready: true` means, and what it does not:
 
 - It means that every value passed the checks: the value is printed in the document, next to a label that fits. It does not prove that the value is right.
-- The checks know English labels from lists. A value with a label that they do not know goes to review, for example "Invoice Amount", or "Balance Due" as the only total.
-- A wrong value can still pass in rare layouts. One is the total of a section whose name is in another cell, in a document without a labeled total. Another is a number of a different invoice with an unusual label, such as "Linked Invoice #".
+- The checks know labels from lists, most of them English. A value with a label that they do not know goes to review.
+- A wrong value can still pass in rare layouts. One is the total of a section, such as "Labor | Total | 45.00", if the document shows no larger amount below it. Another is a slogan or a brand at the top of a receipt, which can pass as the name of the vendor.
 - Free text, such as payment terms and descriptions, is only compared with the printed text.
 - Two documents with the same number, date and total are marked for review and not separated.
 - The checks run in your process. One document of 100 pages can take 25 seconds. See [SECURITY.md](SECURITY.md) before you accept uploads.

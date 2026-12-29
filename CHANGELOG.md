@@ -14,5 +14,6 @@ The first version.
 - Adds number columns for a target such as `total_hours`, always with a review.
 - Moves original cells for applications that have their own parser.
 - Reads receipts, quotes and invoices, with many records in one file.
+- Checks the total of a receipt with the amounts around it: tax, tip, rounding, cash and change.
 - Reads steady lists in documents that have no table, as best effort.
 - Has a command line and a local review page.

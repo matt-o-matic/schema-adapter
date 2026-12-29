@@ -3,7 +3,7 @@
 import { AdapterError } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse } from '../types.js';
-import { amountsIn, codeSpots, CURRENCIES, hasWords, headerOf, isSummary, labelIn, pageOf, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
+import { amountsIn, codeSpots, CURRENCIES, hasWords, headerOf, isMisreadPage, isSummary, labelIn, pageOf, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
 import type { RecordReview, ReviewReason } from './verify.js';
 
@@ -288,6 +288,9 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       }
       if (segment.doubtful && before) flag(before, 'uncertain-boundary', `The place where the next document starts on page ${page.page} is not certain.`);
       const same = segment.number ? records.filter(record => record.number === segment.number) : [];
+      const last = before?.segments.at(-1)?.position;
+      const next = last?.of ? { n: last.n + 1, of: last.of } : null;
+      if (!segment.position && segment.image && next && segment.lines.some(line => line.segments.some(({ text }) => isMisreadPage(text, next)))) segment.position = next;
       const n = segment.position?.n ?? null;
       const follows: boolean = Boolean(before && n !== null && n > 1 && before.segments.at(-1)!.position?.n === n - 1 && (before.segments.at(-1)!.position!.of ?? segment.position!.of) === segment.position!.of);
       const closed: boolean = Boolean(before && growing.get(before)!.hasTotal());
@@ -298,8 +301,7 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       const again = closed && !follows && hasTotal(segment.lines);
       if (segment.number && before && before.number === segment.number && !again && !(n === 1 && before.segments.length) && (segment.role === 'continues' || n !== null || !closed)) {
         target = before;
-        const last = before.segments.at(-1)!.position?.n;
-        if (n !== null && last && n !== last + 1) reason = ['page-out-of-order', `Page ${page.page} is part ${n} of this document, but it comes after part ${last}.`];
+        if (n !== null && last && n !== last.n + 1) reason = ['page-out-of-order', `Page ${page.page} is part ${n} of this document, but it comes after part ${last.n}.`];
         else if (n === null && segment.role === 'start') reason = ['uncertain-boundary', `Page ${page.page} has the number of the document before it, but it looks like the start of a document.`];
       }
       else if (segment.number && before && !before.number && follows) target = before;

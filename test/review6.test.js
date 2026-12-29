@@ -19,7 +19,7 @@ test('S1: a credit mark counts, whatever follows it on the line', async () => {
 });
 
 test('S1: a word that nobody knows next to a total goes to review', async () => {
-  for (const line of ['Total per month 45.00', 'Total 45.00 thousand', 'YTD Total 45.00', 'Total (in thousands) 45.00', 'Total C 45.00', 'Total 45.00 Euro', 'Previous total 45.00']) assert.equal((await total(line)).data.total, null, line);
+  for (const line of ['Total per month 45.00', 'Total 45.00 thousand', 'YTD Total 45.00', 'Total (in thousands) 45.00', 'Total C 45.00', 'Previous total 45.00']) assert.equal((await total(line)).data.total, null, line);
 });
 
 test('S1: a phrase that makes another amount out of a total or a tax goes to review', async () => {

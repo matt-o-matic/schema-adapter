@@ -350,29 +350,40 @@ No finding is fix now. The ruling ends the loop. The judge tried the cheap items
 | J5 | I2 L2 | `Remit to: Tidewater Foods, 12 Main St` gives a vendor conflict | Cheap, fixed in another way: the patch of the judge cut `St. Mary Supply` to `St` |
 | J6 | I2 L2 | `Net 30` below a total sends it to review | Cheap, fixed |
 | J7 | I2 L2 | A date below `Thank you for your visit` goes to review | Cheap, fixed |
-| J8 | I2 L2 | The time to join the pages of one long document grows with the square of its pages | `SECURITY.md` corrected. Code: fast follow, because the fix keeps a value for each record |
-| J9 | I2 L2 | `PAID` or `Pickup` above `Date:` sends the date to review | Fast follow: only positions could tell them apart from `Printed` |
-| J10 | I2 L1 | Short lines next to a total, such as `Past Due`, send it to review | Fast follow: real documents must choose the words |
-| J11 | I2 L1 | `Guest Check` or `Work Order` above the vendor sends the name to review | Fast follow: the list of titles is open |
-| J12 | I2 L2 | `Invoice Amount`, or `Balance Due` as the only total, goes to review | Fast follow, older than this change |
-| J13 | I2 L1 | `Ref. Invoice #`, `Vendor Invoice #`, `Contract`, `Date` in two cells and `E.S.T.` pass | Fast follow, older than this change |
-| O1 | I3 L1 | `Labor` beside `Total 45.00` passes if the real total has no known label | Partly fixed with J3. The rest: fast follow, because section names are an open class |
+| J8 | I2 L2 | The time to join the pages of one long document grows with the square of its pages | `SECURITY.md` corrected. Code: fast follow, because the fix keeps a value for each record **Fixed later in bf411de.** |
+| J9 | I2 L2 | `PAID` or `Pickup` above `Date:` sends the date to review | Fast follow: only positions could tell them apart from `Printed` **Fixed later with real documents, see below.** |
+| J10 | I2 L1 | Short lines next to a total, such as `Past Due`, send it to review | Fast follow: real documents must choose the words **Fixed later with real documents, see below.** |
+| J11 | I2 L1 | `Guest Check` or `Work Order` above the vendor sends the name to review | Fast follow: the list of titles is open **Fixed later with real documents, see below.** |
+| J12 | I2 L2 | `Invoice Amount`, or `Balance Due` as the only total, goes to review | Fast follow, older than this change **Fixed later with real documents, see below.** |
+| J13 | I2 L1 | `Ref. Invoice #`, `Vendor Invoice #`, `Contract`, `Date` in two cells and `E.S.T.` pass | Fast follow, older than this change **Fixed later with real documents, see below.** |
+| O1 | I3 L1 | `Labor` beside `Total 45.00` passes if the real total has no known label | Partly fixed with J3. The rest: fast follow, because section names are an open class **Fixed later for a document that shows a larger amount below, see below.** |
 | O2 | I2 L1 | `Original Invoice Date` goes to review | Won't fix: the label names two possible dates |
 | O3 | I1 L2 | `payment_terms` can be any printed sentence | Won't fix: a check of the meaning of text is a product choice |
-| O4 | I2 L2 | Time of the checks for a very long text | Fast follow with J8 |
+| O4 | I2 L2 | Time of the checks for a very long text | Fast follow with J8 **Fixed later in bf411de.** |
 | O5 | I2 L1 | Two documents with the same number, date and total are marked and not separated | Won't fix: rules cannot separate them |
-| O6 | I2 L2 | No operation adds number columns | Fast follow, the owner decides |
+| O6 | I2 L2 | No operation adds number columns | Fast follow, the owner decides **Added later in 2b16937.** |
 
 The tests for J1 to J7 are in `test/review7.test.js`. They fail on f8037a5.
 On 501 ordinary documents that the judge wrote, 474 records are ready, up from 455. On the recorded files, the number of ready records did not change.
 
 The judge's opinion of the release: the design is ready for a first public release under this profile. It cannot prove zero silent wrong values, because it compares values with lists of English words. The README states these limits. The next useful evidence is real documents.
 
+## After the review: real documents
+
+J9 to J13 and O1 were fixed with the text of 1,504 real receipts and forms. Another 1,502 were scored only at the end. The tests are in `test/real-words.test.js`. All of them fail on bf411de.
+
+- J9: `PAID`, `DELIVERY`, `Pickup` and `Payment` at `Date:` pass if the document has no other date and nothing about the event is near. None of the 1,504 documents had such a cell, so this rule has synthetic tests only.
+- J10: the same is true for `Past Due`, `Unpaid`, `Not a tax invoice` and `Credit terms`.
+- J11: the list of titles now comes from real receipts. A brand can stand above the registered name of its company.
+- J12: the checks add up the amounts around a total: tax, tip, rounding, cash and change.
+- J13: a number with one unknown word in front of `Invoice #` goes to review, and so does a time zone with dots or on the next line.
+- O1: a total goes to review if a larger amount without a known label is below it. This also stopped 4 wrong totals in the real receipts, and it sends 4 right ones to review.
+
 ## Unfixed I3 findings
 
-- O1: a section total with the name of the section in another cell, in a document whose real total has no known label. I3 L1.
+- O1: a section total with the name of the section in another cell, in a document that shows no larger amount below it. I3 L1.
 
 ## Not reviewed
 
-- Real documents.
+- Real invoices with many pages. Real receipts are measured in the README.
 - A dedicated security review. The owner chose two reviewers, and both also looked at security.
