@@ -74,9 +74,34 @@ function itemHeader(lines: Line[], index: number): boolean {
 }
 /** Labeled amounts. In an item table with the column "Total", the amounts of the items are not totals. */
 const moneySpots = (lines: Line[]): Spot[] => spots(lines.map((line, index) => itemHeader(lines, index) ? { ...line, segments: line.segments.map(segment => ({ ...segment, text: '' })) } : line), 'money');
-const hasTotal = (lines: Line[]): boolean => moneySpots(lines).some(spot => spot.concept === 'total' || spot.concept === 'due' || spot.concept === 'balance');
+const totalSpots = (lines: Line[]): Spot[] => moneySpots(lines).filter(spot => spot.concept === 'total' || spot.concept === 'due' || spot.concept === 'balance');
+const hasTotal = (lines: Line[]): boolean => totalSpots(lines).length > 0;
+
+/** The lines of a record that still grows. It looks for a total in the new lines only, so the time grows with the length of the document. */
+class Growing {
+  private lines: Line[] = [];
+  private settled = 0;
+  private found = false;
+  add(lines: Line[]): void { for (const line of lines) this.lines.push(line); }
+  hasTotal(): boolean {
+    if (this.found) return true;
+    // The label of an amount is at most two lines above it, and the last line can still change with the line that follows it.
+    const from = Math.max(0, this.settled - 2);
+    const spots = totalSpots(this.lines.slice(from)).map(spot => spot.index + from).filter(index => index >= this.settled);
+    this.settled = Math.max(this.settled, this.lines.length - 1);
+    this.found = spots.some(index => index < this.settled);
+    return spots.length > 0;
+  }
+}
 const amountLines = (lines: Line[]): number => lines.filter(line => line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money))).length;
-const wholeText = (lines: Line[]): string => lines.map(line => line.text.toLowerCase().replace(/\s+/g, ' ').trim()).join('\n');
+/** The text of a record, prepared once for all comparisons with other records. */
+interface Content { lines: Line[]; whole: string; words: string[]; counts: Map<string, number> }
+function contentOf(lines: Line[]): Content {
+  const words = wordsOf(lines);
+  const counts = new Map<string, number>();
+  for (const word of words) counts.set(word, (counts.get(word) ?? 0) + 1);
+  return { lines, whole: lines.map(line => line.text.toLowerCase().replace(/\s+/g, ' ').trim()).join('\n'), words, counts };
+}
 const wordsOf = (lines: Line[]): string[] => lines.flatMap(line => line.text.toLowerCase().split(/[^\p{L}\p{N}.,]+/u)).filter(word => word.length > 1);
 
 /** True if each word that differs has a similar word in the other text. "CR", "EUR" and "paid" are not misread letters. */
@@ -106,15 +131,15 @@ function misread(a: string, b: string): boolean {
 }
 
 /** Two copies of one document, or `unsure` if they are almost the same. */
-function sameContent(a: Line[], b: Line[]): boolean | 'unsure' {
-  if (!wordsOf(a).length || !wordsOf(b).length) return false;
-  if (wholeText(a) === wholeText(b)) return true;
-  const [left, right] = [wordsOf(a), wordsOf(b)];
-  const counts = new Map<string, number>();
-  for (const word of left) counts.set(word, (counts.get(word) ?? 0) + 1);
+function sameContent(left: Content, right: Content): boolean | 'unsure' {
+  if (!left.words.length || !right.words.length) return false;
+  if (left.whole === right.whole) return true;
+  const alike = (shared: number): boolean => (2 * shared) / (left.words.length + right.words.length) >= 0.93;
+  if (!alike(Math.min(left.words.length, right.words.length))) return false;
   let shared = 0;
-  for (const word of right) { const count = counts.get(word) ?? 0; if (count) { shared += 1; counts.set(word, count - 1); } }
-  if ((2 * shared) / (left.length + right.length) < 0.93) return false;
+  for (const [word, count] of right.counts) shared += Math.min(count, left.counts.get(word) ?? 0);
+  if (!alike(shared)) return false;
+  const [a, b] = [left.lines, right.lines];
   // OCR reads two copies in slightly different ways, but a digit or a sign can also be the only difference.
   const amounts = (lines: Line[]): string => lines.flatMap(line => line.segments.flatMap(({ text }) => amountsIn(text).map(item => `${item.negative ? '-' : ''}${item.number}`))).sort().join(' ');
   const digits = (lines: Line[]): string => lines.flatMap(line => line.text.toLowerCase().split(/\s+/)).filter(word => /\d/.test(word)).sort().join(' ');
@@ -222,10 +247,14 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
   const failedPages = new Set(failed.flatMap(part => part.pages));
   const flag = (record: FoundRecord, reason: ReviewReason, message: string): void => { if (!record.flags.some(item => item.reason === reason)) record.flags.push({ path: null, reason, message }); };
   const textOf = (record: FoundRecord): Line[] => record.segments.flatMap(segment => segment.lines);
+  const growing = new Map<FoundRecord, Growing>();
+  const extend = (record: FoundRecord, segment: Segment): void => { record.segments.push(segment); growing.get(record)!.add(segment.lines); };
   let current: FoundRecord | null = null;
   let afterFailure = false;
   const open = (segment: Segment): FoundRecord => {
-    const record: FoundRecord = { segments: [segment], number: segment.number, flags: [] };
+    const record: FoundRecord = { segments: [], number: segment.number, flags: [] };
+    growing.set(record, new Growing());
+    extend(record, segment);
     records.push(record);
     return record;
   };
@@ -261,7 +290,7 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       const same = segment.number ? records.filter(record => record.number === segment.number) : [];
       const n = segment.position?.n ?? null;
       const follows: boolean = Boolean(before && n !== null && n > 1 && before.segments.at(-1)!.position?.n === n - 1 && (before.segments.at(-1)!.position!.of ?? segment.position!.of) === segment.position!.of);
-      const closed: boolean = Boolean(before && hasTotal(textOf(before)));
+      const closed: boolean = Boolean(before && growing.get(before)!.hasTotal());
       let target: FoundRecord | null = null;
       let reason: [ReviewReason, string] | null = null;
 
@@ -275,7 +304,7 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       }
       else if (segment.number && before && !before.number && follows) target = before;
       else if (segment.number && same.length && n !== null && !same.at(-1)!.segments.some(item => item.position?.n === n)
-        && !(hasTotal(segment.lines) && hasTotal(textOf(same.at(-1)!)) && same.at(-1)!.segments.some(item => !item.position || item.position.of !== segment.position!.of))) {
+        && !(hasTotal(segment.lines) && growing.get(same.at(-1)!)!.hasTotal() && same.at(-1)!.segments.some(item => !item.position || item.position.of !== segment.position!.of))) {
         target = same.at(-1)!;
         reason = ['page-out-of-order', `Page ${page.page} belongs to this record by its number and page count, but it is in another place in the file.`];
       } else if (segment.role === 'continues' && !segment.number && before) {
@@ -287,7 +316,7 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       }
 
       if (target) {
-        target.segments.push(segment);
+        extend(target, segment);
         target.number ??= segment.number;
       } else {
         target = open(segment);
@@ -304,9 +333,10 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
 
   // Records with the same number: a repeated copy, or two documents that need a person.
   const kept: FoundRecord[] = [];
+  const contents = new Map(records.map(record => [record, contentOf(textOf(record))]));
   const copies = new Map<Segment, number>();
   for (const record of records) {
-    const alike = (other: FoundRecord): boolean | 'unsure' => (record.number ? other.number === record.number : !other.number) && sameContent(textOf(other), textOf(record));
+    const alike = (other: FoundRecord): boolean | 'unsure' => (record.number ? other.number === record.number : !other.number) && sameContent(contents.get(other)!, contents.get(record)!);
     const twin = kept.find(other => alike(other) === true);
     if (twin && (record.number || textOf(record).length >= 5)) { for (const segment of record.segments) copies.set(segment, twin.segments[0]!.page); continue; }
     if (!record.number) for (const other of kept.filter(item => alike(item) === 'unsure')) {

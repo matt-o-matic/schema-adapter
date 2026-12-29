@@ -16,7 +16,7 @@ Include a small file or script that shows the problem, with invented data only.
 
 - **A worker thread is not a sandbox.** A bug in a parser, or in the native image libraries (`sharp`, `@napi-rs/canvas`), runs with the rights of your process. If strangers can upload files, run the library in a separate process or container with few rights and its own memory limit.
 - **The heap limit does not cover native memory**, such as decoded images and PDF pages.
-- **The checks of `extractRecords` run in your process and not in a worker.** A file of 100 pages with many documents takes about two seconds. One document that is itself 100 pages long can block the process for about 25 seconds, and one of 200 pages for about two minutes. If strangers can upload files, set `limits.maxPages` and `limits.maxMarkdownBytes` lower, or use a separate process.
+- **The checks of `extractRecords` run in your process and not in a worker.** A file of 100 pages takes about three seconds, and one of 200 pages about six, with one long document or with many short ones. If strangers can upload files, set `limits.maxPages` and `limits.maxMarkdownBytes` lower, or use a separate process.
 - **It does not scan for malware.** Do not serve an uploaded file again because this library could read it.
 - **Values are data and not safe text.** Escape them for HTML and SQL, and take care with values that start with `=`, `+`, `-` or `@` in a new spreadsheet.
 - **Text in a document can try to mislead a model.** The checks compare each value with the document, but a document can also lie. A person must review what matters.

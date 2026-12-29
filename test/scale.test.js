@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyMapping, approveMapping, rankTables, readDocument, suggestMapping } from '@matt-o-matic/schema-adapter';
 import { text } from './helpers.js';
+import { HEAD, extract, start } from './record-helpers.js';
 
 const all = schema => schema.columns.map(column => column.name);
 
@@ -22,4 +23,16 @@ test('100,000 rows convert within the default limits', { timeout: 120_000 }, asy
   assert.equal(rows.length, 100_000);
   assert.equal(ready, true);
   assert.deepEqual(rows[99_999], { id: 99999, name: 'Person 99999', amount: 99999.25, when: '2026-03-12' });
+});
+
+test('the time to join pages grows with their number, for one long invoice and for many receipts', { timeout: 120_000 }, async () => {
+  // Work that grows with the square of the pages takes more than 30 seconds for each of these two files.
+  const rows = page => Array.from({ length: 60 }, (_, index) => `Part ${page}-${index} steel | 2 | 3.00 | 6.00`).join('\n');
+  const long = Array.from({ length: 120 }, (_, page) => `${page ? '' : HEAD}Description | Qty | Price | Amount\n${rows(page)}`).join('\f');
+  const slips = Array.from({ length: 500 }, (_, page) => `Corner Cafe ${page}\nDate: 2026-03-04\n${Array.from({ length: 40 }, (_, index) => `Latte ${index} ${page * 7 + index} | 4.50`).join('\n')}\nTotal ${page + 20}.50`).join('\f');
+  const roles = (count, role) => Object.fromEntries(Array.from({ length: count }, (_, index) => [index + 1, [start(null, { role: index ? role : 'start' })]]));
+  const began = performance.now();
+  const [invoice, receipts] = [await extract(long, Array(200).fill({}), { pages: roles(120, 'continues') }), await extract(slips, Array(500).fill({}), { pages: roles(500, 'start') })];
+  assert.deepEqual([invoice.records.length, receipts.records.length], [1, 500]);
+  assert.ok(performance.now() - began < 45_000, `${Math.round(performance.now() - began)} ms`);
 });
