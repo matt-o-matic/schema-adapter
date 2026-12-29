@@ -44,6 +44,26 @@ test('a full row of names below a caption, a legend or labels of groups is the h
   assert.equal(sheet([names, ...data, ['Item', 'Reference', 'Quantity', 'Value', 'Description', 'Supplier', 'Price', 'Unit']])[0].headerRow, 1);
 });
 
+test('a blank row inside a form, or a total above the names, does not hide the names', () => {
+  const names = ['Description', 'Case', 'Quantity', 'Designator', 'Manufacturer', 'Part number'];
+  const data = [['Capacitor 100nF', '0603', 2, 'C1, C2', 'Kettle Works', 'KT-104'], ['Resistor 10k', '0402', 1, 'R1', 'Kettle Works', 'KT-222'], ['Lamp driver', 'SOT23', 1, 'U1', 'Lantern Parts', 'KT-900']];
+  const blank = Array(6).fill(null);
+  const form = [[null, null, 'Component list', null, 'Lantern', null], [null, null, 'Project:', null, 'Lantern', '01-02'], [null, null, 'Version:', null, '1.0', null], blank, [null, null, 'Report Date:', '12/3/2025', '4:19:52 PM', null], [null, null, 'Print Date:', '2025-12-03', '2025-12-03 16:21', null]];
+  const [found] = sheet([...form, names, ...data]);
+  assert.deepEqual([found.headerRow, found.headerSuspect, found.columns, found.rows.length], [7, false, names, 3]);
+  // A form beside the columns of the names stays a table of its own.
+  const wide = row => [...row, ...Array(9 - row.length).fill(null)];
+  const beside = sheet([['Site:', 'Lantern', 'County:', 'Franklin'], ['City:', 'Kettle'], [], ['Number:', '25-01'], ['Bid date:', '2025-12-03']].map(wide).concat([[null, null, null, ...names]], data.map(row => [null, null, null, ...row]))).map(found => found.columns);
+  assert.ok(!beside.some(columns => columns.includes('Designator') && columns.includes('Column 1')));
+  // The amount of a total is not part of a name, so it does not go into a request.
+  const parts = [[2, 'Motor', 'https://example.com/1', 160, null, null], [4, 'Rod', 'https://example.com/2', 22, null, null], [1, 'Plate', 'https://example.com/3', 12.5, null, null]];
+  const [listed] = sheet([[null, null, null, null, 'Total', 194.5], ['quantity', 'Hardware', 'link', '$$', null, null], ...parts]);
+  assert.deepEqual([listed.headerRow, listed.headerSuspect, listed.columns.slice(0, 4), listed.rows.length], [2, false, ['quantity', 'Hardware', 'link', '$$'], 3]);
+  assert.ok(!listed.columns.some(name => /194/.test(name)));
+  // Numbers that are names of columns still join with the names in the next row.
+  assert.deepEqual(sheet([['Part', null, 10, 20, 30], [null, 'Material', null, null, null], ['Bolt', 'steel', 4, 5, 6], ['Nut', 'brass', 7, 8, 9]])[0].columns, ['Part', 'Material', '10', '20', '30']);
+});
+
 test('a second list with the same names in other columns is a table of its own', () => {
   const rows = [
     ['Part number', 'Description', 'Price', 'Pieces', 'Shop', 'Link'],

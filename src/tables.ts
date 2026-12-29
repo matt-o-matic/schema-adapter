@@ -70,6 +70,8 @@ function countsUp(first: Cell[], next: Cell[]): boolean {
 // blank label must not become part of the column names, because names can leave the process.
 function completesHeader(first: Cell[], next: Cell[], merged: boolean): boolean {
   if (next.some(isValue) && !(merged && countsUp(first, next))) return false;
+  // A line such as "Total | 194.50" above the names is not a row of names.
+  if (countFilled(first) <= 2 && first.some((cell, index) => isValue(cell) && isBlank(next[index]))) return false;
   const gaps = first.map((cell, index) => isBlank(cell) ? index : -1).filter(index => index >= 0);
   if (!gaps.some(index => !isBlank(next[index]))) return false;
   const labels = next.map(text).filter(Boolean);
@@ -191,13 +193,14 @@ const FORM_LINES = 20;
  * The names of the columns must follow, and no line of the form can have more cells.
  */
 function afterForm(lines: Line[], start: number, raw: RawTable): number {
-  let widestLine = 0, labeled = 0;
+  let widestLine = 0, labeled = 0, gap = false;
   for (let at = start; at < lines.length - 1 && at <= start + FORM_LINES; at++) {
-    // A form that stands apart is a table of its own.
-    if (at > start && isApart(raw, lines[at - 1]!, lines[at]!)) return start;
     const { cells } = lines[at]!;
     const filled = countFilled(cells);
     const hasLabel = cells.some(cell => typeof cell === 'string' && /[:：]$/.test(cell.trimEnd()));
+    // A form that stands apart from the names is a table of its own. So is a form with a blank row inside, unless the names go over all of its columns.
+    if (at > start && isApart(raw, lines[at - 1]!, lines[at]!)) { if (!hasLabel) return start; gap = true; }
+    if (gap && !hasLabel && filled < cells.length) return start;
     if (labeled && !hasLabel && filled >= widestLine && filled >= 3 && couldBeNames(cells) && readLikeNames(cells)) return at;
     if (!hasLabel && filled > 2) return start;
     if (hasLabel) labeled += 1;
@@ -468,11 +471,11 @@ function startsWithHeader(rows: Cell[][]): boolean {
 // Column names are short words, all different.
 function couldBeNames(cells: Cell[]): boolean {
   const filled = cells.filter(cell => !isBlank(cell));
-  return filled.length >= 2 && filled.every(cell => typeof cell === 'string' && cell.length <= 60 && /\p{L}|^#$/u.test(cell) && !isValue(cell) && !EMAIL.test(cell)) && new Set(filled.map(nameKey)).size === filled.length;
+  return filled.length >= 2 && filled.every(cell => typeof cell === 'string' && cell.length <= 60 && /\p{L}|^(?:#|\p{Sc}+)$/u.test(cell) && !isValue(cell) && !EMAIL.test(cell)) && new Set(filled.map(nameKey)).size === filled.length;
 }
 function readLikeNames(cells: Cell[], share = 2 / 3): boolean {
   const filled = cells.filter(cell => !isBlank(cell));
-  const known = filled.filter(cell => typeof cell === 'string' && readsLikeColumnName(cell)).length;
+  const known = filled.filter(cell => typeof cell === 'string' && (readsLikeColumnName(cell) || /^\p{Sc}+$/u.test(cell))).length;
   return known >= 2 && (known === filled.length || (known >= 3 && known >= filled.length * share));
 }
 // "Size" holds M4 and M5, and "Hours" below it holds 2 and 3.
