@@ -6,8 +6,9 @@ import { normalizeName, similarity } from '../names.js';
 import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, TableSchema, TotalCheck } from '../types.js';
 import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, headerOf, isSummary, joinMarks, labelAt, labelFor, labelIn, namedDate, notSale, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
-import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, VENDOR_INTRO, greeted, hasOwnLabel, isIntro, isRegistration, isRivalName, notName, sameBrand } from './parties.js';
+import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isIntro, isRegistration, isRivalName, letters, notName, sameBrand, withoutIntro } from './parties.js';
 import { checkTotal, rankTotals } from './totals.js';
+import { TOP, leadOf, rankNames } from './vendors.js';
 
 export interface Assume {
   /** The order of a date such as 03/04/2026. */
@@ -76,7 +77,9 @@ const squash = (text: string): string => text.replace(/\s+/g, ' ').trim();
 const isNumeric = (column: SchemaColumn): boolean => column.type === 'number' || column.type === 'integer';
 const isDate = (column: SchemaColumn): boolean => column.type === 'date' || column.type === 'datetime';
 
-interface Place { index: number; segment: number; start: number; end: number }
+/** How many more signs than all others a name at the top needs to pass without a label, and how many fewer send it to a person. */
+const CLEAR = 3, WEAK = -8;
+interface Place { index: number; segment: number; start: number; end: number; /** A name over several lines. */ joined?: { text: string; cells: Array<{ index: number; segment: number }> } }
 
 export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: Line[], pages: Page[], assume: Assume, number: string | null): CheckedRecord {
   return readAmounts(printedLines, () => checkLines(schema, raw, printedLines, pages, assume, number));
@@ -248,11 +251,34 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
         const [hay, needle] = kind === 'code' ? [text, wanted.replace(/^#\s*/, '')] : [text.toLowerCase(), wanted.toLowerCase()];
         for (let at = hay.indexOf(needle); needle && at >= 0; at = hay.indexOf(needle, at + 1)) {
           const [before, after] = [text.slice(0, at), text.slice(at + needle.length)];
-          const joined = kind === 'code' ? /[\p{L}\p{N}][-/._]?$/u.test(before) || /^[-/._]?[\p{L}\p{N}]/u.test(after) : /[\p{L}\p{N}]$/u.test(before) || /^[\p{L}\p{N}]/u.test(after);
+          const joined = kind === 'code' ? /[\p{L}\p{N}][-/._]?$/u.test(before) || /^[-/._]?[\p{L}\p{N}]/u.test(after) : (/[\p{L}\p{N}]$/u.test(before) && !(kind === 'party' && VENDOR_INTRO.test(before))) || /^[\p{L}\p{N}]/u.test(after);
           if (!joined) places.push({ index, segment, start: at, end: at + needle.length });
         }
       });
     }
+    return places.length || kind !== 'party' ? places : findName(wanted, within);
+  }
+
+  /** The cells that hold a name with other marks, such as "ALDER SDN. BHD." for "ALDER SDN BHD", or a name over two to four lines. */
+  function findName(wanted: string, within: number[]): Place[] {
+    const name = letters(wanted), places: Place[] = [];
+    if (name.length < 5) return places;
+    for (const index of within) lines[index]!.segments.forEach((cell, segment) => {
+      const cells = [{ index, segment }];
+      let rest = name, last = cell;
+      for (;;) {
+        const key = letters(last.text);
+        if (!key || !rest.startsWith(key)) return;
+        rest = rest.slice(key.length);
+        if (!rest) break;
+        const below = index + cells.length, next = lines[below];
+        const at = cells.length < 4 && next?.page === lines[index]!.page ? next.segments.findIndex(item => item.x0 < last.x1 && item.x1 > last.x0) : -1;
+        if (at < 0 || (isAddress(next!.segments[at]!.text) && !/^\W*\(/.test(next!.segments[at]!.text))) return;
+        cells.push({ index: below, segment: at });
+        last = next!.segments[at]!;
+      }
+      places.push({ index, segment, start: 0, end: cell.text.length, joined: { text: squash(cells.map(item => lines[item.index]!.segments[item.segment]!.text).join(' ')), cells } });
+    });
     return places;
   }
   const sourceOf = ({ index }: Place): ValueSource => ({ page: lines[index]!.page, line: lines[index]!.id, text: squash(lines[index]!.text) });
@@ -517,6 +543,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   const dates = spots(outside, 'date');
   const flow = amountFlow(outside, mark);
   let ranks: ReturnType<typeof rankTotals> | undefined;
+  let shops: ReturnType<typeof rankNames> | undefined;
   /** A company such as "Alder Freight" is not the label of the freight. */
   const partyNames = schema.columns.filter(column => conceptOf([column.name, ...(column.aliases ?? [])], 'party')).flatMap(column => (raw.fields[column.name] ?? []).map(item => squash(item.value ?? '').toLowerCase())).filter(Boolean);
   const withoutNames = (text: string): string => partyNames.reduce((rest, name) => { const at = rest.toLowerCase().indexOf(name); return at < 0 ? rest : `${rest.slice(0, at)} ${rest.slice(at + name.length)}`; }, squash(text));
@@ -627,9 +654,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       return;
     }
     const answer = answers[0]!;
-    const value = squash(answer.value!);
+    const value = kind === 'party' && concept === 'vendor' ? withoutIntro(squash(answer.value!)) : squash(answer.value!);
     const refuse = (reason: ReviewReason, message: string): void => add(path, reason, message, value);
-    if (answers.some(item => !sameValue(item.value!, value, kind))) return refuse('conflict', `The parts of the document give different values: ${answers.map(item => item.value).join(', ')}.`);
+    if (answers.some(item => !sameValue(item.value!, squash(answer.value!), kind))) return refuse('conflict', `The parts of the document give different values: ${answers.map(item => item.value).join(', ')}.`);
     let places = find(value, kind, all).filter(place => (kind !== 'money' && kind !== 'date') || !usedLines.has(place.index));
     if (!places.length) {
       const page = answer.page ?? (answer.line === null ? lines[0]?.page : lines[indexOf.get(answer.line) ?? -1]?.page) ?? pages[0]!.page;
@@ -655,27 +682,32 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const named = labeled.filter(({ place, label }) => accepts(concept!).includes(label ?? '') && labelFor(outside, place.index, place.segment, place.start, kind, true) === label);
       // "Checks payable to Alder Electric LLC" does not cut the name "Alder Electric" at the top.
       const good = named.find(item => complete(item.place, kind)) ?? (places.some(item => item.index < 5 && complete(item, kind)) ? undefined : named[0]);
+      // The top of a receipt has no label for the shop, so the signs of all names there are compared.
+      const lead = concept === 'vendor' && !good ? leadOf(shops ??= rankNames(lines), value, places.flatMap(item => (item.joined?.cells ?? [item]).map(cell => ({ ...cell, whole: complete(item, kind) || surrounded(item) })))) : null;
+      const clear = lead !== null && lead.exact >= CLEAR && !places.some(item => item.index < TOP && underLabel(item));
       const reason = notName(value);
       if (reason) return refuse('label-mismatch', reason);
-      const bad = labeled.find(item => item.label === other || item.label === 'ship-to');
+      const bad = labeled.find(item => (item.label === other || item.label === 'ship-to') && (!clear || complete(item.place, kind)));
       if (bad && !good) return refuse('label-mismatch', `The document labels this name as ${bad.label === 'ship-to' ? 'the delivery address' : `the ${bad.label}`}.`);
       if (bad && good && bad.label !== 'ship-to') return refuse('label-mismatch', 'The document uses this name for both parties.');
       if (!good) {
         if (concept !== 'vendor') return refuse('no-label', 'Nothing in the document shows that this is the customer.');
-        const top = places.filter(item => item.index < 5);
+        const top = places.filter(item => item.index < (clear ? TOP : 5));
         const first = top.find(item => complete(item, kind)) ?? top[0];
         if (!first) return refuse('no-label', 'The name has no label and is not at the top of the document.');
+        if (lead && lead.points <= WEAK && !registered(first)) return refuse('conflict', `"${squash(lead.rival!).slice(0, 60)}" has more signs of the name of the vendor.`);
         const own = lines[first.index]!.segments[first.segment]!;
-        const above = registered(first) ? undefined : lines.slice(0, first.index).flatMap(line => line.segments.filter(({ text, x0, x1 }) => (line.segments.length === 1 || (x0 < own.x1 && x1 > own.x0)) && isRivalName(text, value)))[0];
+        const above = clear || registered(first) ? undefined : lines.slice(0, first.index).flatMap(line => line.segments.filter(({ text, x0, x1 }) => (line.segments.length === 1 || (x0 < own.x1 && x1 > own.x0)) && isRivalName(text, value)))[0];
         if (above) return refuse('no-label', `"${squash(above.text).slice(0, 60)}" is above this name, and the document does not show which one is the vendor.`);
         const cells = [...lines[first.index]!.segments.slice(0, first.segment).map(item => item.text), own.text.slice(0, first.start)];
-        const front = cells.find(text => !isIntro(text));
+        // OCR reads a part of a logo as "oo".
+        const front = clear ? undefined : cells.find(text => !isIntro(text) && !(lines[first.index]!.fromImage && letters(text).length < 3));
         if (front) return refuse('no-label', `The words "${squash(front).slice(0, 60)}" are in front of this name.`);
         place = first;
       } else place = good.place;
       const conflict = concept === 'vendor' ? otherVendor(value) : undefined;
       if (conflict) return refuse('conflict', `The document names "${conflict.slice(0, 100)}" as the vendor.`);
-      if (!complete(place, kind)) return refuse('partial-text', 'The value is only a part of the printed name.');
+      if (!complete(place, kind) && !(clear && surrounded(place))) return refuse('partial-text', 'The value is only a part of the printed name.');
     } else if (kind === 'money' || kind === 'date' || kind === 'code') {
       // "End date" is similar to "start_date", but its own word is different.
       const sameWords = (text: string, name: string): boolean => { const have = normalizeName(text).split(' '); return normalizeName(name).split(' ').every(word => ['date', 'on', 'at', 'of'].includes(word) || have.includes(word)); };
@@ -786,7 +818,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     }
     if (kind === 'code') text = text.replace(/^#\s*/, '');
     // Text from the file keeps its printed letters. OCR text does not, because OCR changes them.
-    if ((kind === 'party' || kind === 'cell') && !lines[place.index]!.fromImage) text = squash(printed.slice(place.start, place.end));
+    if ((kind === 'party' || kind === 'cell') && !lines[place.index]!.fromImage) text = place.joined?.text ?? squash(printed.slice(place.start, place.end));
     const result = convert(column, text, path, value);
     if (!result) return;
     data[column.name] = result.value;
@@ -826,11 +858,18 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     return undefined;
   }
 
+  /** True for the company behind or below "Owned by" or "Operated by". */
+  function owned({ index, segment, start }: Place): boolean {
+    const { page, segments } = lines[index]!;
+    return OWNER.test(start ? segments[segment]!.text.slice(0, start) : segments[segment - 1]?.text ?? (lines[index - 1]?.page === page ? lines[index - 1]!.text : ''));
+  }
+
   /** True for a company that prints its registration number behind its name or on the next line. A brand can stand above it: "SUSHI Q", "Eden Foods Ltd", "(894996-D)". */
-  function registered({ index, segment, end }: Place): boolean {
+  function registered({ index, segment, start, end }: Place): boolean {
     const { page, segments } = lines[index]!;
     const { text, x0, x1 } = segments[segment]!;
     const above = lines.slice(0, index).flatMap(line => line.segments.map(item => squash(item.text)));
+    if (owned({ index, segment, start, end })) return true;
     if (!ENDS_AS_COMPANY.test(text.slice(0, end)) || above.some(item => ENDS_AS_COMPANY.test(item))) return false;
     const next = lines[index + 1]?.page === page ? lines[index + 1]!.segments.filter(item => item.x0 < x1 && item.x1 > x0).map(item => item.text) : [];
     return [text.slice(end), segments[segment + 1]?.text ?? '', ...next].some(isRegistration);
@@ -895,8 +934,22 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     return segments[segment]!.text.slice(0, start).replace(/[:#\s]+$/, '') || segments[segment - 1]?.text.replace(/[:#\s]+$/, '') || '';
   }
 
+  /** True for a name behind or below the label of something else, such as "Cashier:" or "Account name". */
+  function underLabel({ index, segment, start }: Place): boolean {
+    const { page, segments } = lines[index]!;
+    const front = segments[segment]!.text.slice(0, start) || segments[segment - 1]?.text;
+    return [front ?? '', ...(lines[index - 1]?.page === page ? cellsAt(lines, index - 1, segments[segment]!, page) : [])].some(text => /\p{L}.*:\W*$|(?<!\p{L})(?:name|by|to)\W*$/iu.test(text) && !isIntro(text));
+  }
+
+  /** True for a name with a store number, a telephone number, an address or a time in the same cell. */
+  function surrounded({ index, segment, start, end }: Place): boolean {
+    const { text } = lines[index]!.segments[segment]!;
+    return !COMPANY_SUFFIX.test(text.slice(end)) && isExtra(text.slice(0, start), text.slice(end));
+  }
+
   /** False if the value is cut out of a longer name or number. */
-  function complete({ index, segment, start, end }: Place, kind: Kind): boolean {
+  function complete({ index, segment, start, end, joined }: Place, kind: Kind): boolean {
+    if (joined) return true;
     const { text } = lines[index]!.segments[segment]!;
     const [before, after] = [text.slice(0, start), text.slice(end)];
     const labelEnd = kind === 'party' ? labelIn(before, 'party')?.end : undefined;

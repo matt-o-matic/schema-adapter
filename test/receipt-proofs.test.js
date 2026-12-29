@@ -141,3 +141,42 @@ test('the date with the time of day is the date of a receipt, also beside words 
     'Entry time X 12:06\nHall 4', 'Entry X\nCash | 5.00'
   ]) assert.match(await day(`Harbor Kitchen\n${text.replaceAll('X', '04/05/2018')}`, '04/05/2018'), /^(?:no-label|label-mismatch)$/, text);
 });
+
+const SOLD = '\nDate: 03/02/2026 14:20\nSoup | 8.00\nTotal | 8.00\nCash | 8.00';
+
+test('the signs at the top of a receipt show which line is the name of the shop', async () => {
+  assert.deepEqual(await wrong('pass', 'vendor', [
+    // Words of the till, a slogan or a person stand above the name.
+    [`*PARCEL*\nHarbor Kitchen\n12 Main Street${SOLD}`, 'Harbor Kitchen'],
+    [`COPY COPY COPY COPY\nHarbor Kitchen\n12 Main Street${SOLD}`, 'Harbor Kitchen'],
+    [`RETAIL INVOICE\nHarbor Kitchen\n12 Main Street${SOLD}`, 'Harbor Kitchen'],
+    [`Micros Demo System\nHarbor Kitchen\n12 Main Street${SOLD}`, 'Harbor Kitchen'],
+    [`Server: Ann Lee\nHarbor Kitchen\n12 Main Street${SOLD}`, 'Harbor Kitchen'],
+    [`We love good food\nHarbor Kitchen Ltd\n12 Main Street${SOLD}`, 'Harbor Kitchen Ltd'],
+    [`LEE MEI LING\nHARBOR HARDWARE TRADING\n(JM0123456)\nNO. 12, JALAN DAMAI 3${SOLD}`, 'HARBOR HARDWARE TRADING'],
+    [`HARBOR\nLAKESIDE\nBIRCH FOODS SDN BHD\n(NO. 123456-M)\nNO. 12, JALAN DAMAI 3${SOLD}`, 'BIRCH FOODS SDN BHD'],
+    [`CUSTOMER COPY\nHarbor Kitchen\n12 Main Street${SOLD}`, 'Harbor Kitchen'],
+    // Something else stands in the same cell.
+    [`2026-02-03 HARBOR KITCHEN EASTSIDE 12:48 PM\n12 Main Street${SOLD}`, 'HARBOR KITCHEN EASTSIDE'],
+    [`#000002 Harbor Kitchen\n12 Main Street${SOLD}`, 'Harbor Kitchen'],
+    [`Harbor Kitchen Phone 555-010-0199\n12 Main Street${SOLD}`, 'Harbor Kitchen']
+  ]), []);
+  assert.deepEqual(await wrong('review', 'vendor', [
+    [`Harbor Kitchen\nLakeside Terminal\n12 Main Street${SOLD}`, 'Lakeside Terminal'],
+    [`Harbor Kitchen Ltd\n12 Main Street\nWindow Seat${SOLD}`, 'Window Seat'],
+    [`Harbor Kitchen\nCASHIER [ANN LEE]\n12 Main Street${SOLD}`, 'CASHIER [ANN LEE]'],
+    [`Harbor Kitchen\n12, Rua Direita\nAvenida Central 40${SOLD}`, 'Avenida Central 40'],
+    [`Birch Trading Ltd\n(123456-M)\n12 Main Street\nCashier:\nHarbor Kitchen${SOLD}`, 'Harbor Kitchen'],
+    [`Harbor Kitchen Eastside\n12 Main Street${SOLD}`, 'Harbor']
+  ]), []);
+});
+
+test('a name over more than one line, with other marks, or behind "Welcome to" is found', async () => {
+  const name = async (text, vendor) => { const record = await only(text + SOLD, { vendor }, { schema: { name: 'sales', columns: [{ name: 'vendor', type: 'string' }] }, assume: { century: 2000, dateOrder: 'DMY' } }); return record.data.vendor; };
+  assert.equal(await name('HARBOR HARDWARE\nENTERPRISE (LAKE\nVIEW) SDN BHD\nNO. 12, JALAN DAMAI 3', 'HARBOR HARDWARE ENTERPRISE (LAKE VIEW) SDN BHD'), 'HARBOR HARDWARE ENTERPRISE (LAKE VIEW) SDN BHD');
+  assert.equal(await name('HARBOR FOODS SDN. BHD.\nNO. 12, JALAN DAMAI 3', 'HARBOR FOODS SDN BHD'), 'HARBOR FOODS SDN. BHD.');
+  assert.equal(await name('Welcome to Harbor Kitchen\n12 Main Street', 'Welcome to Harbor Kitchen'), 'Harbor Kitchen');
+  // The address below the name is not a part of it, and neither are words from another place.
+  assert.equal(await name('Harbor Kitchen\n12 Main Street', 'Harbor Kitchen 12 Main Street'), null);
+  assert.equal(await name('Harbor Kitchen\n12 Main Street\nSpecial Soup', 'Harbor Kitchen Special Soup'), null);
+});

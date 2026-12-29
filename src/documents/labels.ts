@@ -64,7 +64,7 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
   ],
   party: [
     ['ship-to', /(?:ship(?:ped|ping)?|deliver(?:ed|y)?)\s*(?:to|address)|consignee/],
-    ['customer', /(?:bill(?:ed|ing)?|sold|invoiced?|charge)\s*(?:to|address)|(?:quote|quotation|estimate|proposal|prepared|invoice|credit(?:\s+(?:note|memo))?|statement|receipt|bill)\s+(?:for|to)|customer|client|buyer|purchaser|attn|attention|accounts\s+payable|^to\s*:|^to$/],
+    ['customer', /(?:bill(?:ed|ing)?|sold|invoiced?|charge)\s*(?:to|address)|(?:quote|quotation|estimate|proposal|prepared|invoice|credit(?:\s+(?:note|memo))?|statement|receipt|bill)\s+(?:for|to)|(?:customer|client)(?!['’]?s?\W*(?:copy|copies|billing|receipt|service|survey|care|support|relations|satisfaction|loyalty|hotline|signature|feedback|comments?|check\s*out))|buyer|purchaser|attn|attention|accounts\s+payable|^to\s*:|^to$/],
     ['vendor', /remit(?:tance)?(?:\s+(?:payment\s+)?to|\s+address)?|(?:pay(?:able)?|checks?\s+payable|make\s+(?:all\s+)?checks?(?:\s+payable)?)\s+to|(?:bill|invoice|quote|prepared|sold|issued)\s*(?:from|by)|vendor|seller|supplier|merchant|^from\s*:|^from$/]
   ],
   // Column headers of line items.
