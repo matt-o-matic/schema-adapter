@@ -136,8 +136,12 @@ function headerLabels(header: Line[], width: number, merges: NonNullable<RawTabl
   const repeats = (label: string): boolean => Boolean(label) && last.filter(item => item === label).length > 1;
   const levels = header.map((line, level) => {
     const labels = line.cells.map(text);
-    if (level === header.length - 1) return labels;
     const covers = merges.filter(merge => merge.rowIndex === line.rawIndex);
+    if (level === header.length - 1) {
+      // One name that is merged over two columns names both.
+      if (header.length === 1) for (const { from, to } of covers) for (let column = 1; column < width; column++) if (!labels[column] && used[column]! > from && used[column]! <= to) labels[column] = labels[column - 1]!;
+      return labels;
+    }
     for (let column = 1; column < width; column++) {
       if (labels[column] || !labels[column - 1]) continue;
       const source = used[column]!;
@@ -168,8 +172,34 @@ function isTitleInside(lines: Line[], at: number, raw: RawTable): boolean {
   const single = (index: number): number => index >= 0 && countFilled(lines[index]!.cells) === 1 ? lines[index]!.cells.findIndex(cell => !isBlank(cell)) : -1;
   const column = single(at);
   if (column < 1 || isValue(lines[at]!.cells[column])) return false;
-  const next = lines.slice(at + 1, at + 4).find(line => countFilled(line.cells) > 1);
-  return Boolean(next) && !looksLikeData(next!.cells) && (single(at + 1) === column || single(at - 1) === column || isApart(raw, lines[at]!, lines[at + 1]!));
+  const next = lines.slice(at + 1, at + 4).find(line => countFilled(line.cells) > 1)?.cells;
+  if (!next || looksLikeData(next)) return false;
+  if (single(at + 1) === column || single(at - 1) === column || isApart(raw, lines[at]!, lines[at + 1]!)) return true;
+  // One value over the first name, or over all names but the first, says nothing about a single column.
+  const { cells, rawIndex } = lines[at]!;
+  const coversAll = raw.merges?.some(merge => merge.rowIndex === rawIndex && merge.to - merge.from >= cells.length - 1 - column);
+  return Boolean((coversAll && column === 1) || column === next.findIndex(cell => !isBlank(cell))) && couldBeNames(next) && readLikeNames(next, 1 / 2);
+}
+
+const FORM_LINES = 20;
+/**
+ * The line after a form such as "Date: | 12 May | Checked by: | Ines", or `start` if there is no form.
+ * The names of the columns must follow, and no line of the form can have more cells.
+ */
+function afterForm(lines: Line[], start: number, raw: RawTable): number {
+  let widestLine = 0, labeled = 0;
+  for (let at = start; at < lines.length - 1 && at <= start + FORM_LINES; at++) {
+    // A form that stands apart is a table of its own.
+    if (at > start && isApart(raw, lines[at - 1]!, lines[at]!)) return start;
+    const { cells } = lines[at]!;
+    const filled = countFilled(cells);
+    const hasLabel = cells.some(cell => typeof cell === 'string' && /[:：]$/.test(cell.trimEnd()));
+    if (labeled && !hasLabel && filled >= widestLine && filled >= 3 && couldBeNames(cells) && readLikeNames(cells)) return at;
+    if (!hasLabel && filled > 2) return start;
+    if (hasLabel) labeled += 1;
+    widestLine = Math.max(widestLine, filled);
+  }
+  return start;
 }
 
 export type HeaderRows = Record<string, number | 'none'>;
@@ -194,6 +224,7 @@ function findHeader(lines: Line[], raw: RawTable, forced: number | 'none' | unde
     titles.push(cells.map(text).filter(Boolean).join(' '));
     start += 1;
   }
+  for (const end = afterForm(lines, start, raw); start < end; start++) titles.push(lines[start]!.cells.map(text).filter(Boolean).join(' '));
   const rest = lines.slice(start);
   if (rest.length > 1 && looksLikeData(rest[0]!.cells) && looksLikeData(rest[1]!.cells)) return { titles, header: [], body: rest, headerless: true };
   const header = rest.slice(0, 1);
@@ -283,7 +314,8 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
   const grouped = header.at(-1)?.cells.some(isValue) || (cycle >= 2 && names.length >= cycle * 2 && names.every((name, index) => index < cycle || name === names[index - cycle]));
   // A header joined from two rows without clear evidence can hold the first record.
   // A header with few names is often a letterhead or a form above the table.
-  const unnamed = !headerless && !raw.header && labels.filter(label => !label).length * 2 > labels.length;
+  const nameless = (header.length === 1 ? header[0]!.cells : labels).filter(isBlank).length;
+  const unnamed = !headerless && !raw.header && nameless * 2 > labels.length;
   const headerSuspect = unnamed || (!headerless && ((header.length > 1 && !grouped) || columns.some((label, index) => {
     const name = labels[index]!;
     if (isValue(name) || EMAIL.test(name)) return true;
@@ -400,10 +432,10 @@ function couldBeNames(cells: Cell[]): boolean {
   const filled = cells.filter(cell => !isBlank(cell));
   return filled.length >= 2 && filled.every(cell => typeof cell === 'string' && cell.length <= 60 && /\p{L}|^#$/u.test(cell) && !isValue(cell) && !EMAIL.test(cell)) && new Set(filled.map(nameKey)).size === filled.length;
 }
-function readLikeNames(cells: Cell[]): boolean {
+function readLikeNames(cells: Cell[], share = 2 / 3): boolean {
   const filled = cells.filter(cell => !isBlank(cell));
   const known = filled.filter(cell => typeof cell === 'string' && readsLikeColumnName(cell)).length;
-  return known >= 2 && (known === filled.length || (known >= 3 && known * 3 >= filled.length * 2));
+  return known >= 2 && (known === filled.length || (known >= 3 && known >= filled.length * share));
 }
 // "Size" holds M4 and M5, and "Hours" below it holds 2 and 3.
 function changesType(above: Cell[][], below: Cell[][], width: number): boolean {

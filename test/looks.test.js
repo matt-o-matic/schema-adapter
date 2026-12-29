@@ -87,6 +87,15 @@ test('an answer that the values do not support is changed or goes to a person', 
   assert.deepEqual([right.fields.quantity.status, right.fields.unit_price.source, right.fields.package.source, right.fields.supplier_part_number.source], ['ok', 'Cost', 'Part', 'Order']);
 });
 
+test('a column with a general name goes to a person, even if its values fit', async () => {
+  const list = await csv('Name,Pattern,Quantity\nCAP_0402,CAPC1005X55N,2\nRES_0603,RESC1608X55N,5\nSOT-23,SOT95P280X145,1\n');
+  const of = async source => (await suggestMapping({ schema: parts, table: list, provider: fake([answer('quantity', 'c3'), answer('package', source)]) })).fields.package;
+  const wrong = await of('c1');
+  assert.deepEqual([wrong.source, wrong.status], ['Name', 'review']);
+  assert.match(wrong.why, /Only the values speak for the column "Name"/);
+  assert.equal((await of('c2')).status, 'ok');
+});
+
 test('a required target that the model leaves out takes the best match of the local rules', async () => {
   const list = await csv('Order Qty.,Min Order Qty.,Supplier\n10,1,a\n25,5,b\n');
   const { fields } = await suggestMapping({ schema: parts, table: list, provider: fake([]) });

@@ -1,7 +1,7 @@
 // Asks a provider for a mapping. The answer can only choose from the closed set of
 // operations, and facts from the file limit the confidence that the model claims.
 import { validateMapping } from './mapping.js';
-import { NAME_PARTS, OPERATION_NAMES } from './ops.js';
+import { isBlank, NAME_PARTS, OPERATION_NAMES } from './ops.js';
 import { normalizeName, parseName, similarity } from './names.js';
 import { lookFor, type Look } from './looks.js';
 import type { ColumnProfile } from './profile.js';
@@ -152,9 +152,21 @@ function addLeftOut(schema: TableSchema, fields: Mapping['fields'], rules: Mappi
 }
 
 const PRICE = /\b(?:price|cost|rate|amount|value)\b/;
+const MONEY = /\b(?:price|cost|amount|total|sum)\b/;
 const PER_PIECE = /\b(?:unit|each|piece|per|one|single)\b/;
+/** A column with such a name describes the part itself. Its text can still hold a package or a maker, as in CAP_0402. */
+const GENERAL = /^(?:(?:part|item|component|product|article) )?(?:name|description|desc|value|comments?|notes?|remarks?)$/;
+/** The reader makes this name for a column without one. */
+const UNNAMED = /^Column \d+$/;
 /** Two of these never hold the same kind of value. */
 const APART = new Set<Look>(['reference designators', 'package codes', 'component values', 'web addresses', 'makers of parts', 'shops and distributors', 'order codes of a distributor', 'row numbers', 'units of measure']);
+
+/** True if merged cells were repeated and this column has the same number in two rows, one below the other. */
+function repeatsMerged(table: Table, label: string): boolean {
+  if (!table.notes.some(note => note.startsWith('Cells that are merged down'))) return false;
+  const index = table.columns.indexOf(label);
+  return table.rows.some((row, at) => at > 0 && !isBlank(row.cells[index]) && row.cells[index] === table.rows[at - 1]!.cells[index]);
+}
 
 /** Compares the answer with what the values look like. A person checks each field that this changes. */
 function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
@@ -163,8 +175,8 @@ function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[]
     const field = fields[column.name]!;
     const wanted = lookFor(column);
     const profile = SIMPLE.has(field.op) && 'source' in field ? profiles.find(item => item.label === field.source) : undefined;
-    const doubt = (note: string): void => {
-      field.confidence = Math.min(field.confidence ?? 0, 0.6);
+    const doubt = (note: string, limit = 0.6): void => {
+      field.confidence = Math.min(field.confidence ?? 0, limit);
       field.status = 'review';
       field.why = `${field.why ?? ''} ${note}`.trim();
     };
@@ -180,7 +192,10 @@ function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[]
     if (!profile) continue;
     if (other && wanted) doubt(`The values look like ${other}.`);
     else if (other === 'row numbers' && column.type !== 'string') doubt('The values look like the numbers of the rows.');
+    else if (wanted && GENERAL.test(normalizeName(profile.label))) doubt(`Only the values speak for the column "${profile.label}", and its name does not.`);
+    if (UNNAMED.test(profile.label)) doubt('This column has no name.', 0.8);
     const told = normalizeName(`${column.name} ${column.description ?? ''}`);
+    if (column.type !== 'string' && MONEY.test(told) && repeatsMerged(table, profile.label)) doubt('Merged cells were repeated on each row, so a sum can count an amount twice.', 0.8);
     if (profile.product && PRICE.test(told) && PER_PIECE.test(told)) doubt(`The values are "${profile.product[0]}" times "${profile.product[1]}", so they can be totals.`);
   }
 }

@@ -120,7 +120,7 @@ const tableOf = async (content, name = 'x.csv', options) => (await readDocument(
 
 test('R22: a first record under a merged header is not a second header row', async () => {
   const found = await sheet([['Contact', null, 'Region'], ['Ann Lee', 'Reno', 'East'], ['Bo Ray', 'Lima', 'West']], { sheetXml: { S: '<mergeCells><mergeCell ref="A1:B1"/></mergeCells>' } });
-  assert.deepEqual([found.columns, found.rows.length], [['Contact', 'Column 2', 'Region'], 2]);
+  assert.deepEqual([found.columns, found.rows.length], [['Contact', 'Contact (2)', 'Region'], 2]);
   const address = await sheet([['Name', 'Address', null], [null, 'City', 'State'], ['Ann', 'Reno', 'NV']], { sheetXml: { S: '<mergeCells><mergeCell ref="B1:C1"/></mergeCells>' } });
   assert.deepEqual([address.columns, address.headerSuspect], [['Name', 'Address City', 'Address State'], true]);
 });

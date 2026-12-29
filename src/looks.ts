@@ -15,6 +15,8 @@ const LONGEST = 1000;
 const SAMPLE = 1000;
 
 const DESIGNATOR = /^[-+=]?([A-Z]{1,5})(?:[-_]\d{1,4}[A-Z]?|\d{1,4}[A-Z]?(?:(?:-|–|\.{2,3})[A-Z]{0,5}\d{1,4})?)$/i;
+/** A list for several boards can mark each one, as in main_C18. */
+const BOARD_MARK = /^[A-Z0-9]{1,8}_(?=[A-Z]{1,5}\d)/i;
 /** Resistors, capacitors, inductors, diodes, transistors, chips and connectors: a board has several of them. */
 const BOARD_PARTS = new Set(['R', 'C', 'L', 'D', 'Q', 'U', 'IC', 'J', 'JP', 'CN', 'LED', 'SW', 'X', 'Y', 'P', 'F', 'FB', 'K', 'T', 'TP', 'RN', 'CON', 'M', 'S', 'W', 'H', 'BT', 'TR', 'V', 'ZD', 'TVS', 'XTAL']);
 
@@ -73,7 +75,7 @@ function holdsDesignators(values: string[], rows: number): boolean {
     for (const part of parts) {
       if (common(part)) continue;
       tokens += 1;
-      const match = DESIGNATOR.exec(part);
+      const match = DESIGNATOR.exec(part.replace(BOARD_MARK, ''));
       if (!match) continue;
       // The minus sign of "-K1" marks a device in the plan of an electrical installation.
       own += /^[-+=]/.test(part) ? 2 : 1;
