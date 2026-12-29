@@ -81,10 +81,10 @@ class Votes {
   /** A name with one or two other letters is the same name to a reader. A number or a date with another digit is not. */
   alike(column: SchemaColumn, a: string, b: string): boolean { return this.same(column, a, b) || (!isExact(column) && this.close(column, a, b)); }
   private isCopied(text: string): boolean { return this.copied.some(line => line.text.includes(text)); }
-  /** True if a name stands on the paper like this, on one line or on two lines below each other. */
+  /** True if a name stands on the paper like this, on one line, also in two cells of it, or on two lines below each other. */
   private isName(text: string): boolean {
     const key = lettersOf(text);
-    return this.isCopied(text) || (key.length > 3 && this.copied.some((line, at) => { const both = `${line.text} ${this.copied[at + 1]?.text ?? ''}`; return both.length < 200 && lettersOf(both) === key; }));
+    return this.isCopied(text) || (key.length > 3 && this.copied.some((line, at) => { if (line.text.length < 200 && lettersOf(line.text) === key) return true; const both = `${line.text} ${this.copied[at + 1]?.text ?? ''}`; return both.length < 200 && lettersOf(both) === key; }));
   }
   /** How often the lines show a value, without regard to spaces, marks and capital letters. */
   private count(column: SchemaColumn, text: string, lines: Line[]): number {

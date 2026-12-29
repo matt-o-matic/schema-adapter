@@ -816,6 +816,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     // A logo or a web address can show the name of a shop without its spaces: "aldercafe".
     const joined = !places.length && agreed && kind === 'party' && letters(value).length > 3;
     if (joined) places = lines.flatMap((line, index) => line.segments.flatMap(({ text }, segment) => letters(text).includes(letters(value)) ? [{ index, segment, start: 0, end: text.length }] : [])).slice(0, 1);
+    // "ALDER | GARDEN KITCHEN" is one name in two cells.
+    if (joined && !places.length) places = lines.flatMap((line, index) => line.segments.length > 1 && letters(line.text) === letters(value) ? [{ index, segment: 0, start: 0, end: line.segments[0]!.text.length }] : []).slice(0, 1);
     if (!places.length) {
       const page = answer.page ?? (answer.line === null ? lines[0]?.page : lines[indexOf.get(answer.line) ?? -1]?.page) ?? pages[0]!.page;
       return refuse(readable(page) ? 'not-found' : 'not-readable', readable(page) ? 'The value is not printed like this in the document.' : 'The text of this page could not be read on this computer, so the value was not checked.');

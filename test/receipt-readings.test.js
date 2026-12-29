@@ -150,6 +150,12 @@ test('a name on two lines stays complete', async () => {
   assert.deepEqual([data.vendor, open], ['ALDER MILL KITCHEN', []]);
 });
 
+test('a name in two cells of one line stays complete', async () => {
+  const text = PAPER.replace('Alder Kitchen', 'ALDER | GARDEN KITCHEN'), value = { vendor: 'ALDER GARDEN KITCHEN' };
+  const { data, open } = await read({ ocr: text.replace('ALDER | GARDEN KITCHEN', '~ . ='), copy: text, first: value, second: value, third: value });
+  assert.deepEqual([data.vendor, open], ['ALDER GARDEN KITCHEN', []]);
+});
+
 test('a name that goes on in the next line gives its printed part', async () => {
   const copy = PAPER.replace('Alder Kitchen', 'Restaurant: | Alder Kitchen\nHarbor'), full = { vendor: 'Alder Kitchen Harbor' };
   const { data, open } = await read({ ocr: without('Alder'), copy, first: full, second: full, third: full });
