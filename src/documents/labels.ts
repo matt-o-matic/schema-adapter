@@ -22,17 +22,17 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
     // "Total 0% supplies 12.00" is a part of the total.
     ['part', /(?:total\s+)?(?:[\d.,]+\s*%|zero|standard|reduced|nil)[\s-]*(?:rated?\s+)?(?:supplies|supply|sales)|(?:total\s+)?(?:non[\s-]?)?taxable\s+(?:supplies|sales|amount|total|value)/],
     ['rounding', /(?:total\s+)?(?:rounding|round\s+off|rnd)(?:\s+(?:adj\w*|amount|amt|value|diff\w*))?/],
-    ['savings', /(?:total\s+)?(?:savings?|you\s+saved)/],
-    ['discount', /(?:total\s+)?(?:discounts?|coupon|rabatt|remise|descuento)(?:\s+(?:total|amount))?/],
+    ['savings', /(?:total\s+)?(?:savings?|you\s+saved|poupan[çc]as?|poupou|ahorros?|risparmi\w*|[ée]conomies?|ersparnis|hemat)/u],
+    ['discount', /(?:total\s+)?(?:discounts?|coupon|rabatt|remise|descuentos?|descontos?|scont[oi]|korting|diskon|potongan)(?:\s+(?:total|amount))?/],
     ['shipping', /shipping(?:\s*(?:&|and)\s*handling)?|freight|delivery|postage|carriage|versand/],
     ['previous', /(?:previous|prior|opening|last)\s+balance|balance\s+(?:forward|brought\s+forward)/],
     ['carry', /(?:carried|brought)\s+(?:forward|over)|page\s+(?:sub)?total|continued/],
-    ['paid', /(?:(?:amount|total|already)\s+)?paid|payments?(?:\s+(?:received|made))?|deposit(?:\s+(?:paid|received))?|prepaid/],
+    ['paid', /(?:(?:amount|total|already)\s+)?paid|payments?(?:\s+(?:received|made))?|deposit(?:\s+(?:paid|received))?|prepaid|total\s+(?:pago|pagado|pagato|pay[ée]|bezahlt|betaald)/u],
     ['balance', /balance(?:\s+(?:due|owing|remaining|outstanding))?|remaining(?:\s+balance)?/],
-    ['due', /(?:total|amount|amt\.?|net|payment)\s*(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:please|you)\s+pay|(?:(?:total|amount|amt)\s+)?to\s+(?:be\s+)?pa(?:y|id)|payable|zu\s*zahlen|te\s+betalen|(?:net\s+)?[aà]\s+payer|da\s+pagare|a\s+pagar/],
+    ['due', /(?:total|amount|amt\.?|net|payment)\s*(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:please|you)\s+pay|(?:(?:total|amount|amt)\s+)?to\s*(?:be\s+)?pa(?:y|id)|payable|zu\s*zahlen|te\s+betalen|(?:net\s+)?[aà]\s+payer|da\s+pagare|a\s+pagar/],
     ['tip', /tips?|gratuity|service\s+charge/],
-    ['change', /change(?:\s+due)?|cash\s+back|r[uü]ckgeld/],
-    ['tendered', /cash|bar\s?gegeben|gegeben|contante?|comptant|efectivo|esp[eè]ces|contanti|tunai|tender(?:ed)?|visa|master\s?card|amex|american\s+express|discover|debit|credit\s+card|card|auth\w*/],
+    ['change', /change(?:\s+due)?|cash\s+back|r[uü]ckgeld|wechselgeld|wisselgeld|troco|vuelto|kembali(?:an)?|reszta/],
+    ['tendered', /cash|bar\s?gegeben|gegeben|contante?|comptant|efectivo|esp[eè]ces|contanti|dinheiro|numer[aá]rio|multibanco|tunai|tender(?:ed)?|visa|master\s?card|amex|american\s+express|discover|debit|credit\s+card|card|auth\w*/],
     ['fee', /(?:handling|late|service|processing|convenience|rush)?\s*(?:fees?|surcharge)/],
     ['total', new RegExp(`(?:grand|invoice|order|quote|receipt|credit|estimated?|bill)?\\s*${ALL}(?:\\s+(?:amount|amt|cost|price))?|(?:grand|invoice|bill)\\s+am(?:oun)?t|ttl|importe\\s+total|rechnungsbetrag`)]
   ],
@@ -131,7 +131,8 @@ export function conceptOf(names: string[], kind: Kind): string | null {
   return null;
 }
 
-const NUMBER = String.raw`\d{1,3}(?:[ '’\u00a0]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)*|(?<=(?:^|RM|[-−–﹣－\p{Sc}])\s*)[.,]\d{2}(?=\s*$)`;
+// OCR can put a space behind the decimal mark. "6, 76" that stands alone is one amount.
+const NUMBER = String.raw`(?<=^\W*)\d{1,6}[.,] \d{2}(?=[\s)]*\p{Sc}?\s*$)|\d{1,3}(?:[ '’\u00a0]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)*|(?<=(?:^|RM|[-−–﹣－\p{Sc}])\s*)[.,]\d{2}(?=\s*$)`;
 // Every currency sign of Unicode, and "R$" and "zł", so that a sign in front of them is found.
 // "RM 45.00" is an amount in ringgit, and "RM 204" can be a room. "Euro 5" is a class of engines. "Rs" is the rupee of several countries.
 const SYMBOL = String.raw`(?<![A-Z])[A-Z]{1,3}\$|\p{Sc}|zł|Kč|(?:RM|Eur(?:os?)?|EUROS?)(?!\p{L}|\s*\d+(?![\d.,]))|R[sp](?!\p{L})\.?|R[Pp]\.?(?=\s?\d{1,3}[.,]\d{3})|đ(?!\p{L})|(?<=\d\s?)[円원元]|(?:USD|CAD|AUD|NZD|EUR|GBP|CHF|JPY|CNY|INR|MXN|SEK|NOK|DKK|PLN|SGD|HKD|TWD|KRW|THB|MYR|IDR|PHP|VND|ILS|AED|SAR|CZK|HUF|RON|BRL|ZAR|CLP)(?:(?![\p{L}\d_])|(?=\d[\d.,]*[.,]\d{2}(?!\d)))`;
@@ -300,6 +301,7 @@ export function possibleDate(text: string): boolean {
 const WHOLE = /^[1-9]\d{0,2}(?:[.,]\d{3})+$/;
 /** True while the amounts of a document without cents are read. */
 let whole = false;
+export const readsWhole = (): boolean => whole;
 /**
  * Runs the checks of one document. "45.000" is an amount in a document that prints no cents, and a
  * count or an unclear number in all others. The checks run in one go, so the setting holds for all of them.
@@ -313,12 +315,13 @@ export function readAmounts<T>(lines: Line[], run: () => T): T {
 export function amountsIn(text: string): Amount[] {
   const dates = datesIn(text);
   return [...text.matchAll(AMOUNT)].filter(match => !dates.some(date => match.index < date.end && match.index + match[0].length > date.start)).map(match => {
-    const { open, close, minus, minus2, number, symbol, after } = match.groups!;
+    const { open, close, minus, minus2, symbol, after } = match.groups!;
+    const number = match.groups!.number!.replace(/(?<=[.,]) /, '');
     const lead = match[0].length - match[0].trimStart().length;
     const sign = Boolean(minus ?? minus2) || (Boolean(open) && close === ')') || close === '-';
     return {
-      start: match.index + lead, end: match.index + match[0].length, text: match[0].trim(), number: number!, negative: sign,
-      symbol: symbol ?? after ?? null, money: Boolean(symbol ?? after) || /[.,]\d{2}$/.test(number!) || (whole && WHOLE.test(number!))
+      start: match.index + lead, end: match.index + match[0].length, text: match[0].trim(), number, negative: sign,
+      symbol: symbol ?? after ?? null, money: Boolean(symbol ?? after) || /[.,]\d{2}$/.test(number) || (whole && WHOLE.test(number))
     };
   });
 }
@@ -338,29 +341,48 @@ export function decimalMark(lines: Line[]): '.' | ',' | 'mixed' | null {
 
 /** Currencies with three decimals, so "1.250" can be one and a quarter. */
 const THREE_DECIMALS = /\b(?:KWD|BHD|OMR|JOD|TND|LYD|IQD|[Dd]inars?|DINARS?|fils|baisa|millimes?)\b|\d\s?(?:K\.?D|B\.?D|J\.?D|D\.?T)\b|\b(?:K\.?D|B\.?D|J\.?D|D\.?T)\.?\s?\d{1,3}[.,]\d{3}(?!\d)/;
-/** The decimal mark of a document that prints its amounts in groups of three digits and never prints cents, such as "45.000" in rupiah. Null for all others. */
+/** Weights and volumes have three decimals too. */
+const MEASURED = /(?<!\p{L})(?:kgs?|kilo\w*|weight|gewicht|poids|peso|lit(?:er|re)s?|lbs?|tons?|tonnes?|[mc]m|m[²³23])(?!\p{L})/iu;
+/** Currencies that print no cents. */
+const NO_CENTS = /^(?:R[Pp]\.?|IDR|VND|KRW|JPY|[đ₫₩円원元])$/;
+/** "4.00 items" and "2.00 x" are counts. */
+const COUNTED = /^\s*(?:x\s*)?(?:items?|pcs|pieces|qty|x)(?!\p{L})|^\s*\p{L}{2}/iu;
+/**
+ * The decimal mark of a document that prints its amounts in groups of three digits and never prints cents, such as
+ * "45.000" in rupiah. Null for all others. A reader can mix up the two marks, so "45.000" and "45,000" can be on one receipt.
+ */
 export function wholeAmounts(lines: Line[]): '.' | ',' | null {
-  const marks = new Set<string>(), found = new Set<string>();
-  let rounded = 0, large = false;
+  const found = new Set<string>();
+  const clear = new Set<string>();
+  let [points, commas, rounded, large, measured, currency] = [0, 0, 0, false, false, false];
   for (const line of lines) for (const { text } of line.segments) {
     if (THREE_DECIMALS.test(text)) return null;
-    for (const { number } of amountsIn(text)) {
-      if (/[.,](?:\d{1,2}|\d{4,})$|^0[.,]/.test(number)) return null;
+    measured ||= MEASURED.test(text);
+    for (const { number, symbol, start, end } of amountsIn(text)) {
+      if (/[.,](?:\d{1,2}|\d{4,})$|^0[.,]/.test(number)) { if (!symbol && (/^0[.,]00?$/.test(number) || (/^\d{1,3}[.,]00?$/.test(number) && (COUNTED.test(text.slice(end)) || /(?:qty|quantity)\W*$/i.test(text.slice(0, start)))))) continue; return null; }
       if (!WHOLE.test(number)) continue;
-      for (const [mark] of number.matchAll(/[.,]/g)) marks.add(mark);
+      if (number.includes('.')) points++;
+      if (number.includes(',')) commas++;
+      if (symbol && NO_CENTS.test(symbol)) currency = true;
       // "1.000" and "2.000" can be quantities.
       if (/^\d{2}|[.,].*[.,]/.test(number)) large = true;
-      if (!found.has(number) && number.endsWith('00')) rounded++;
-      found.add(number);
+      if (/^\d{2}|[1-9]0?0?$/.test(number)) clear.add(number.replace(/\d/g, '')[0]!);
+      const digits = number.replace(/\D/g, '');
+      if (!found.has(digits) && digits.endsWith('00')) rounded++;
+      found.add(digits);
     }
   }
-  return marks.size === 1 && large && found.size > 1 && rounded * 2 >= found.size ? (marks.has('.') ? ',' : '.') : null;
+  const count = points + commas;
+  if (!large || measured || count < 2) return null;
+  if (points && commas ? count < 3 || clear.size < 2 : points && !currency && rounded * 3 < found.size) return null;
+  return points > commas ? ',' : '.';
 }
 
 /** The number as JavaScript writes it, or null if the marks can have two meanings. */
 export function plainNumber(number: string, mark: '.' | ',' | 'mixed' | null): string | null {
   const text = number.replace(/[ '’\u00a0]/g, '').replace(/^(?=[.,])/, '0'); // ".05"
   if (/^\d+$/.test(text)) return text;
+  if (whole && WHOLE.test(text)) return text.replace(/[.,]/g, '');
   const own = POINT.test(text) ? '.' : COMMA.test(text) ? ',' : mark;
   if (own !== '.' && own !== ',') return null;
   if (mark && mark !== 'mixed' && own !== mark) return null;

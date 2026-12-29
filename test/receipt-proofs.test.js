@@ -38,6 +38,18 @@ const RECEIPTS = [
   [`${ITEMS}Tax | 1.04\nTotal | 16.04\nRounding | 0.01\nTtl aft rnd | 16.05\nPayment | 20.00\nChange due | 3.95`, '16.05', '16.04', '20.00'],
   // Other languages.
   ['Kafana\nKava | 2,50\nSok | 3,00\nUkupno | 5,50\nGotovina | 10,00', '5,50', '3,00'],
+  // "Total pago" is the cash, because the change follows it. The capital of the company is not an amount of the sale.
+  ['Cafe Mondego\nCapital Social: 50.000,00 Euros\nMeia de leite | 1,40\nTosta | 3,10\nTOTAL | 4,50\nTOTAL PAGO | 10,00\nTROCO | 5,50', '4,50', '10,00', '5,50', '50.000,00 Euros'],
+  // The amount to pay comes after the savings, and a digit of the savings is not readable. The card pays it.
+  ['Loja Azul\nQueijo | 8,97\nVinho | 12,00\nTOTAL | 20,97\nTOTAL POUPANCA | (B, 40)\nTOTAL A PAGAR | 12,57\nCOMPRA | 12, 57\nMULTIBANCO | 12,57', '12,57', '20,97'],
+  // A tax rate stands in front of its base and its tax.
+  ['Loja Azul\nCha | 3,69\nTOTAL | 3,69\n23,00 | 3,00 | 0,69\nNUMERARIO | 3,69', '3,69', '23,00', '3,00'],
+  // The total stands above its subtotal.
+  ['Harbor Grill\nSteak | 90.00\nFish | 44.00\n157.72\nSub total | 134.00\n10% Serv Chg | 13.40\n7% GST | 10.32', '157.72', '134.00', '13.40'],
+  // The label stands below the amount, at the end.
+  ['Bar Sol\n1x Sopa | 3,55\n1x Arroz | 4,35\n1x Agua | 2,00\n9,95 Euro\nTotal:', '9,95 Euro', '4,35'],
+  // The prize of a survey is larger than the total.
+  ['Harbor Fuel\nTOTALFUEL | $33.00\nTell us about your visit and you could win a\n$500.00 Harbor Gift Card', '$33.00', '$500.00'],
   ['Refund desk\nLamp | ﹣20.00\nTax | ﹣1.40\nTotal | ﹣21.40\nCash | ﹣21.40', '﹣21.40', '﹣1.40']
 ];
 
@@ -63,7 +75,13 @@ test('the arithmetic does not prove a total that a payment, a credit or a second
 
 test('amounts in groups of three digits are whole amounts, if the document prints no cents', async () => {
   const warung = 'Warung Melati\n2 Nasi goreng | 25.000 | 50.000\n1 Es teh | 6.500\nSubtotal | 56.500\nPajak 10% | 5.650\nTotal | 62.150\nTunai | 100.000\nKembali | 37.850';
-  assert.deepEqual(await wrong('pass', 'total', [[warung, '62.150'], [warung.replaceAll('.', ','), '62,150'], [warung.replace('62.150', 'Rp 62.150'), 'Rp 62.150']]), []);
+  assert.deepEqual(await wrong('pass', 'total', [[warung, '62.150'], [warung.replaceAll('.', ','), '62,150'], [warung.replace('62.150', 'Rp 62.150'), 'Rp 62.150'],
+    // One item, so the same amount is printed again and again. A reader can also mix up the two marks.
+    ['Warung Melati\n1 Es kopi | 13,000\nTOTAL | 13,000\nCASH | 13,000\nCHANGE | 0', '13,000'],
+    ['Warung Melati\n1 Es kopi | 13,000\n1 Roti | 9.000\nTOTAL | 22,000\nCASH | 50.000\nCHANGE | 28,000', '22,000'],
+    ['Warung Melati\n1.00 Es kopi | 19,500\nSUBTOTAL | 19,500\nDUE | 19,500\nCASH | 20,000\nCHANGE | 500\nTOTAL QTY | 1', '19,500'],
+    // No amount has a mark.
+    ['Warung Melati\nJahe | 15000\nMadu | 9000\nSub Total | 24000\nTunai | 50000\nKembalian | 26000', '24000']]), []);
   assert.deepEqual(await wrong('stop', 'total', [[warung, '56.500', '100.000', '37.850']]), []);
   const record = await only(warung, { total: '62.150' }, { schema: { name: 'sales', columns: [{ name: 'total', type: 'number' }] } });
   assert.equal(record.data.total, 62150);
@@ -71,6 +89,7 @@ test('amounts in groups of three digits are whole amounts, if the document print
   for (const [text, answer] of [
     ['Gulf Cafe\nTea | 1.250\nMeal | 12.500\nTotal | 13.750 KWD', '13.750'],
     ['Paper Works\nPaper | 1.000 | 195\nInk | 2.000 | 40\nTotal | 1.000', '1.000'],
+    ['Farm Shop\nPears | 1.250 kg\nPlums | 10.500 kg\nTotal | 11.750', '11.750'],
     ['Farm Shop\nPears | 1.250 | 2.50\nPlums | 10.500 | 8.00\nTotal | 10.500', '10.500']
-  ]) assert.ok(![1250, 13750, 1000, 10500].includes((await only(text, { total: answer }, { schema: { name: 'sales', columns: [{ name: 'total', type: 'number' }] } })).data.total), text);
+  ]) assert.ok(![1250, 13750, 1000, 11750, 10500].includes((await only(text, { total: answer }, { schema: { name: 'sales', columns: [{ name: 'total', type: 'number' }] } })).data.total), text);
 });

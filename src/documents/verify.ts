@@ -589,7 +589,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       return { place, label: label === 'balance' && balance && sameValue(balance.text, value, kind) ? 'due' : concept === 'total' && label === 'subtotal' && isLastNet(place) ? 'total' : label };
     });
     let place = places[0]!;
-    const amount = concept === 'total' && kind === 'money' ? flow.valueAt(place) : null;
+    const printedAmount = concept === 'total' && kind === 'money' ? amountsIn(value)[0] : undefined;
+    const whole = printedAmount && /^\d+$/.test(printedAmount.number) ? Number(printedAmount.number) : null;
+    const amount = concept === 'total' && kind === 'money' ? flow.valueAt(place) ?? whole : null;
     // The arithmetic of a receipt can prove a total that has no clear label, or show that it is another amount.
     const proof = amount === null ? undefined : checkTotal(ranks ??= rankTotals(outside, mark), amount);
     if (proof === 'other') return refuse('conflict', 'The other amounts of the document show another total.');
@@ -660,9 +662,11 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
         const at = labelAt(outside, spot.index, spot.segment, spot.start, 'money');
         return from <= target.value && at!.index !== spot.index && lines[at!.index]!.segments.length > 1 && spot.segment > 0 && hasWords(lines[spot.index]!.segments[0]!.text) && labelAt(outside, place.index, place.segment, place.start, 'money')?.index === place.index;
       };
+      /** The points of an amount as the total. An amount that the search for the total leaves out, such as a tax rate, has none. */
+      const pointsAt = (value: number | null): number => value === null ? Infinity : ranks!.find(item => near(item.value, Math.abs(value)))?.points ?? -Infinity;
       const rival = label ? spotsOf(kind, label).find(spot => !sameValue(spot.text, value, kind) && !(target && cents && /^\d+$/.test(spot.text)) && !isPart(spot)) : undefined;
       // "Total 84.50, Total includes GST of 7.68": a small amount with the same label is a part of the total.
-      const explained = rival && proof && best && (proven && (best.change || (flow.valueAt(rival) ?? 0) <= best.value) || (best.larger === 0 && (flow.valueAt(rival) ?? best.value) < best.value / 4));
+      const explained = rival && proof && best && (pointsAt(flow.valueAt(rival)) < (proven ? best.points - 8 : -98) || proven && (best.change || (flow.valueAt(rival) ?? 0) <= best.value) || (best.larger === 0 && (flow.valueAt(rival) ?? best.value) < best.value / 4));
       if (rival && !explained) return refuse('conflict', `The document also has "${rival.text}" with the same label, on page ${rival.line.page}.`);
       const better = label !== concept ? own.find(spot => !sameValue(spot.text, value, kind) && !(label === 'due' && isPart(spot) && !flow.between(spot, place).some(item => item.value && ['tip', 'fee', 'shipping', 'discount'].includes(item.concept ?? '')))) : undefined;
       if (better && !proven) return refuse('conflict', `The document has "${better.text}" with the label for this field.`);
@@ -803,7 +807,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   /** "Labor | Total | 45.00", and then "Everything together | 75.00": a larger amount without a known label can be the total. Cash and its change, and a table of tips, cannot. */
   function largerBelow(from: Place, total: number): string | undefined {
     const amounts = outside.slice(from.index + 1).flatMap((line, at) => line.segments.flatMap(({ text }, segment) => amountsIn(text).filter(item => item.money).map(item => ({ index: from.index + 1 + at, segment, text: item.text, start: item.start, value: Number(plainNumber(item.number, mark)), percent: /%/.test(line.text) }))));
-    const larger = amounts.find(item => item.value > total + 0.055 && !item.percent && labelAt(outside, item.index, item.segment, item.start, 'money') === null);
+    const larger = amounts.find(item => item.value > total + 0.055 && (!ranks?.length || ranks.some(rank => rank.points > -50 && near(rank.value, item.value))) && !item.percent && labelAt(outside, item.index, item.segment, item.start, 'money') === null);
     return larger && !amounts.some(item => (item.index >= larger.index && near(item.value, larger.value - total)) || near(item.value, larger.value + total)) ? larger.text : undefined;
   }
 
