@@ -1292,7 +1292,11 @@ function stack(block: Block, part: Block, titles: Line[], cuts: Rule[], inside: 
   let joined = !block.ruled && !next.ruled && !block.fixed ? restack(block, next, cuts) : null;
   // The same names come again at other places.
   const again = !block.ruled && !next.ruled && isHeader(next.rows) && next.columns.length === block.columns.length && rows.some(row => row.cells.every((cell, column) => cell === next.rows[0]!.cells[column]));
-  if (again && joined?.columns.length !== block.columns.length) joined = { ...block, rows: [...block.rows, ...next.rows.slice(1)], bottom: next.bottom, fixed: true };
+  if (again && joined?.columns.length !== block.columns.length) {
+    // A text under a list is not the title of the list beside it.
+    const last = block.rows.at(-1)!, beside = next.rows[0]!.top > last.top && filled(last.cells) === 1;
+    joined = { ...block, rows: [...block.rows, ...(beside ? [endOfSection(last, block.columns.length)] : []), ...next.rows.slice(1)], bottom: next.bottom, fixed: true };
+  }
   if (!joined) {
     const ruled = block.ruled || next.ruled, lines = ruled ? [] : [...block.lines, ...next.lines];
     const down = matchColumns(next, block);
@@ -1314,10 +1318,13 @@ function stack(block: Block, part: Block, titles: Line[], cuts: Rule[], inside: 
   for (const { row } of named) joined.rows.push(row);
   if (named.length) joined.rows.sort((a, b) => b.top - a.top);
   const loose = titles.filter(line => !named.some(item => item.line === line));
-  const label = titleRow(loose, columns.length) ?? (loose.length && !loose.every(line => /^[*†‡¹²³]/.test(line.segments[0]!.text)) ? { cells: columns.map(() => ''), top: loose[0]!.y, bottom: loose.at(-1)!.y, h: loose[0]!.h, label: true, end: true, orders: [] } : null);
+  const label = titleRow(loose, columns.length) ?? (loose.length && !loose.every(line => /^[*†‡¹²³]/.test(line.segments[0]!.text)) ? endOfSection({ top: loose[0]!.y, bottom: loose.at(-1)!.y, h: loose[0]!.h }, columns.length) : null);
   if (label) joined.rows.splice(joined.rows.findIndex(row => row.top < label.top + 0.01) < 0 ? joined.rows.length : joined.rows.findIndex(row => row.top < label.top + 0.01), 0, label);
   return joined;
 }
+
+/** A blank label. The title above it does not hold for the rows below it. */
+const endOfSection = ({ top, bottom, h }: Pick<Row, 'top' | 'bottom' | 'h'>, width: number): Row => ({ cells: Array.from({ length: width }, () => ''), top, bottom, h, label: true, end: true, orders: [] });
 
 function titleRow(lines: Line[], width: number): Row | null {
   if (!lines.length) return null;
@@ -1515,21 +1522,28 @@ function joinCurrency(rows: Row[], hasHeader: boolean): string[][] {
   return rows.map(row => row.cells.filter((_, column) => used[column]));
 }
 
-/** Lists that stand side by side repeat the names of their columns. They are put under each other. */
-function foldRepeats(rows: string[][]): string[][] {
+/**
+ * Lists that stand side by side repeat the names of their columns. They are put under each other.
+ * `ends` are the rows under a text that is not a title. A text under the last row of a list is no
+ * title of the list beside it.
+ */
+function foldRepeats(rows: string[][], ends: number[]): { rows: string[][]; ends: number[] } {
   const used = rows[0]!.flatMap((_, column) => rows.some(row => row[column]) ? [column] : []);
   const names = used.map(column => rows[0]![column]!);
-  if (names.length < 4 || names.some(name => !name)) return rows;
+  if (names.length < 4 || names.some(name => !name)) return { rows, ends };
   const size = new Set(names).size;
-  if (size < 2 || names.length % size || names.length === size || !names.every((name, index) => name === names[index % size])) return rows;
-  const folded = [names.slice(0, size)];
+  if (size < 2 || names.length % size || names.length === size || !names.every((name, index) => name === names[index % size])) return { rows, ends };
+  const folded = [names.slice(0, size)], foldedEnds: number[] = [];
   for (let part = 0; part < names.length; part += size) {
-    for (const row of rows.slice(1)) {
+    if (part && filled(folded.at(-1)!) === 1) foldedEnds.push(folded.length);
+    rows.forEach((row, index) => {
+      if (!index) return;
+      if (ends.includes(index)) foldedEnds.push(folded.length);
       const cells = used.slice(part, part + size).map(column => row[column]!);
       if (cells.some(Boolean)) folded.push(cells);
-    }
+    });
   }
-  return folded;
+  return { rows: folded, ends: foldedEnds };
 }
 
 // ---------------------------------------------------------------- The page
@@ -1697,18 +1711,19 @@ function copiesIn(lines: Line[]): Copies | null {
   return { starts, end, top: lines[from]!.y + lines[from]!.h, bottom: lines[to]!.y - 1 };
 }
 
-/** Moves the copies of a list under each other, so that they are read as one list. */
-function underEachOther(fragments: Fragment[], { starts, end }: Copies): Fragment[] {
-  const moved: Fragment[] = [];
+/** Moves the copies of a list under each other, so that they are read as one list. `seams` are the places of the first line of each copy but the first. */
+function underEachOther(fragments: Fragment[], { starts, end }: Copies): { moved: Fragment[]; seams: number[] } {
+  const moved: Fragment[] = [], seams: number[] = [];
   let low = 0;
   for (const [index, x] of starts.entries()) {
     const own = fragments.filter(({ x0 }) => x0 >= x - 3.5 && x0 < (starts[index + 1] ?? end) - 3.5);
     const lines = groupLines(own), pitch = lines.length > 1 ? percentile(lines.slice(1).map((line, at) => lines[at]!.y - line.y), 0.9) : 0;
     const shift = index ? low - pitch - lines[0]!.y : 0;
+    if (index) seams.push(lines[0]!.y + shift);
     for (const fragment of own) moved.push({ ...fragment, x0: fragment.x0 - x + starts[0]!, x1: fragment.x1 - x + starts[0]!, y: fragment.y + shift });
     low = lines.at(-1)!.y + shift;
   }
-  return moved;
+  return { moved, seams };
 }
 
 /** True if the text is the first line of a name in the header that `lines` start with. Over the first column it is more often a title. */
@@ -2107,7 +2122,8 @@ function rulesIn({ across, down }: PageRules, { x0, x1, top, bottom }: PageBox):
   return { across: own.across.filter(line => line.at > bottom + 3 && line.at < top - 3), down: inner };
 }
 
-function detectTables(fragments: Fragment[], turned: Turned[], rules: PageRules, header?: string): PageTable[] {
+/** `seams` are the places where a list goes on beside itself. A text over a seam is not the title of the rows under it. */
+function detectTables(fragments: Fragment[], turned: Turned[], rules: PageRules, header?: string, seams: number[] = []): PageTable[] {
   const boxes = layoutBoxes(fragments, rules);
   if (boxes.length) {
     const isIn = (box: PageBox) => (fragment: Fragment): boolean => { const x = (fragment.x0 + fragment.x1) / 2, y = middle(fragment); return x >= box.x0 && x < box.x1 && y < box.top && y >= box.bottom; };
@@ -2122,7 +2138,8 @@ function detectTables(fragments: Fragment[], turned: Turned[], rules: PageRules,
   const copies = lists.length || prose.length ? null : copiesOf(lines);
   if (copies) {
     const isRow = ({ x0, y }: Fragment): boolean => y < copies.top && y > copies.bottom && x0 >= copies.starts[0]! - 3.5 && x0 < copies.end - 3.5;
-    const list = detectTables(underEachOther(fragments.filter(isRow), copies), [], NO_RULES, header);
+    const { moved, seams: own } = underEachOther(fragments.filter(isRow), copies);
+    const list = detectTables(moved, [], NO_RULES, header, own);
     if (list.length) return [...list, ...detectTables(fragments.filter(fragment => !isRow(fragment)), turned, rules, header)];
   }
   const splits = lists.length ? lists : prose.length ? prose : listSplits(lines);
@@ -2141,7 +2158,9 @@ function detectTables(fragments: Fragment[], turned: Turned[], rules: PageRules,
     }).map(({ rows: all, header }) => {
       const kept = all.filter(row => !row.end), rows = joinCurrency(kept, header === 'first');
       const ends = all.flatMap((row, index) => row.end ? [index - all.slice(0, index).filter(({ end }) => end).length] : []);
-      return { top: kept[0]!.top + kept[0]!.h, rows: header === 'first' ? foldRepeats(rows) : rows, orders: new Set(kept.flatMap(row => row.orders)), header, ends };
+      for (const seam of seams) { const at = kept.findIndex(row => row.top <= seam + 1); if (at > 0 && filled(kept[at - 1]!.cells) === 1) ends.push(at); }
+      ends.sort((a, b) => a - b);
+      return { top: kept[0]!.top + kept[0]!.h, ...(header === 'first' ? foldRepeats(rows, ends) : { rows, ends }), orders: new Set(kept.flatMap(row => row.orders)), header };
     });
   };
   for (let zone = 0; zone + 1 < edges.length; zone++) {
@@ -2161,12 +2180,15 @@ function detectTables(fragments: Fragment[], turned: Turned[], rules: PageRules,
 function joinHalves(table: PageTable, next: PageTable): boolean {
   const [head, other] = [table.rows[0]!, next.rows[0]!];
   if (table.header !== next.header) return false;
+  // A text under the last row of the first half is not the title of the second half.
+  const start = table.rows.length, ends = filled(table.rows.at(-1)!) === 1 ? [start] : [], names = table.header === 'none' ? 0 : 1;
   if (table.header === 'none' ? head.length === other.length : head.length === other.length && headerKey(head) === headerKey(other)) table.rows.push(...next.rows.slice(table.header === 'none' ? 0 : 1));
   else {
     const columns = table.header === 'first' ? alignHeaders(head, other) : null;
     if (!columns) return false;
     table.rows = [...table.rows.map(row => columns.map(({ a }) => row[a] ?? '')), ...next.rows.slice(1).map(row => columns.map(({ b }) => row[b] ?? ''))];
   }
+  table.ends.push(...ends, ...next.ends.map(index => index - names + start));
   for (const order of next.orders) table.orders.add(order);
   return true;
 }

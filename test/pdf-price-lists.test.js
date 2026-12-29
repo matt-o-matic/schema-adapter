@@ -631,3 +631,23 @@ test('starts a new section at a title of five lines, and ends the section at a l
   assert.notEqual(sectionOf(ended, '03285'), 'Part No. 108 Flush Bushing');
   if (!sectionOf(ended, '03285')) assert.match(ended.notes.join(' '), /rows below it have no section/);
 });
+
+test('does not take a note under a list for the title of the list beside it', async () => {
+  const names = ['Size', 'Code', 'Price'], left = [50, 120, 200], right = [330, 400, 480];
+  const row = (index, first) => [`${index + 1} in`, String(first + index), `${10 + index}.50`];
+  const marks = [
+    ...line(80, left, names, 9), ...line(80, right, names, 9),
+    ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].flatMap(index => [...(index < 9 ? line(96 + index * 13, left, row(index, 4100)) : []), ...(index === 5 || index === 9 ? [] : line(96 + index * 13, right, row(index, 5100)))]),
+    ['t', 330, 161, 'Couplings', 10, true], ['t', 330, 213, 'Tees', 10, true], ['t', 50, 214, 'Sizes are those of the thread', 9]
+  ];
+  // With and without a line under each row.
+  const drawn = [46, 326].flatMap(x => Array.from({ length: 14 }, (_, index) => ['l', x, 71 + index * 13, x + 200, 71 + index * 13]));
+  for (const extra of [[], drawn]) {
+    const [table] = await read([...marks, ...extra]);
+    const at = table.columns.indexOf('Section'), sectionOf = code => table.rows.find(cells => cells.cells[1] === code).cells[at];
+    assert.ok(!sectionOf('4105'));
+    assert.ok(!sectionOf('5100'));
+    assert.equal(sectionOf('5106'), 'Couplings');
+    assert.equal(sectionOf('5110'), 'Tees');
+  }
+});
