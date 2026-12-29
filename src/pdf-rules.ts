@@ -46,7 +46,7 @@ interface Box { x0: number; x1: number; y0: number; y1: number }
 const isWhite = (color: unknown): boolean => typeof color === 'string' && /^#f[a-f]f[a-f]f[a-f]$/i.test(color);
 
 /** Reads the lines from the drawing commands. `toPage` turns the coordinates of the page the right way up, and `area` is the size of the page. */
-export function collectRules({ fnArray, argsArray }: Operators, OPS: Record<string, number>, toPage: Matrix = IDENTITY, area = Infinity): PageRules {
+export function collectRules({ fnArray, argsArray }: Operators, OPS: Record<string, number>, toPage: Matrix = IDENTITY, { width, height } = { width: Infinity, height: Infinity }): PageRules {
   const across: Rule[] = [], down: Rule[] = [];
   const shades: Box[] = [];
   let color: unknown = '#000000';
@@ -89,7 +89,7 @@ export function collectRules({ fnArray, argsArray }: Operators, OPS: Record<stri
         // A white box on white paper cannot be seen, and a box as large as the page is a background.
         if (!stroked && isWhite(color) && !shades.some(shade => shade.x0 <= x0 + 1 && shade.x1 >= x1 - 1 && shade.y0 <= y0 + 1 && shade.y1 >= y1 - 1)) continue;
         if (!isWhite(color) && shades.length < 500 && y1 - y0 > THIN && x1 - x0 > THIN) shades.push({ x0, x1, y0, y1 });
-        if (!stroked && (x1 - x0) * (y1 - y0) > area * 0.35) continue;
+        if (!stroked && (x1 - x0) * (y1 - y0) > width * height * 0.35) continue;
         if (y1 - y0 <= THIN) across.push({ at: (y0 + y1) / 2, from: x0, to: x1 });
         if (x1 - x0 <= THIN) down.push({ at: (x0 + x1) / 2, from: y0, to: y1 });
         if (y1 - y0 > THIN && x1 - x0 > THIN && !stroked) {
@@ -98,7 +98,9 @@ export function collectRules({ fnArray, argsArray }: Operators, OPS: Record<stri
       }
     }
   }
-  return { across: join(across), down: join(down) };
+  // Lines outside the page cannot be seen.
+  const inside = (lines: Rule[], most: number, end: number): Rule[] => lines.flatMap(({ at, from, to }) => at < -1 || at > most + 1 || to < 0 || from > end ? [] : [{ at, from: Math.max(from, 0), to: Math.min(to, end) }]);
+  return { across: inside(join(across), height, width), down: inside(join(down), width, height) };
 }
 
 /** Joins the pieces of each line. Pieces that stay shorter than a line of text are not lines. */
@@ -127,6 +129,37 @@ const MOST_PAIRS = 4_000_000;
 const NEAR = 3;
 const MARGIN = 8;
 
+// A page can hold more lines than a call can take as arguments.
+const highest = (numbers: Iterable<number>): number => { let most = -Infinity; for (const number of numbers) if (number > most) most = number; return most; };
+const lowest = (numbers: Iterable<number>): number => { let least = Infinity; for (const number of numbers) if (number < least) least = number; return least; };
+
+/**
+ * The frame of a picture can touch a table or go over its edge. Most vertical lines end at the edge
+ * of the table. Lines that are mostly outside that edge are not a part of the table, unless they go
+ * on as its sides or its borders.
+ */
+function withoutFrames(lines: { across: Rule[]; down: Rule[] }): { across: Rule[]; down: Rule[] } {
+  const total = lines.down.reduce((sum, line) => sum + line.to - line.from, 0);
+  // The end where lines with most of the length stop.
+  const shared = (end: (line: Rule) => number): number | undefined => {
+    const lengths = new Map<number, number>();
+    for (const line of lines.down) { const at = Math.round(end(line) / NEAR); lengths.set(at, (lengths.get(at) ?? 0) + line.to - line.from); }
+    for (const at of lengths.keys()) if ((lengths.get(at - 1) ?? 0) + lengths.get(at)! + (lengths.get(at + 1) ?? 0) >= total * 0.6) return at * NEAR;
+    return undefined;
+  };
+  const top = shared(line => line.to), bottom = shared(line => line.from);
+  const isFrame = (line: Rule): boolean => (top !== undefined && line.to > top + NEAR * 2 && line.to - top > top - line.from)
+    || (bottom !== undefined && line.from < bottom - NEAR * 2 && bottom - line.from > line.to - bottom);
+  const frames = lines.down.filter(isFrame), table = lines.down.filter(line => !isFrame(line));
+  if (!frames.length || !table.length) return lines;
+  const at = new Set(table.map(line => Math.round(line.at))), left = lowest(at), right = highest(at);
+  const near = (line: Rule, others: Set<number>): boolean => [-4, -3, -2, -1, 0, 1, 2, 3, 4].some(step => others.has(Math.round(line.at) + step));
+  const around = frames.some(line => line.at < left - 4) && frames.some(line => line.at > right + 4);
+  if (around || frames.every(line => near(line, at)) || frames.some(line => near(line, new Set([left, right])))) return lines;
+  const above = highest(table.map(line => line.to)) + NEAR, below = lowest(table.map(line => line.from)) - NEAR;
+  return { across: lines.across.filter(line => line.at <= above && line.at >= below), down: table };
+}
+
 export function findGrids({ across, down }: PageRules): Grid[] {
   if (across.length * down.length > MOST_PAIRS) return [];
   const parent = Array.from({ length: across.length + down.length }, (_, index) => index);
@@ -139,12 +172,13 @@ export function findGrids({ across, down }: PageRules): Grid[] {
   across.forEach((h, j) => group(j).across.push(h));
   down.forEach((v, i) => group(across.length + i).down.push(v));
   const grids: Grid[] = [];
-  for (const { across, down } of groups.values()) {
-    if (!across.length || down.length < 3) continue;
+  for (const lines of groups.values()) {
+    if (!lines.across.length || lines.down.length < 3) continue;
+    const { across, down } = withoutFrames(lines);
     const x: number[] = [];
     for (const at of down.map(line => line.at).sort((a, b) => a - b)) if (!x.length || at - x.at(-1)! > 4) x.push(at);
     const ys = [...across.map(line => line.at), ...down.flatMap(line => [line.from, line.to])];
-    const top = Math.max(...ys), bottom = Math.min(...ys);
+    const top = highest(ys), bottom = lowest(ys);
     // Marked text has a colored box of its own inside the cell. Its edges stand close to a border and are not borders.
     const covered = x.map(at => down.filter(line => Math.abs(line.at - at) <= 4).reduce((sum, line) => sum + line.to - line.from, 0));
     const inner = x.filter((at, index) => covered[index]! < (top - bottom) * 0.5 && x.some((other, place) => Math.abs(other - at) <= MARGIN && covered[place]! >= (top - bottom) * 0.8));

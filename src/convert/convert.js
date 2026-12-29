@@ -167,12 +167,20 @@ function upright(page) {
   return [a, -b, c, -d, e, height - f];
 }
 
-function uprightItems(items, [a, b, c, d, e, f]) {
+/** The text of a page, upright. Text outside the page is left out, because a reader of the page cannot see it. */
+function uprightItems(items, page) {
+  const [a, b, c, d, e, f] = upright(page);
+  const { width: right, height: top } = page.getViewport({ scale: 1 });
   const scale = Math.hypot(a, b) || 1;
-  return items.map(item => {
-    if (!Array.isArray(item.transform)) return item;
+  return items.flatMap(item => {
+    if (!Array.isArray(item.transform)) return [item];
     const [p, q, r, s, x, y] = item.transform;
-    return { ...item, width: item.width * scale, height: item.height * scale, transform: [a * p + c * q, b * p + d * q, a * r + c * s, b * r + d * s, a * x + c * y + e, b * x + d * y + f] };
+    const width = item.width * scale, height = item.height * scale;
+    const transform = [a * p + c * q, b * p + d * q, a * r + c * s, b * r + d * s, a * x + c * y + e, b * x + d * y + f];
+    const [left, bottom] = [transform[4], transform[5]];
+    const reach = Math.max(width, height);
+    if (left > right || bottom > top || left + reach < 0 || bottom + reach < 0) return [];
+    return [{ ...item, width, height, transform }];
   });
 }
 
@@ -184,7 +192,7 @@ const drawnPages = (bytes, limits) => openPdf(bytes, limits, { stopAtErrors: fal
     const operators = await page.getOperatorList();
     const { fnArray, argsArray } = operators;
     const { width, height } = page.getViewport({ scale: 1 });
-    pages.push({ rules: collectRules(operators, OPS, upright(page), width * height), hidden: fnArray.some((fn, index) => fn === OPS.setTextRenderingMode && [3, 7].includes(argsArray[index]?.[0])) });
+    pages.push({ rules: collectRules(operators, OPS, upright(page), { width, height }), hidden: fnArray.some((fn, index) => fn === OPS.setTextRenderingMode && [3, 7].includes(argsArray[index]?.[0])) });
     page.cleanup();
   }
   return pages;
@@ -200,7 +208,7 @@ const pdf = (bytes, limits, warnings, drawn) => openPdf(bytes, limits, {}, async
   for (let number = 1; number <= document.numPages; number++) {
     const page = await document.getPage(number);
     const content = await page.getTextContent();
-    const { text, tableCount, heads: found, unread, last } = pageToMarkdown(uprightItems(content.items, upright(page)), previous, drawn[number - 1]?.rules);
+    const { text, tableCount, heads: found, unread, last } = pageToMarkdown(uprightItems(content.items, page), previous, drawn[number - 1]?.rules);
     previous = last;
     if (unread) warnings.push(`Page ${number} has ${unread} lines in columns that were not read as a table. Compare it with the original.`);
     if (tableCount) tablePages.push(number);

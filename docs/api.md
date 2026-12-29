@@ -74,6 +74,7 @@ A table has `id`, `label`, `columns`, `rows` (`{ row, page, cells, problem? }`),
 
 - `headerSuspect`: true if the first row can be data. Ask a person, and correct it with `headerRows`.
 - `review`: set if a person must compare the values with the original (`read-from-image` or `read-from-list`).
+- `sectionColumn`: the name of a column that the reader added, if titles stand between the rows of the table. It repeats the title above each row. Its entry in `columnIndexes` is -1.
 
 Cells keep the value of the file. Blank cells are `null`. Excel dates are ISO text.
 
@@ -89,7 +90,8 @@ Returns a draft: `fields` has one operation for each target column, with `confid
 
 | Operation | Properties |
 |---|---|
-| `text`, `number`, `integer`, `boolean` | `source`, `fillDown?` |
+| `text`, `boolean` | `source`, `fillDown?` |
+| `number`, `integer` | `source`, `decimal?` (`.` or `,`), `percent?` (`number` reads 56% as 56, `fraction` reads it as 0.56), `fillDown?` |
 | `date`, `datetime` | `source`, `order?` (`MDY` or `DMY`), `fillDown?` |
 | `name` | `source`, `part` (`given`, `first`, `middle`, `last`, `prefix`, `suffix`), `fillDown?` |
 | `join` | `sources` (a list), `separator?` |
@@ -115,11 +117,11 @@ Returns `rows`, `rowSources` (`{ row, page }` for each row), `quarantine` (`{ ro
 It refuses a mapping if the source columns, the types or the rules of the schema changed after approval.
 If `table.review` is set, it needs `valuesReviewed: true`: a person compared the values of this file with the original.
 
-These cases are set aside: an impossible date, a two-digit year, a day and month in either order without `order`, a number in a different format, a number with more digits than JavaScript holds, an Excel error value, and a row that does not line up with the header.
+These cases are set aside: an impossible date, a two-digit year, a day and month in either order without `order`, a number that does not fit the `decimal` of its field, a percentage in a field without `percent`, a number with more digits than JavaScript holds, an Excel error value, and a row that does not line up with the header.
 
 ### `moveColumns({ schema, table, approved, valuesReviewed?, ... })`
 
-For an application with its own parser. It moves the original cells to the target columns and converts nothing. Returns `columns`, `records` (`{ row, page, values, cells, problem?, errors }[]`), `sourceColumns`, `sheet` and `headerRow`.
+For an application with its own parser. It moves the original cells to the target columns and converts nothing. Returns `columns` (with the approved `order`, `decimal` and `percent` of each one), `records` (`{ row, page, values, cells, problem?, errors }[]`), `sourceColumns`, `sheet` and `headerRow`.
 See `examples/your-own-rules.mjs`.
 
 These functions also take `timeoutMs`, `maxMemoryMb` and `signal`, except `approveMapping`.

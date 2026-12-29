@@ -178,7 +178,7 @@ const moved = await moveColumns({ schema, table, approved });
 Excel dates arrive as ISO text. Only `name`, `join`, `map` and `constant` change a value, because the file does not hold that value.
 Each record also has `cells`, the complete original row, and `problem` if the row did not have the expected number of cells.
 `errors` lists a target that an operation could not fill, such as a new code with no entry in a `map`.
-`moved.columns` gives the approved date order, because the cell itself does not show it.
+`moved.columns` gives the approved date order, decimal mark and meaning of a percentage, because the cell itself does not show them.
 This is the extension point. The application calls its own code with the records.
 
 ### Other functions
@@ -262,7 +262,7 @@ There are no expressions and no code. An approved mapping holds no source rows, 
 It records a fingerprint of the source columns and of the schema parts that change a result. New aliases and descriptions do not make it invalid. If either changes, `applyMapping` refuses it.
 
 Operations do not guess. These cases go to quarantine: an impossible date, a two-digit year (the table path has no century option), a day and month that can be either order when no order is set,
-a European-format number, a number with more digits than a JavaScript number holds, an Excel error value,
+a number with a decimal comma when the field does not set `decimal`, a percentage when the field does not set `percent`, a number with more digits than a JavaScript number holds, an Excel error value,
 and a row that has fewer or more cells than the header.
 Numbers keep the text of the source file until an operation parses them, so a long identifier in JSON or Excel does not change.
 
@@ -286,6 +286,20 @@ Rules for suggestions:
 
 7. **Parent and child.** A foreign key, or a key column that two sheets share, is recorded as a link. A lines table (`invoice_lines`, `quote_items`) is proposed as a child of its parent, with a question. Other linked tables stay separate, so a plain table import does not change.
    Columns that the database generates are left out and listed in `leftOut`.
+
+## Tables in PDFs with text
+
+A PDF holds no tables, only text and lines at places on the page. `src/pdf-rules.ts` collects the drawn lines and finds grids. `src/pdf-tables.ts` puts the text into cells.
+
+- Drawn lines decide the cells where there are any. Without lines, the columns come from gaps that hold on most rows, and the borders of a drawn header also divide the list below it.
+- A line of text that fills one cell belongs to the row next to it. Text in the middle of a merged cell goes to each row that the cell covers.
+- Lists that stand side by side are read one after the other.
+- Titles between the rows become the added column `Section`. A mapping can use it like any other column.
+- If no row holds names, the columns get names such as "Column 1", and the first record stays a record.
+- Text and lines outside the page are ignored.
+
+`test/pdf-tables.test.js` draws small price lists for each of these cases. Real price lists stay out of the repository.
+A first look at 35 held-back pages from 20 public price lists gave 95.2% right cells and 84.3% right column names. The reader before this work gave 56.8% and 43.0% on the same pages.
 
 ## Tables in images and scanned PDFs
 
