@@ -20,6 +20,34 @@ export const normalizeName = (text: string): string => text
   .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Za-z])(\d)/g, '$1 $2').replace(/(\d)([A-Za-z])/g, '$1 $2')
   .toLowerCase().replace(/#/g, ' number ').replace(/%/g, ' percent ').replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
+// Words that are common in column names. They tell a row of names from a row of values, and they
+// say nothing about the owner of a file.
+const COLUMN_WORDS = new Set(`account address amount assembly balance barcode batch bill bin birthdate brand budget building category city class client code color colour
+  comment comments company condition contact cost count country county currency customer date delivery department description designator dimensions discount district division due
+  duration ean email employee end family finish first footprint grade gross group gtin height hours id image inventory invoice item items job kind last length level line link list
+  location lot make manufacturer material materials maximum members minimum model month moq mpn msrp name net note notes number order origin owner pack package page part parts percent percentage phase
+  phone pieces position postal price priority product project purchaseorder quantity rate reason reference region remark remarks required retail revision role room row sale sales school section sector
+  serial series service sex shelf shop site size sku source specification staff start state status stock store street style sub subtotal supplier surface task tax team thickness time title total
+  type unit units uom upc url value vendor version vessel volume warehouse website weight wholesale width year zone
+  anzahl artikel artikelnummer bezeichnung beschreibung betrag datum einheit einzelpreis farbe gesamtpreis gewicht gruppe hersteller kategorie kunde lieferant menge nummer preis stadt strasse summe
+  cantidad categoría categoria cliente código codigo descripción descripcion fecha importe marca nombre precio proveedor referencia teléfono telefono unidad
+  adresse article client désignation designation fournisseur marque montant nom poids prix quantité quantite référence unité unite ville
+  articolo codice descrizione fornitore prezzo quantità quantita data descrição descricao fornecedor nome preço preco quantidade valor
+  aantal bedrag leverancier naam omschrijving prijs`.split(/\s+/));
+const LINK_WORDS = new Set(['of', 'the', 'a', 'and', 'or', 'per', 'in', 'by', 'to', 'for', 'de', 'du', 'des', 'der', 'von', 'pro']);
+
+const columnWords = (label: string): string[] => normalizeName(label).split(' ').map(word => SYNONYMS[word] ?? word).filter(word => word && !LINK_WORDS.has(word));
+
+/** True if the text reads like the name of a column, such as "Unit price" or "Part no.". */
+export function readsLikeColumnName(label: string): boolean {
+  if (label.length > 40) return false;
+  const words = columnWords(label);
+  return words.length > 0 && words.length <= 4 && words.filter(word => COLUMN_WORDS.has(word)).length * 2 >= words.length;
+}
+
+/** True if every word is a common column word or one of the words in `known`. */
+export const hasOnlyKnownWords = (label: string, known: Set<string>): boolean => columnWords(label).every(word => COLUMN_WORDS.has(word) || known.has(word));
+
 export interface Name { plain: string; words: Set<string>; numbers: string; months: string; grams: Map<string, number> }
 
 function bigrams(text: string): Map<string, number> {

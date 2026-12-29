@@ -4,7 +4,7 @@ import { validateMapping } from './mapping.js';
 import { NAME_PARTS, OPERATION_NAMES } from './ops.js';
 import { normalizeName, parseName, similarity } from './names.js';
 import type { ColumnProfile } from './profile.js';
-import { ask, listOf, maskValue, object } from './provider.js';
+import { ask, listOf, maskedLabel, maskValue, object } from './provider.js';
 import { applyColumnFacts, NAME_TARGETS, operationFor, typeFit } from './suggest.js';
 import type { JsonSchema, Mapping, ModelProvider, SchemaColumn, Share, SuggestedField, Table, TableSchema } from './types.js';
 
@@ -64,6 +64,8 @@ export function mappingRequest(schema: TableSchema, table: Table, profiles: Colu
   const hide = raw ? (value: string) => value : maskValue;
   const round = (value: number): number => Math.round(value * 100) / 100;
   const vocabulary = new Set(profiles.flatMap(profile => [...parseName(profile.label).words]));
+  const others = [...schema.columns.flatMap(column => [column.name, column.description ?? '', ...(column.aliases ?? [])]), ...table.columns.filter(label => label !== table.sectionColumn)];
+  const shown = (label: string): string => table.headerSuspect ? hide(label) : raw ? label : maskedLabel(label, table.sectionColumn, others);
   const input = {
     target: {
       name: schema.name, description: schema.description,
@@ -74,7 +76,7 @@ export function mappingRequest(schema: TableSchema, table: Table, profiles: Colu
       columns: profiles.map(({ label, filled, distinct, shares, dateOrder, values }, index) => ({
         id: `c${index + 1}`,
         // A header that could be data is treated as data.
-        name: clip(table.headerSuspect ? hide(label) : label, LONGEST_LABEL),
+        name: clip(shown(label), LONGEST_LABEL),
         filled, distinct, dateOrder,
         shares: Object.fromEntries(Object.entries(shares).map(([type, share]) => [type, round(share)])),
         samples: values.slice(0, SAMPLES).map(value => clip(hide(value), LONGEST_SAMPLE))

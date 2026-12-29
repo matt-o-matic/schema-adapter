@@ -9,7 +9,7 @@ import { normalizeName, parseName } from './names.js';
 import { isBlank, parseBoolean, toText } from './ops.js';
 import { runTask } from './pool.js';
 import type { ColumnProfile } from './profile.js';
-import { ask, listOf, maskValue, object, resolveShare } from './provider.js';
+import { ask, listOf, maskedLabel, maskValue, object, resolveShare } from './provider.js';
 import { readDocument, type FileInput, type ReadOptions } from './read.js';
 import { COLUMN_TYPES, requireSchema } from './schema.js';
 import type { ChildSchema, ColumnType, ModelProvider, SchemaColumn, Share, Table, TableSchema } from './types.js';
@@ -425,7 +425,9 @@ async function improve(drafts: Draft[], provider: ModelProvider, share: Exclude<
     id: `t${index + 1}`, ...(canRename ? {} : { name: draft.table.name }),
     columns: draft.table.columns.map((column, at) => {
       const profile = draft.profiles?.get(column.name);
-      const label = (value: string): string => clip(draft.suspect ? hide(value) : value, 200);
+      const source = draft.rows?.table;
+      const secret = share !== 'raw' && profile && source && maskedLabel(profile.label, source.sectionColumn, source.columns.filter(name => name !== source.sectionColumn)) !== profile.label;
+      const label = (value: string): string => secret ? 'Section' : clip(draft.suspect ? hide(value) : value, 200);
       return {
         id: `c${at + 1}`, name: label(column.name), ...(profile ? { header: label(profile.label) } : {}), type: column.type, required: Boolean(column.required),
         ...(column.description ? { description: clip(column.description, 200) } : {}), ...(column.values ? { values: column.values.slice(0, 20).map(hide) } : {}),

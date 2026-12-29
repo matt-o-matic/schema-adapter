@@ -72,11 +72,14 @@ The result has `tables`, `skipped` (tables that were left out, with the reason),
 
 A table has `id`, `label`, `columns`, `rows` (`{ row, page, cells, problem? }`), `titles`, `notes`, and:
 
-- `headerSuspect`: true if the first row can be data. Ask a person, and correct it with `headerRows`.
+- `headerSuspect`: true if the first row can be data, or if most columns have no name. Ask a person, and correct it with `headerRows`.
 - `review`: set if a person must compare the values with the original (`read-from-image` or `read-from-list`).
 - `sectionColumn`: the name of a column that the reader added, if titles stand between the rows of the table. It repeats the title above each row. Its entry in `columnIndexes` is -1.
+  The name is usually `Section`. If every title reads like "Category: Bolts", the name is `Category` and the value is "Bolts".
 
 Cells keep the value of the file. Blank cells are `null`. Excel dates are ISO text.
+
+If two tables stand one below the other in a sheet or a CSV file, each one becomes a table. The label of the second one is `Stock, part 2`, or its title in a CSV file. If the reader is not sure that a second table starts, the table stays whole and `notes` names the row.
 
 ### `rankTables(schema, tables, options?)`
 

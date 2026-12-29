@@ -1,6 +1,7 @@
 // The one place that calls a provider. It checks consent options before the call and the
 // shape of the answer after it. It does not retry.
 import { AdapterError, throwIfAborted } from './errors.js';
+import { hasOnlyKnownWords, normalizeName } from './names.js';
 import type { JsonSchema, ModelProvider, ModelRequest, ModelResponse, Share } from './types.js';
 
 export function requireProvider(provider: unknown): asserts provider is ModelProvider {
@@ -76,4 +77,13 @@ export async function ask<T>(provider: ModelProvider, request: ModelRequest): Pr
 /** Keeps the shape of a value and hides its content, in every script. */
 export function maskValue(value: string): string {
   return value.normalize('NFC').replace(/\p{Lu}/gu, 'A').replace(/\p{N}/gu, '9').replace(/[\p{L}\p{M}]/gu, letter => letter === 'A' ? 'A' : 'a').replace(/[^\x20-\x7e]/gu, '?');
+}
+
+/**
+ * The column name that a masked request can show. The name of an added section column comes from a
+ * title between the rows, so it can hold a value such as a customer. It goes out only if its words
+ * are common column words or stand in the schema or the header.
+ */
+export function maskedLabel(label: string, sectionColumn: string | undefined, others: string[]): string {
+  return label !== sectionColumn || hasOnlyKnownWords(label, new Set(others.flatMap(name => normalizeName(name).split(' ')))) ? label : 'Section';
 }

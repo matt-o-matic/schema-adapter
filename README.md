@@ -137,7 +137,7 @@ const scan = await readDocument('scan.png', { readImages: { provider, sendDocume
 | `'raw'` | The same, with up to five real values for each column. |
 
 A model can only choose from a closed set of operations. It cannot run code or return a converted value of a table.
-Column names are not masked. If they are sensitive, use `'nothing'`.
+Column names are not masked. If they are sensitive, use `'nothing'`. A name that the reader took from a title between the rows is sent only if its words are common column words or stand in your schema or the header.
 For images, receipts, quotes and invoices, the provider must see the document. This needs `sendDocument: true`.
 
 A different provider is one object with a `name` and a `complete(request)` function. See [the API reference](docs/api.md#providers).

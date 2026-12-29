@@ -43,7 +43,8 @@ async function extract({ bytes, format, limits, headerRows }: { bytes: Uint8Arra
       if (list.table) { checkTableLimits([list.table], limits); raw = [list.table]; }
     }
   }
-  return { ...document, ...buildTables(raw, headerRows), found: raw.length, listReason };
+  const built = buildTables(raw, headerRows);
+  return { ...document, ...built, found: built.tables.length + built.skipped.length, listReason };
 }
 
 const tasks: Record<string, (input: any) => unknown> = {
