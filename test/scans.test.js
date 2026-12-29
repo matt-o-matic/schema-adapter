@@ -1,27 +1,33 @@
 // Invoices on scanned pages: what OCR misreads, what can be corrected with a proof, and what must stay in the review.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import sharp from 'sharp';
 import { extractPages } from '../dist/documents/extract.js';
 import { joinReadings, visualLines, wantedWords } from '../dist/documents/reading.js';
-import { withoutHoles, withoutRules } from '../dist/documents/scan-image.js';
+import { partsOfImage, withoutHoles, withoutRules } from '../dist/documents/scan-image.js';
+import { askAgain, boxesOf } from '../dist/documents/second-look.js';
 import { extract, invoice, only as record, reasons, start } from './record-helpers.js';
 
 const only = (content, answer) => record(content, answer, { assume: { dollar: 'USD' } });
 
+/** Columns are separated by " | ". A cell that ends in "~" goes on below the next column. */
 const lineOf = (content, id, page) => {
-  const segments = content.split('|').map((item, at) => ({ text: item.trim(), x0: at * 100, x1: at * 100 + 80 })).filter(item => item.text);
+  const segments = content.split('|').map((item, at) => ({ text: item.replace('~', '').trim(), x0: at * 100 + (item.includes('~') ? 60 : 0), x1: at * 100 + (item.includes('~') ? 180 : 80) })).filter(item => item.text);
   return { id, page, segments, text: segments.map(item => item.text).join('  '), fromImage: true };
 };
-/** Extracts from scanned pages. `pages` has the OCR lines, `numbers` the number that the split call returns for each page, and `answers` one entry for each record. */
-async function scan(pages, answers, { numbers = [], roles = [], second } = {}) {
+/** Extracts from scanned pages. `pages` has the OCR lines, `numbers` the number that the split call returns for each page, and `answers` one entry for each record.
+ * `look` answers a question of the second look, and `requests` receives these requests. */
+async function scan(pages, answers, { numbers = [], roles = [], second, look, requests = [] } = {}) {
   let id = 0, next = 0;
   const list = pages.map((content, index) => ({
     page: index + 1, images: [new Uint8Array(1)], lines: content.trim().split('\n').map(line => lineOf(line, ++id, index + 1)),
-    ...(second ? { words: [wordsOf(content)], reread: async () => [wordsOf(second[index])] } : {})
+    ...(second ? { words: [wordsOf(content)], reread: async () => [wordsOf(second[index])] } : {}),
+    ...(look ? { images: [blank], words: [wordsOf(content)] } : {})
   }));
   const provider = {
     name: 'fake',
-    async complete({ task, responseSchema }) {
+    async complete({ task, input, instructions, images, responseSchema }) {
+      if (task === 'look') { requests.push({ input, instructions, images }); return { output: { answers: input.split('\n').filter(line => /^\d+\. Image/.test(line)).map((line, index) => ({ question: index + 1, value: null, label: null, ...look?.(line) })) } }; }
       if (task === 'split') return { output: { pages: list.map(({ page }, index) => ({ page, segments: [start(null, { role: roles[index] ?? 'start', number: numbers[index] ?? null })] })) } };
       const { rows = [], ...fields } = [answers].flat()[next++];
       return { output: Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type, items, properties }]) => [key, type === 'object' ? { value: fields[key] ?? null, ...(properties?.page ? { page: null } : {}) } : rows.map(row => ({ ...Object.fromEntries(Object.keys(items.properties).map(name => [name, null])), ...row }))])) };
@@ -29,6 +35,7 @@ async function scan(pages, answers, { numbers = [], roles = [], second } = {}) {
   };
   return (await extractPages(list, { schema: invoice, provider, assume: { dollar: 'USD' }, concurrency: 1 })).records;
 }
+const blank = new Uint8Array(await sharp({ create: { width: 800, height: 600, channels: 3, background: '#ffffff' } }).png().toBuffer());
 /** The words of OCR lines, with the positions that `lineOf` gives to the columns. */
 const wordsOf = content => content.trim().split('\n').map((line, row) => ({ words: line.split('|').flatMap((cell, at) => cell.trim().split(' ').filter(Boolean).map((text, word) => ({ text, x0: at * 100 + word * 14, x1: at * 100 + word * 14 + 10, y0: row * 20, y1: row * 20 + 10, confidence: 80 }))) }));
 
@@ -569,4 +576,127 @@ test('a net total above the amount to pay is the subtotal, and the amount to pay
   // Without a second amount, the net total is the total.
   const alone = await one(page.replace('\nPlease Pay | | | $35.00', ''), { ...facts, subtotal: null, tax: null, total: '35.00' });
   assert.deepEqual([alone.data.total, reasons(alone, 'total')], [35, []]);
+});
+
+test('a word that OCR misread is corrected if a second look of the model gives the same value', async () => {
+  const page = `${head}\nInvoice Number | Date | P.O. #\nA-1 | 2026-02-03 | 16947\n${table}`;
+  const answer = { ...facts, po_number: 'T5947' };
+  const requests = [];
+  const record = await one(page, answer, { requests, look: () => ({ value: 'T5947', label: 'P.O. #' }) });
+  assert.deepEqual([record.data.po_number, record.review], ['T5947', []]);
+  // The question must not show the first answer, or the second answer is not independent.
+  assert.equal(requests.length, 1);
+  assert.doesNotMatch(requests[0].input + requests[0].instructions, /T5947|16947/);
+  assert.match(requests[0].input, /po number/);
+  // Another answer, no answer, or the label of something else proves nothing.
+  for (const look of [{ value: 'T5941', label: 'P.O. #' }, { value: null, label: null }, { value: 'T5947', label: 'Customer No.' }]) {
+    const open = await one(page, answer, { look: () => look });
+    assert.deepEqual([open.data.po_number, reasons(open, 'po_number')], [null, ['not-found']], JSON.stringify(look));
+  }
+});
+
+test('the value of the second look counts if OCR reads the same, and the first answer does not', async () => {
+  const page = `${head}\nPO Number: | T5947\n${table}`;
+  const right = await one(page, { ...facts, po_number: 'T5641' }, { look: () => ({ value: 'T5947', label: 'PO Number:' }) });
+  assert.deepEqual([right.data.po_number, right.review], ['T5947', []]);
+  const open = await one(page, { ...facts, po_number: 'T5641' }, { look: () => ({ value: 'T5841', label: 'PO Number:' }) });
+  assert.deepEqual([open.data.po_number, reasons(open, 'po_number')], [null, ['not-found']]);
+});
+
+test('a part of the page that does not show the value is followed by the complete page', async () => {
+  const page = `${head}\nPO Number: | 16947\n${table}`;
+  const requests = [];
+  const record = await one(page, { ...facts, po_number: 'T5947' }, { requests, look: () => requests.length === 1 ? { value: null, label: null } : { value: 'T5947', label: 'PO Number:' } });
+  assert.deepEqual([record.data.po_number, record.review, requests.length], ['T5947', [], 2]);
+  const sizes = await Promise.all(requests.map(async ({ images }) => (await sharp(images[0].data).metadata()).height));
+  assert.notEqual(sizes[0], 600);
+  assert.equal(sizes[1], 600);
+});
+
+test('two equal answers show the meaning of a label that is misread or not known', async () => {
+  for (const [label, printed] of [['Freignt:', 'Freight:'], ['Haulage:', 'Haulage:']]) {
+    const page = `${head}\n${table}`.replace('Tax |', `${label} | | | 4.00\nTax |`).replace('$38.50', '$42.50');
+    const answer = { ...facts, shipping: '4.00', total: '$42.50' };
+    const record = await one(page, answer, { look: () => ({ value: '4.00', label: printed }) });
+    assert.deepEqual([record.data.shipping, record.review], [4, []], label);
+    const open = await one(page, answer, { look: () => ({ value: '3.50', label: 'Tax' }) });
+    assert.deepEqual(reasons(open, 'shipping'), ['no-label'], label);
+  }
+  // Two equal answers do not make the date of the delivery the date of the invoice.
+  const other = await one(`${head.replace('Date: 2026-02-03', 'Ship Date: 2026-02-03')}\n${table}`, facts, { look: () => ({ value: '2026-02-03', label: 'Ship Date' }) });
+  assert.equal(other.data.issue_date, null);
+  assert.ok(reasons(other, 'issue_date').length > 0);
+});
+
+test('an unknown title in front of the name of the company does not hide it', async () => {
+  const page = `Work Statement | Alder Electric\n${head.split('\n').slice(1).join('\n')}\n${table}`;
+  const record = await one(page, facts, { look: () => ({ value: 'Alder Electric', label: null }) });
+  assert.deepEqual([record.data.vendor, record.review], ['Alder Electric', []]);
+  const open = await one(page, facts, { look: () => ({ value: 'Work Statement', label: null }) });
+  assert.deepEqual(reasons(open, 'vendor'), ['no-label']);
+});
+
+test('a quantity that OCR joins with the item code gets its own cell', async () => {
+  const page = `${head}\nQty | Code | Description | Unit Price | Amount\n2 . B298 ~ | | Copper pipe | 10.00 | 20.00\n3 | B299 | Pump seal kit | 5.00 | 15.00\n${table.split('\n').slice(3).join('\n')}`;
+  const requests = [];
+  const record = await one(page, facts, { requests, look: () => ({ value: '2', label: 'Qty' }) });
+  assert.deepEqual([record.children.lines[0].quantity, record.review], [2, []]);
+  assert.match(requests[0].input, /the row with "Copper pipe"/);
+  const open = await one(page, facts, { look: () => ({ value: '298', label: 'Code' }) });
+  assert.deepEqual(reasons(open, 'lines[0].quantity'), ['label-mismatch']);
+});
+
+test('a second look corrects the number that OCR gave to the document, and finds that another document has it', async () => {
+  const page = number => `${head.replace('A-1', number)}\n${table}`;
+  const look = () => ({ value: 'W0133591', label: 'Invoice No:' });
+  const answer = { ...facts, invoice_number: 'W0133591' };
+  const [record] = await scan([page('woe133591')], [answer], { numbers: ['W0E133591'], look });
+  assert.deepEqual([record.data.invoice_number, record.review], ['W0133591', []]);
+  const other = page('W0133591').replace('Copper pipe', 'Garden fence');
+  const both = await scan([page('woe133591'), other], [answer, { ...answer, rows: [{ ...rows[0], description: 'Garden fence' }, rows[1]] }], { numbers: ['W0E133591', 'W0133591'], look });
+  assert.deepEqual(both.map(item => reasons(item, null)), [['same-number'], ['same-number']]);
+});
+
+test('the other numbers of a company show if a sign is O or 0', async () => {
+  const page = number => `${head.replace('A-1', number)}\n${table}`;
+  const answers = ['W0133590', 'W0133588', 'W0133591'].map(invoice_number => ({ ...facts, invoice_number }));
+  const read = shown => scan([page(shown[0]), page(shown[1]).replaceAll('Copper pipe', 'Garden fence'), page('woe133591')], answers.map((answer, index) => ({ ...answer, invoice_number: shown[index] ?? answer.invoice_number })).map((answer, index) => index === 1 ? { ...answer, rows: [{ ...rows[0], description: 'Garden fence' }, rows[1]] } : answer), { numbers: [...shown, 'W0E133591'], look: () => ({ value: 'WO133591', label: 'Invoice No:' }) });
+  const records = await read(['W0133590', 'W0133588']);
+  assert.deepEqual([records[2].data.invoice_number, records[2].review], ['W0133591', []]);
+  const alone = await read(['X-590', 'X-588']);
+  assert.ok(alone[2].review.length > 0);
+});
+
+test('a damaged amount and a misread number do not make a copy another document', async () => {
+  const page = `${head.replace('A-1', 'S-796')}\n${table}`;
+  const answer = { ...facts, invoice_number: 'S-796' };
+  const files = other => scan([page, other], [answer, answer], { numbers: ['S-796', 'S-796'] });
+  assert.deepEqual((await files(page.replace('S-796', '5-796').replace('20.00\n', '2%,00\n'))).map(record => [record.pages, record.review]), [[[1], []]]);
+  const other = await files(page.replace('S-796', '5-796').replace('10.00', '10.50').replace('20.00\n', '21.00\n'));
+  assert.equal(other.length, 2);
+});
+
+test('a value without its own label gets no second answer if the request fails', async () => {
+  const lines = [lineOf('PO Number: | T5947', 1, 1)];
+  const page = { page: 1, lines, images: [blank], words: [wordsOf('PO Number: | T5947')] };
+  const questions = Array.from({ length: 13 }, (_, index) => ({ page, place: index % 2 ? [boxesOf(page).get(1)] : null, kind: 'code', what: `value ${index}` }));
+  const requests = [];
+  const answering = { name: 'fake', complete: async request => { requests.push(request); return { output: { answers: [{ question: 1, value: ' T5947 ', label: '' }, { question: 40, value: 'x', label: null }, { question: 0, value: 'x', label: null }] } }; } };
+  const looks = await askAgain(answering, questions);
+  assert.deepEqual([looks[0], looks[1], looks[12], requests.map(({ task }) => task)], [{ value: 'T5947', label: null }, null, { value: 'T5947', label: null }, ['look', 'look']]);
+  // Equal pages are sent one time.
+  assert.equal(requests[0].images.length, 7);
+  assert.deepEqual(await askAgain({ name: 'busy', complete: async () => { throw new Error('busy'); } }, questions.slice(0, 2)), [null, null]);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(askAgain(answering, questions, { signal: controller.signal }), { code: 'ABORTED' });
+});
+
+test('parts of a page are enlarged and stand below each other', async () => {
+  const image = new Uint8Array(await sharp({ create: { width: 800, height: 600, channels: 3, background: '#000000' } }).png().toBuffer());
+  const size = async parts => { const { width, height } = await sharp(await partsOfImage(image, parts)).metadata(); return [width, height]; };
+  const [width, height] = await size([{ left: 100, right: 300, top: 50, bottom: 70 }, { left: 100, right: 300, top: 200, bottom: 240 }]);
+  assert.deepEqual([width, height], [600 + 32, 60 + 120 + 48]);
+  // A part outside the page does not fail.
+  assert.ok((await size([{ left: -20, right: 900, top: 590, bottom: 700 }]))[0] > 800);
 });

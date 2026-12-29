@@ -32,7 +32,7 @@ export interface Table {
   review: ValueReview | null;
 }
 
-export interface ValueReview { reason: 'read-from-image' | 'read-from-list'; message: string }
+export interface ValueReview { reason: 'read-from-image' | 'read-from-list' | 'read-by-rules' | 'two-readings'; message: string }
 
 export type ColumnType = 'string' | 'integer' | 'number' | 'boolean' | 'date' | 'datetime' | 'enum';
 
@@ -158,7 +158,7 @@ export interface Limits {
 export type JsonSchema = Record<string, unknown>;
 
 export interface ModelRequest {
-  task: 'mapping' | 'schema' | 'read-table' | 'split' | 'extract';
+  task: 'mapping' | 'schema' | 'read-table' | 'split' | 'extract' | 'look';
   instructions: string;
   input: string;
   images?: { mediaType: 'image/png'; data: Uint8Array }[];

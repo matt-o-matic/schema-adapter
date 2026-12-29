@@ -110,7 +110,7 @@ test('R11 and R12: a rerun loses nothing and adds nothing twice', async () => {
   const onePage = text('# Alder Electric\n\nInvoice No: A-1\n\nTotal 15.00\n\n# Birch Electric\n\nInvoice No: B-2\n\nTotal 15.00\n', 'two.md');
   /** The second invoice fails in the calls that `fails` names. In a rerun, its page gets the role `role`. */
   const run = async (file, second, fails, role = 'start') => {
-    let calls = 0, splits = 0;
+    let calls = 0, splits = 0, looks = 0;
     const provider = { name: 'fake', async complete({ task, input, responseSchema }) {
       const usage = { inputTokens: 10, outputTokens: 1 };
       if (task === 'split') {
@@ -122,11 +122,12 @@ test('R11 and R12: a rerun loses nothing and adds nothing twice', async () => {
         splits += 1;
         return { usage, output: { pages } };
       }
+      if (task === 'look') { looks += 1; return { usage, output: { answers: [] } }; }
       if (input.includes(second) && fails[calls++]) throw new Error('No connection.');
       return { usage, output: Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type }]) => [key, type === 'object' ? { value: null, line: null } : []])) };
     } };
     const { records, failed, loose, usage } = await readInvoices(file, provider);
-    return [records.map(record => record.pages), failed.map(part => part.pages), loose.map(page => page.page), usage.calls];
+    return [records.map(record => record.pages), failed.map(part => part.pages), loose.map(page => page.page), usage.calls - looks];
   };
   assert.deepEqual(await run(onePage, 'B-2', [true]), [[[1]], [[1]], [], 2]);
   // Page 2 starts with INV-0031.

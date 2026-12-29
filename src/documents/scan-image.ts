@@ -76,6 +76,24 @@ export function withoutHoles(pixels: Uint8Array, width: number, height: number):
   return out;
 }
 
+/** The width of a part of a page for the model. A narrow part is enlarged up to three times. */
+const PART_WIDTH = 1900;
+/** Parts of a page image, one below the other and larger than on the page. A part goes from `top` to `bottom`, over the full width between `left` and `right`. */
+export async function partsOfImage(png: Uint8Array, parts: { left: number; right: number; top: number; bottom: number }[]): Promise<Uint8Array> {
+  const { width = 1, height = 1 } = await sharp(png).metadata();
+  const [left, right] = [Math.max(0, Math.floor(Math.min(...parts.map(part => part.left)))), Math.min(width, Math.ceil(Math.max(...parts.map(part => part.right))))];
+  const scale = Math.max(1, Math.min(3, PART_WIDTH / Math.max(1, right - left)));
+  const images = await Promise.all(parts.map(async part => {
+    const [top, bottom] = [Math.max(0, Math.floor(part.top)), Math.min(height, Math.ceil(part.bottom))];
+    const [w, h] = [Math.max(1, right - left), Math.max(1, bottom - top)];
+    return { input: await sharp(png).extract({ left, top: Math.min(top, height - h), width: w, height: h }).resize({ width: Math.round(w * scale), height: Math.round(h * scale), fit: 'fill', kernel: 'cubic' }).png().toBuffer(), w: Math.round(w * scale), h: Math.round(h * scale) };
+  }));
+  const gap = 16;
+  let at = gap;
+  const placed = images.map(({ input, h }) => { const top = at; at += h + gap; return { input, left: gap, top }; });
+  return sharp({ create: { width: images[0]!.w + 2 * gap, height: at, channels: 3, background: '#ffffff' } }).composite(placed).png({ compressionLevel: 6 }).toBuffer();
+}
+
 /** The image for OCR, and how much larger it is than the page image. */
 export async function forOcr(png: Uint8Array): Promise<{ image: Uint8Array; scale: number }> {
   const { data, info: { width, height } } = await sharp(png).grayscale().raw().toBuffer({ resolveWithObject: true });

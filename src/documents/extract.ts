@@ -8,11 +8,12 @@ import { ask, listOf, object } from '../provider.js';
 import { loadFile, type FileInput } from '../read.js';
 import { requireSchema } from '../schema.js';
 import type { JsonSchema, Limits, ModelProvider, ModelResponse, OutputRow, TableSchema } from '../types.js';
+import { confirmValues } from './confirm.js';
 import { conceptOf } from './labels.js';
 import { readPages, type Line, type Page } from './pages.js';
 import { lookAgain, type Reading } from './second-look.js';
 import { clearTerms, dateOrders } from './settle.js';
-import { pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
+import { areScansOfOne, pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
 import { tidyLines, withPrintedCommas } from './tidy.js';
 import { checkRecord, type Assume, type CheckedRecord, type Cited, type CitedRow, type RawRecord, type RecordReview, type TotalResult, type ValueSource } from './verify.js';
 
@@ -150,9 +151,14 @@ function partsOf(record: FoundRecord, pages: Map<number, Page>): Part[] {
 /** Two scans of one document can differ in a digit that OCR misread. They are copies if the model read the same values in both. Returns the first page of the other copy. */
 function dropCopies(records: FoundRecord[], found: (Reading | null)[]): Map<number, number> {
   const values = ({ raw }: Reading): string => JSON.stringify([Object.entries(raw.fields).map(([name, items]) => [name, items.map(item => item.value)]), Object.entries(raw.children).map(([name, rows]) => [name, rows.map(row => row.cells)])]).replace(/\s+/g, '');
+  const printed = ({ segments }: FoundRecord): Line[] => tidyLines(segments.flatMap(({ lines }) => lines));
+  const wordsIn = ({ raw }: Reading): string[] => [...Object.values(raw.fields).flat().map(({ value }) => value), ...Object.values(raw.children).flat().flatMap(({ cells }) => Object.values(cells))].filter((value): value is string => Boolean(value));
   const copies = new Map<number, number>();
   records.forEach((record, index) => {
-    const other = record.copyOf ? records.indexOf(record.copyOf) : -1;
+    const own = found[index];
+    const wanted = own && record.number && !own.checked.review.length ? wordsIn(own) : null;
+    const other = record.copyOf ? records.indexOf(record.copyOf)
+      : wanted ? records.findIndex((item, at) => at < index && item.number === record.number && !copies.has(at) && found[at] && !found[at]!.checked.review.length && areScansOfOne(printed(item), printed(record), wanted)) : -1;
     if (other < 0 || copies.has(other) || !found[index] || !found[other] || values(found[index]!) !== values(found[other]!)) return;
     copies.set(index, records[other]!.segments[0]!.page);
     found[index] = null;
@@ -162,6 +168,15 @@ function dropCopies(records: FoundRecord[], found: (Reading | null)[]): Map<numb
     if (record.number === records[index]!.number && !others.length) record.flags = record.flags.filter(flag => flag.reason !== 'same-number');
   }
   return copies;
+}
+
+/** A second look can correct the number of a document. It can then be the number of another document in the file. */
+function useCorrectedNumbers(records: FoundRecord[], found: (Reading | null)[]): void {
+  const changed = found.flatMap((item, index) => { if (!item?.number || item.number === records[index]!.number) return []; records[index]!.number = item.number; return [records[index]!]; });
+  for (const record of changed) {
+    const same = records.filter(item => item.number === record.number);
+    if (same.length > 1) for (const { flags } of same) if (!flags.some(flag => flag.reason === 'same-number')) flags.push({ path: null, reason: 'same-number', message: `Two different documents in the file have the number ${record.number}.` });
+  }
 }
 
 /** Two companies can use the same number. Only documents of one company, or of an unknown one, need a person. */
@@ -246,8 +261,10 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
   if (errors.length && !found.some(Boolean)) throw errors[0];
 
   await lookAgain(schema, found, byNumber, assume, signal);
+  await confirmValues(schema, found, byNumber, assume, { provider, concurrency, signal, onUsage: count });
   // Other documents of the same vendor can show the order of the day and the month.
   if (!assume.dateOrder) dateOrders(schema, found).forEach((dateOrder, index) => { if (dateOrder) found[index]!.checked = found[index]!.check({ ...assume, dateOrder }, found[index]!.lines, found[index]!.raw, found[index]!.number); });
+  useCorrectedNumbers(split.records, found);
   const copies = dropCopies(split.records, found);
   sameNumbers(schema, split.records, found);
   const results = found.map((item, index): ExtractedRecord | null => {

@@ -4,7 +4,7 @@ import { AdapterError } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse } from '../types.js';
 import { amountsIn, codeSpots, CURRENCIES, hasWords, headerOf, isMisreadPage, isSummary, labelIn, pageOf, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
-import { hasExtraLetter, looksSame, shape } from './lookalike.js';
+import { distance, hasExtraLetter, looksSame, shape } from './lookalike.js';
 import type { Line, Page } from './pages.js';
 import type { RecordReview, ReviewReason } from './verify.js';
 
@@ -122,9 +122,11 @@ function onlyMisread(a: Line[], b: Line[]): boolean {
   return paired && right.every(item => item.noise);
 }
 const MONTH = /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)$/;
-/** Words of four letters or more, with one different letter for each four, and "nat" for "net". "Mar" and "May" are two months. */
+/** Words of four letters or more, with one different letter for each four, "nat" for "net", and "uoom" for "uom". "Mar" and "May" are two months. */
 function misread(a: string, b: string): boolean {
   if (a.length === 3 && b.length === 3) return [a, b].every(word => /^\p{L}+$/u.test(word) && !MONTH.test(word) && !CURRENCIES.has(word.toUpperCase())) && [...a].filter((sign, at) => sign !== b[at]).length === 1;
+  const [less, more] = a.length < b.length ? [a, b] : [b, a];
+  if (less.length === 3 && more.length === 4 && /^\p{L}+$/u.test(more) && !MONTH.test(less) && !CURRENCIES.has(less.toUpperCase()) && [...more].some((sign, at) => sign === more[at + 1] && more.slice(0, at) + more.slice(at + 1) === less)) return true;
   if (Math.min(a.length, b.length) < 4 || Math.max(a.length, b.length) > 60) return false;
   let row = Array.from({ length: b.length + 1 }, (_, index) => index);
   for (let i = 1; i <= a.length; i++) {
@@ -175,6 +177,21 @@ function sameContent(left: Content, right: Content): boolean | 'unsure' {
   const amounts = (lines: Line[]): string => lines.flatMap(line => line.segments.flatMap(({ text }) => amountsIn(text).map(item => `${item.negative ? '-' : ''}${item.number}`))).sort().join(' ');
   const digits = (lines: Line[]): string => lines.flatMap(line => line.text.toLowerCase().split(/\s+/)).filter(word => /\d/.test(word)).map(withoutBracket).sort().join(' ');
   return a[0]!.fromImage && b[0]!.fromImage && amounts(a) === amounts(b) && digits(a) === digits(b) && onlyMisread(a, b) ? true : 'unsure';
+}
+
+/** OCR reads dirt as a sign between two digits: "3,57%,00" for "3,575.00". */
+const DAMAGED = /\d[.,]?[%&*?!{}[\]|~^_=+<>@"\\]+[.,]?\d/;
+/** True for two scans of one document. `values` are the values that the model read in both and that passed all checks. OCR can misread such a value in one of them. */
+export function areScansOfOne(a: Line[], b: Line[], values: string[]): boolean {
+  if (!a[0]?.fromImage || !b[0]?.fromImage || a.length !== b.length) return false;
+  const proven = new Set(values.flatMap(value => value.split(/\s+/)));
+  const same = (word: string, wanted: string): boolean => (proven.has(word) || proven.has(wanted)) && (looksSame(word, wanted) || ((DAMAGED.test(word) || DAMAGED.test(wanted)) && distance(word, wanted, 2) <= 2));
+  const other = b.map((line, index) => {
+    const [words, wanted] = [line.text.split(/\s+/), a[index]!.text.split(/\s+/)];
+    return words.length !== wanted.length ? line : { ...line, text: words.map((word, at) => same(word, wanted[at]!) ? wanted[at]! : word).join('  ') };
+  });
+  const result = sameContent(contentOf(a), contentOf(other));
+  return result === true || (result === 'unsure' && isNearCopy(a, other));
 }
 
 /** A date and a total, and then again a date and a total. Receipts often have no number that shows this. */
