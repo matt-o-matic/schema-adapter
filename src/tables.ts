@@ -431,7 +431,7 @@ function sharedLabel(sections: (string | null)[]): string | null {
  */
 function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: Line[], body: Line[], { sectionEnds: breaks = [], problems = [], titled }: RawTable): (string | null)[] | null {
   const ends = new Set<Row>();
-  const label = (row: Row): string | null => {
+  const labelText = (row: Row): string | null => {
     if (!row.problem || isBlank(row.cells[0])) return null;
     const filled = row.cells.filter(cell => !isBlank(cell));
     // "Category:" and "Bolts" can stand in two cells.
@@ -439,8 +439,17 @@ function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: L
     if (filled.length !== 1 && !pair) return null;
     const value = filled.map(text).join(' ').replace(/\s?:$/, '');
     // A notice between two rows is not a title.
-    if (TOTAL_START.test(value) || value.startsWith('*')) return null;
-    if (value.length > LONGEST_NAME || (!titled && value.length > LONGEST_TITLE && SENTENCE.test(value))) { ends.add(row); return null; }
+    return TOTAL_START.test(value) || value.startsWith('*') ? null : value;
+  };
+  const isProse = (value: string): boolean => value.length > LONGEST_TITLE && SENTENCE.test(value);
+  // "Part No. 108 ..." and "Part No. 110 ..." are titles, so "Part No. 109 ..." with a sentence is one too.
+  const firstWords = (value: string): string => value.split(/\s+/, 2).join(' ').toLowerCase();
+  const series = new Map<string, number>();
+  for (const row of rows) { const value = labelText(row); if (value && !isProse(value)) series.set(firstWords(value), (series.get(firstWords(value)) ?? 0) + 1); }
+  const label = (row: Row): string | null => {
+    const value = labelText(row);
+    if (value === null) return null;
+    if (value.length > LONGEST_NAME || (!titled && isProse(value) && (series.get(firstWords(value)) ?? 0) < 2)) { ends.add(row); return null; }
     return value.replace(CONTINUED, '').trim() || null;
   };
   // If the header comes again under a section title, the title over the first header is a section title too.

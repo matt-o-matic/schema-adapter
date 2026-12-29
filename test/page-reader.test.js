@@ -345,6 +345,29 @@ test('names over the first of two lists, and a label over some columns beside th
   assert.match(plain.seen[1]?.input ?? '', /For the trade/);
 });
 
+test('the second line of the names is not the first row', async () => {
+  const lower = ['for walls', 'and doors', 'net'], xs = [150, 330, 420], names = ['Hook', 'Rail', 'Price'];
+  const page = drawPdf([[...line(100, xs, names), ['t', 50, 105, 'Model'], ...line(110, xs, lower), ...ROWS.flatMap((row, index) => line(130 + index * 14, XS, row))]]);
+  const provider = model(({ input }) => answer(input, [{ columns: ['', ...names], rows: [['Model', ...lower], ...ROWS] }]), ({ input }) => answer(input, [{ columns: ['Model', ...names.map((name, index) => [name, lower[index]])], rows: ROWS }]));
+  const { tables: [table] } = await readDocument(page, { readPages: readPages(provider) });
+  assert.match(provider.seen[1].input, /row 1 stands beside and close below the names/);
+  assert.deepEqual(table.columns, ['Model', 'Hook for walls', 'Rail and doors', 'Price net']);
+  assert.deepEqual(cells(table), ROWS);
+});
+
+test('letters beside a number in a column of numbers are asked for', async () => {
+  const sizes = ['200', '350', '600', '800'], rows = sizes.map((size, index) => [size, ...ROWS[index].slice(2)]), xs = [80, 330, 420], names = ['Height', 'Width', 'Price'];
+  const page = drawPdf([[...line(100, xs, names), ['t', 50, 134, 'mm'], ...rows.flatMap((row, index) => line(120 + index * 14, xs, row))]]);
+  const provider = model(({ input }) => answer(input, [{ columns: names, rows: rows.map((row, index) => index === 1 ? [['mm', '350'], ...row.slice(1)] : row) }]), ({ input }) => answer(input, [{ columns: names, rows, leftOut: 'mm' }]));
+  const { tables: [table] } = await readDocument(page, { readPages: readPages(provider) });
+  assert.match(provider.seen[1].input, /column 1: other cells hold a number only, but these hold letters too: \d+ \d+ "mm 350"/);
+  assert.deepEqual(cells(table), rows);
+  // Letters in all cells of a column are a part of its values.
+  const coded = rows.map(([size, ...rest]) => [`DN ${size}`, ...rest]), plain = model(({ input }) => answer(input, [{ columns: names, rows: coded }]));
+  await readDocument(drawPdf([[...line(100, xs, names), ...coded.flatMap((row, index) => line(120 + index * 14, xs, row))]]), { readPages: readPages(plain) });
+  assert.ok(!plain.seen.some(({ input }) => /hold letters too/.test(input)));
+});
+
 test('a code on a line of its own is a column, and a description below a name is not', async () => {
   const cards = [['Wall hook', 'K-100', '4.10'], ['Door hook', 'K-200', '5.20'], ['Coat rail', 'K-300', '9.90']], notes = ['for the hall', 'for one door', 'of oiled oak'];
   const page = under => drawPdf([cards.flatMap(([name, , price], index) => [['t', 50, 100 + index * 40, name], ['t', 50, 112 + index * 40, under[index]], ['t', 330, 100 + index * 40, price]])]);

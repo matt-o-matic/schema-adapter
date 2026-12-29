@@ -340,12 +340,19 @@ function findDoubts(tables: Built[], page: PagePieces, uses: Map<number, Use[]>)
       const under = records.filter(row => [row[column - 1], row[column + 1]].some(beside => beside?.some(({ piece }) => piece.x0 < x && piece.x1 > x)));
       if (under.length > records.length * 0.5) doubts.push({ table, row: null, text: `${where}: column ${column + 1} has the name ${short(text)}, but all its cells are blank, and the texts of the column beside it stand under this name. Look if its values are the first or the last words of these texts, and give them with their words. Keep the blanks if the page has no values for it.` });
     });
+    // "Height" beside the sizes of a matrix, or the letters that a font of icons has for its pictures, are no part of a number.
+    names.forEach((_, column) => {
+      const all = rows.flatMap(row => row.length > 1 && row[column]!.text ? [row[column]!] : []), bare = new Set(all.flatMap(({ text }) => /^\d{2,}$/.test(text) ? [text.length] : []));
+      const more = all.filter(({ text }) => bare.has(/^\p{L}+[.:]? (\d{2,})$/u.exec(text)?.[1]!.length ?? 0));
+      if (more.length) doubts.push({ table, row: null, text: `${where}, column ${column + 1}: other cells hold a number only, but these hold letters too: ${more.slice(0, 8).map(({ text, parts }) => `${parts.map(({ piece }) => piece.id).join(' ')} ${short(text)}`).join(', ')}. If the letters are a mark or a badge beside the number, give them a column of their own with the name "". If they are a label beside several rows, they are not a part of this cell. If the picture does not show them, give the number only, such as "12.2", and put the piece in differs.` });
+    });
     // The names stand over the first block. Text between them and the rows is a part of a name.
     if (heads.length && blocks[0]) {
       const { y0, y1 } = boxOf(heads), line = Math.min(...heads.map(({ piece }) => piece.y1 - piece.y0));
       // The title can stand on the line above the names, beside a label over some of the columns.
       const beside = title.parts.filter(({ piece }) => piece.y1 < y1 && piece.y1 > y0 - line);
       blocks[0].y0 = Math.min(blocks[0].y0, y0, ...beside.map(({ piece }) => piece.y0));
+      if (secondLine(names, rows, own, line)) doubts.push({ table, row: null, text: `${where}: row 1 stands beside and close below the names, and far from row 2. If its texts are the lower lines of the names, put each one after the name above it, and leave this row out.` });
     }
     // The names can be printed again over a second block.
     const again = new Set(names.flatMap(({ parts }) => parts.map(({ piece }) => piece.text)));
@@ -405,6 +412,14 @@ function twoLists(names: Cell[], rows: Cell[][]): boolean {
   if (!Number.isInteger(half) || names.some(({ text }, at) => at < half && text && names[at + half]!.text)) return false;
   const kinds = kindsOf(names, rows);
   return new Set(kinds).size > 1 && !kinds.includes('') && kinds.every((kind, at) => at >= half || kind === kinds[at + half]);
+}
+
+/** The first row can hold the lower lines of the names. Then one of its texts stands beside the names, and all are much closer to the names than to the next row. */
+function secondLine(names: Cell[], rows: Cell[][], own: Part[][][], line: number): boolean {
+  if (rows.length < 2 || rows[0]!.length < 2 || !own[0]!.some(parts => parts.length) || !own[1]!.some(parts => parts.length)) return false;
+  const flat = names.map(({ parts }) => parts.filter(({ piece }) => !piece.turned)), first = boxOf(own[0]!.flat()), last = boxOf(flat.flat());
+  const gaps = own[0]!.flatMap((parts, column) => parts.length && flat[column]!.length ? [boxOf(parts).y0 - boxOf(flat[column]!).y1] : []);
+  return gaps.length > 1 && first.y0 < last.y1 - line * 0.3 && gaps.every(gap => gap < line * 0.5) && boxOf(own[1]!.flat()).y0 - first.y1 > line * 0.8;
 }
 
 /** The columns of a table stand under the columns of another one. The names can be printed over the first table only. */

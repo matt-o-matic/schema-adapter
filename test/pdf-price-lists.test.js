@@ -156,6 +156,16 @@ test('leaves out white text on white paper, and keeps white text on a colored bo
   }
 });
 
+test('keeps white names of two lists that one command writes over two colored boxes', async () => {
+  const xs = [80, 200, 340, 460], rows = [['K-100', '4.10', 'K-500', '31.00'], ['K-200', '5.20', 'K-600', '7.70'], ['K-300', '9.90', 'K-700', '8.80'], ['K-400', '12.40', 'K-800', '6.60']];
+  // The numbers move the next word to its column. The middle of the whole text is on the white paper between the boxes.
+  const names = ['path', `1 g BT /F1 8 Tf 1 0 0 1 80 ${792 - 110} Tm [(Article) -12222 (Price) -15222 (Article) -12222 (Price)] TJ ET 0 g`];
+  const tables = await read([['b', 60, 98, 190, 18, 0.2], ['b', 320, 98, 190, 18, 0.2], names, ...rows.flatMap((row, index) => line(130 + index * 16, xs, row))]);
+  assert.deepEqual(tables[0].columns.slice(0, 2), ['Article', 'Price']);
+  const alone = await read([names, ...rows.flatMap((row, index) => line(130 + index * 16, xs, row))]);
+  assert.doesNotMatch(JSON.stringify(alone), /Article/);
+});
+
 test('reads columns without a border at the open sides of a table and between two borders', async () => {
   const top = 90, ys = [126, 156, 186, 216, 246, 276, 306];
   const rows = [['2.1.100', 'Apples, red', 'kg', '0,40', '0,45', '0,43', '-2,0%', '3,1%'], ['2.1.105', 'Apples, green', 'kg', '0,52', '0,55', '0,53', '0,0%', '2,0%'], ['2.1.110', 'Pears', 'kg', '0,63', '0,66', '0,64', '-4,1%', '-7,2%'],
@@ -627,6 +637,11 @@ test('starts a new section at a title of five lines, and ends the section at a l
   assert.equal(sectionOf(named, '03271'), 'Part No. 108 Flush Bushing');
   assert.equal(sectionOf(named, '03285'), title.join(' '));
   assert.equal(sectionOf(named, '03391'), 'Part No. 110 Cleanout Plug');
+  // A title with a sentence in it starts with the same words as the other titles.
+  const advice = ['Part No. 109 Male Adapter', '(will not accept a tail piece).', 'Octagon shoulders for a tight fit with', 'all tools of the usual kind.', 'Thread by spigot'];
+  const [series] = await page(advice);
+  assert.equal(sectionOf(series, '03285'), advice.join(' '));
+  assert.equal(sectionOf(series, '03391'), 'Part No. 110 Cleanout Plug');
   const [ended] = await page(['The adapters below fit pipes of both kinds', 'and are sold by the piece. Ask the office', 'for the date of the next delivery before you', 'order more than one pallet, and tell us the', 'place where the truck can stop']);
   assert.notEqual(sectionOf(ended, '03285'), 'Part No. 108 Flush Bushing');
   if (!sectionOf(ended, '03285')) assert.match(ended.notes.join(' '), /rows below it have no section/);

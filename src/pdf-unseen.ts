@@ -44,7 +44,7 @@ function extent(path: ArrayLike<number>): [number, number, number, number] | nul
  * so each place where the page puts an object counts as a picture. In doubt the text stays.
  */
 export function unseenText({ fnArray, argsArray }: Operators, OPS: Record<string, number>, toPage: Matrix = IDENTITY): UnseenRun[] {
-  const runs: (UnseenRun & { middle: number })[] = [], areas: Box[] = [];
+  const runs: (UnseenRun & { x: number; middle: number })[] = [], areas: Box[] = [];
   const fills = new Set([OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
   const strokes = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
   interface State { matrix: Matrix; fill: unknown; stroke: unknown; line: number; size: number; chars: number; words: number; scale: number; leading: number; rise: number; mode: number }
@@ -84,21 +84,30 @@ export function unseenText({ fnArray, argsArray }: Operators, OPS: Record<string
     else if (fn === OPS.setLeadingMoveText) { now.leading = -args[1]; move(args[0], args[1]); }
     else if (fn === OPS.nextLine) move(0, -now.leading);
     else if (fn === OPS.showText) {
-      let wide = 0;
+      const skip = !isWhite(now.fill) || (now.mode !== 0 && !(now.mode === 2 && isWhite(now.stroke)));
+      const at = (x: number): Matrix => multiply(now.matrix, multiply(text, [1, 0, 0, 1, x * now.scale, now.rise]));
+      // One text can go over some columns, with a box of its own below each word. So a wide gap divides it.
+      let wide = 0, ink = 0, from = 0, before = 0;
+      const add = (end: number): void => {
+        if (skip || ink === from) return;
+        const [start, left, right, last] = [at(before), at(from), at(ink), at(end)];
+        // Turned text is left alone.
+        if (Math.abs(left[5] - right[5]) > 0.5) return;
+        runs.push({ y: left[5], from: Math.min(start[4], last[4]), to: Math.max(start[4], last[4]), x: (left[4] + right[4]) / 2, middle: left[5] + Math.abs(now.size * left[3]) * 0.3 });
+      };
       for (const glyph of (args?.[0] ?? []) as (number | { width?: number; isSpace?: boolean } | null)[]) {
-        if (typeof glyph === 'number') wide -= glyph / 1000 * now.size;
-        else if (glyph) wide += (glyph.width ?? 0) / 1000 * now.size + now.chars + (glyph.isSpace ? now.words : 0);
+        if (typeof glyph === 'number') { wide -= glyph / 1000 * now.size; continue; }
+        if (!glyph) continue;
+        if (!glyph.isSpace && wide - ink > Math.abs(now.size) * 0.5) { add(ink); before = ink; from = wide; }
+        wide += (glyph.width ?? 0) / 1000 * now.size + now.chars + (glyph.isSpace ? now.words : 0);
+        if (!glyph.isSpace) ink = wide;
       }
-      const from = multiply(now.matrix, multiply(text, [1, 0, 0, 1, 0, now.rise]));
+      add(wide);
       text = multiply(text, [1, 0, 0, 1, wide * now.scale, 0]);
-      const to = multiply(now.matrix, multiply(text, [1, 0, 0, 1, 0, now.rise]));
-      // Text with another outline color can be seen, and turned text is left alone.
-      if (!isWhite(now.fill) || (now.mode !== 0 && !(now.mode === 2 && isWhite(now.stroke))) || Math.abs(from[5] - to[5]) > 0.5) continue;
       if (runs.length >= MOST_RUNS) return [];
-      runs.push({ y: from[5], from: Math.min(from[4], to[4]), to: Math.max(from[4], to[4]), middle: from[5] + Math.abs(now.size * from[3]) * 0.3 });
     }
   }
-  return runs.filter(({ from, to, middle }) => !areas.some(area => area.x0 <= (from + to) / 2 && area.x1 >= (from + to) / 2 && area.y0 <= middle && area.y1 >= middle)).map(({ y, from, to }) => ({ y, from, to }));
+  return runs.filter(({ x, middle }) => !areas.some(area => area.x0 <= x && area.x1 >= x && area.y0 <= middle && area.y1 >= middle)).map(({ y, from, to }) => ({ y, from, to }));
 }
 
 /** The text items of a page without the unseen ones. An item is left out only if unseen runs cover all of it. */
