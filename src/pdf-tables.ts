@@ -1936,6 +1936,27 @@ function linesDown(grids: Grid[], fragments: Fragment[], across: Rule[]): Grid[]
   return result.filter((_, index) => !taken.has(grids[index]!));
 }
 
+/**
+ * The parts of one list can stand under each other, and only the first part has borders at the outer
+ * columns. These borders hold for the other parts too, if texts stand between them and none runs over them.
+ */
+function sidesFromAbove(grids: Grid[], fragments: Fragment[]): Grid[] {
+  if (grids.length > 60) return grids;
+  const result: Grid[] = [];
+  for (const grid of grids) {
+    const { x, left, right, top, bottom } = grid;
+    const above = x.length < 3 ? undefined : result.findLast(other => other.bottom > top - 3 && other.x.length > x.length && other.bottom - top < (other.top - other.bottom) && x.every(at => other.x.some(border => Math.abs(border - at) <= 3)));
+    const more = above?.x.filter(at => at < left - 3 || at > right + 3) ?? [];
+    if (!more.length || !above) { result.push(grid); continue; }
+    const columns = above.x.slice(1).map((x1, index) => ({ x0: above.x[index]!, x1 })).filter(({ x0, x1 }) => x1 < left + 4 || x0 > right - 4);
+    const beside = fragments.filter(fragment => middle(fragment) < top && middle(fragment) > bottom && fragment.x1 > above.left && fragment.x0 < above.right && (fragment.x1 < left + 2 || fragment.x0 > right - 2));
+    const isFree = !result.some(other => other !== above && other.top > bottom && other.bottom < top && other.left < above.right && other.right > above.left);
+    if (!isFree || beside.some(({ x0, x1, h }) => more.some(at => x0 < at - h * 0.3 && x1 > at + h * 0.3)) || !columns.every(({ x0, x1 }) => beside.some(fragment => fragment.x0 > x0 - 2 && fragment.x0 < x1))) { result.push(grid); continue; }
+    result.push({ ...grid, x: [...x, ...more].sort((a, b) => a - b), left: Math.min(left, ...more), right: Math.max(right, ...more), down: [...grid.down, ...more.map(at => ({ at, from: bottom, to: top }))] });
+  }
+  return result;
+}
+
 /** Shaded rows with plain rows between them. The borders of the shaded cells go on in the plain rows, if no text there runs over them. */
 function joinStripes(grids: Grid[], fragments: Fragment[], across: Rule[]): Grid[] {
   const joined: { grid: Grid; height: number; rows: number }[] = [];
@@ -2077,7 +2098,7 @@ function detectTables(fragments: Fragment[], turned: Turned[], rules: PageRules,
     return [...boxes.flatMap(box => detectTables(fragments.filter(isIn(box)), [], rulesIn(rules, box), header)), ...detectTables(outside, turned, NO_RULES, header)];
   }
   const drawn = findGrids(rules).filter(grid => !isPageFrame(grid, fragments));
-  const grids = joinBeside(namesDown(linesDown(joinStripes(drawn, fragments, rules.across), fragments, rules.across), fragments, rules.across), fragments);
+  const grids = joinBeside(sidesFromAbove(namesDown(linesDown(joinStripes(drawn, fragments, rules.across), fragments, rules.across), fragments, rules.across), fragments), fragments);
   const { splits: lists, whole } = zonesOf(grids, rules.across);
   const lines = lists.length || grids.length ? [] : groupLines(fragments);
   const prose = proseSplits(lines);

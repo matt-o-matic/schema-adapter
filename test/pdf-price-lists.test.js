@@ -576,3 +576,11 @@ test('leaves out names in two rows that come again over the next part of the lis
   assert.deepEqual(tables[0].columns.slice(0, 4), ['Column 1', 'ONE PART Stone', 'ONE PART Clay', 'ONE PART Metal']);
   assert.deepEqual(cells(tables[0]).map(row => row.slice(0, 4)), [...upper, ['Pots', '', '', ''], ...lower]);
 });
+
+test('keeps the outer borders of the first part of a list for the parts under it', async () => {
+  const xs = [40, 110, 160, 370, 430, 480], shade = (x, y, width, height) => ['b', x, y, width, height, 0.88];
+  const part = (y, rows) => [...[[110, 50], [160, 210]].map(([x, width]) => shade(x, y, width - 1, rows.length * 16)), ...rows.slice(1).map((_, index) => ['l', 110, y + 16 + index * 16, 370, y + 16 + index * 16]), ...rows.flatMap((row, index) => line(y + 12 + index * 16, xs.map(x => x + 6), row))];
+  const parts = ['Bend', 'Joint', 'Tee'].map((name, part) => [1, 2, 3].map(size => [`${name[0]}-${size}00`, `G${size}0`, `${name} ${size}00 mm`, `${part + 1}${size},95`, `${size * 5}pc`]));
+  const tables = await read([...xs.slice(1).map((x, index) => ['b', xs[index], 84, x - xs[index] - 1, 15, 0.7]), ...line(95, xs.map(x => x + 6), ['Ref.', 'Family', 'Article', 'Price', 'Pack']), ...ruled(xs, [100, 116, 132, 148]), ...parts[0].flatMap((row, index) => line(112 + index * 16, xs.map(x => x + 6), row)), ...part(160, parts[1]), ...part(220, parts[2])]);
+  assert.deepEqual(tables.flatMap(cells).filter(row => row[3]), parts.flat());
+});
