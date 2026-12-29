@@ -206,3 +206,29 @@ test('reads turned text in a merged cell, and names in two rows of boxes', async
   assert.deepEqual(table.columns, ['Sort', 'Trade group', 'Pine, Weymouth pine net', 'Pine, Weymouth pine gross', 'Spruce net', 'Spruce gross']);
   assert.deepEqual(cells(table), rows.map((row, index) => [index < 4 ? 'Medium S (m3)' : 'Small M (m3)', ...row]));
 });
+
+test('reads the copies of a list side by side, with a second line in another font under each record', async () => {
+  const names = ['Silvaner', 'Riesling', 'Zweigelt', 'Scheurebe', 'Kerner', 'Bacchus', 'Dornfelder', 'Portugieser', 'Traminer', 'Rivaner', 'Weissburgunder', 'Domina'];
+  const rows = names.map((name, index) => [`${index + 1}.`, `25${5563 + index * 111}`, `2025 ${name}`, `${8 + index},50 €`]);
+  const marks = rows.flatMap(([number, code, name, price], index) => {
+    // The records of the third copy stand lower on the page than those of the first two.
+    const copy = Math.floor(index / 4), x = 20 + copy * 190, y = 120 + (index % 4) * (copy === 2 ? 32 : 28) + copy * 3;
+    return [['t', x, y, number], ['t', x + 20, y, code], ['t', x + 54, y, name, 8, true], ['t', x + 144, y, price, 8, true], ['t', x + 54, y + 10, 'Dry, 12,5 % vol.'], ['t', x + 128, y + 10, '(1 l = 11,33 €)', 6]];
+  });
+  const [table, ...others] = await read(marks);
+  assert.equal(others.length, 0);
+  assert.deepEqual(cells(table), rows.map(([number, code, name, price]) => [number, code, `${name} Dry, 12,5 % vol.`, `${price} (1 l = 11,33 €)`]));
+});
+
+test('reads names whose words stand far apart, and an amount with a space after its point', async () => {
+  const rows = [['Bone', 'china', 'coupe plate', '4. 30'], ['Stoneware', 'rim', 'bowl', '6. 15'], ['Oval', 'coupe', 'platter', '11. 80'], ['Square', 'glass', 'tray', '9. 75'], ['Tall', 'coffee', 'mug', '3. 20']];
+  const starts = [[60, 98, 130], [60, 112, 140], [60, 90, 128], [60, 101, 137], [60, 86, 122]];
+  const [table] = await read(rows.flatMap((row, index) => line(120 + index * 16, [...starts[index], 320], row)));
+  assert.deepEqual(cells(table), rows.map(([a, b, c, price]) => [`${a} ${b} ${c}`, price.replace(' ', '')]));
+});
+
+test('keeps the last second line of a list, and a name with one word that stands apart', async () => {
+  const rows = [['B-10', 'Bench', '2 seats, oak', '120.00'], ['B-11', 'Bench', '3 seats, oak', '150.00'], ['B-12', 'Bench', '4 seats, oak', '180.00'], ['B-13', 'Stool', 'round, beech', '45.00']];
+  const [table] = await read(rows.flatMap(([code, name, more, price], index) => [...line(120 + index * 30, [50, 120, 360], [code, name, price], 9), ['t', 120, 130 + index * 30, more, 7, true]]));
+  assert.deepEqual(cells(table), rows.map(([code, name, more, price]) => [code, `${name} ${more}`, price]));
+});
