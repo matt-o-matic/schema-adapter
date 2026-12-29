@@ -2,7 +2,7 @@
 // not show the first answer. Two equal answers show what an unknown label means, or which word OCR misread. The lines get the
 // known label or the correct word, and then all checks run again: the other amounts, the columns and the sums must still agree.
 import { distance, looksSame, withLetters } from './lookalike.js';
-import { amountsIn, conceptOf, datesIn, labelIn, type Kind } from './labels.js';
+import { amountsIn, codeSpots, conceptOf, datesIn, labelIn, type Kind } from './labels.js';
 import { normalizeName } from '../names.js';
 import type { ModelProvider, ModelResponse, SchemaColumn, TableSchema } from '../types.js';
 import type { Line, Page } from './pages.js';
@@ -95,14 +95,19 @@ function withText(lines: Line[], { index, segment, start, end }: Spot, text: str
   });
 }
 
+const CORRECTION = /\b(?:credit|debit|correction|corrective|corrected|amended|replacement|refund)\s+(?:note|memo|invoice|slip)\b|^\W*(?:refund|credit|correction)\W*$/i;
+/** "Reference invoice 915" is the number of the document if it has no other number. A credit note prints the number of another document there. */
+const isOnlyNumber = (lines: Line[]): boolean => !codeSpots(lines, [...NUMBERS]).length && !lines.some(({ segments }) => segments.some(({ text }) => CORRECTION.test(text)));
+
 /** True if the printed words are the label of something else, for example "Ship date" for the date of an invoice. */
-function isOther(label: string, kind: Kind, concept: string | null): boolean {
+function isOther(label: string, kind: Kind, concept: string | null, lines: Line[]): boolean {
+  if (kind === 'code' && concept === 'invoice' && labelIn(label, kind)?.concept === 'original') return !isOnlyNumber(lines);
   if (kind === 'date') return Boolean(concept && OTHER_DATES[concept]?.test(label));
   const known = labelIn(label, kind)?.concept;
   // "Delivery fee" is a kind of shipping, and "Late fee" is not.
   if (kind === 'money' && concept === 'shipping' && known === 'fee') return !SHIPPING.test(label);
-  // "Goods total" and "Items total" are a kind of subtotal. The sum of the items decides.
-  return Boolean(known && known !== concept && !(ACCEPTED[concept ?? ''] ?? []).includes(known) && !(kind === 'money' && concept === 'subtotal' && (known === 'total' || known === 'count')) && !(kind === 'cell' && known === 'quantity' && /^\W*units?\W*$/i.test(label)));
+  // "Goods total", "Items total" and "Taxable amount" are a kind of subtotal. The sum of the items decides.
+  return Boolean(known && known !== concept && !(ACCEPTED[concept ?? ''] ?? []).includes(known) && !(kind === 'money' && concept === 'subtotal' && ['total', 'count', 'part'].includes(known)) && !(kind === 'cell' && known === 'quantity' && /^\W*units?\W*$/i.test(label)));
 }
 
 /** True if a cell shows the printed words that the model returned as a label. OCR can misread one letter in five, and add a sign for dirt behind the words. */
@@ -110,18 +115,18 @@ function isLabel(text: string, label: string, scanned: boolean): boolean {
   const [have, wanted] = [signs(text), signs(label)];
   if (!have || !wanted) return false;
   if (have === wanted || (wanted.length >= 4 && have.endsWith(wanted))) return true;
-  return scanned && ((have.length === wanted.length + 1 && have.startsWith(wanted)) || (wanted.length >= 5 && distance(have, wanted) * 5 <= wanted.length));
+  return scanned && ((have.length === wanted.length + 1 && have.startsWith(wanted)) || (wanted.length >= 5 && distance(have, wanted) * 5 <= wanted.length) || (wanted.length === 4 && have.length === 4 && distance(have, wanted) === 1));
 }
 
 /** Puts a known label in the place of the printed words that name a value. Null if these words do not stand beside the value or above it. */
 function relabel(lines: Line[], spot: Spot, label: string, kind: Kind, concept: string | null, name: string): Line[] | null {
-  if (!signs(label) || isOther(label, kind, concept)) return null;
+  if (!signs(label) || isOther(label, kind, concept, lines)) return null;
   const known = LABELS[kind][concept ?? ''] ?? normalizeName(name);
   const { segments, page, fromImage } = lines[spot.index]!;
   const own = segments[spot.segment]!;
   // "Balance due" is an accepted label of the total, and it names the balance too, so it stays.
   const shared = labelIn(label, kind)?.concept;
-  const stays = kind === 'money' && (shared === 'balance' || shared === 'due') && shared !== concept && (ACCEPTED[concept ?? ''] ?? []).includes(shared);
+  const stays = kind === 'money' && (shared === 'balance' || (shared === 'due' && !/\bnet\b/i.test(label))) && shared !== concept && (ACCEPTED[concept ?? ''] ?? []).includes(shared);
   const names = (text: string): boolean => isLabel(text, label, Boolean(fromImage)) && !(stays && signs(text) === signs(label));
   if (kind !== 'cell') {
     if (names(own.text.slice(0, spot.start))) return withText(lines, { ...spot, start: 0, end: spot.start }, `${known}: `);
@@ -209,6 +214,33 @@ function nearestSpot(value: string, lines: Line[], within: number[], most: numbe
     }
   }
   return best?.spot ?? null;
+}
+/**
+ * The lines with a name that OCR misread, if the name goes over several lines: "Mortar mix type S," and "80 1b" or "801b" for "80 lb".
+ * OCR can also join the column of the days with the name: "28 December 2025 Mortar mix type S,".
+ */
+function withName(lines: Line[], within: number[], name: string): Line[] | null {
+  const wanted = name.replace(/\s+/g, ' ').trim();
+  const letters = [...wanted].flatMap((sign, at) => sign === ' ' ? [] : [at]);
+  for (const [segment, own] of (lines[within[0]!]?.segments ?? []).entries()) {
+    const [day] = datesIn(own.text);
+    const cells = [{ index: within[0]!, segment, start: day && !own.text.slice(0, day.start).trim() ? day.end : 0, end: own.text.length }];
+    for (const index of within.slice(1)) {
+      const at = lines[index]!.segments.findIndex(({ x0, x1 }) => x0 < own.x1 && x1 > own.x0 - 12);
+      if (at < 0) break;
+      cells.push({ index, segment: at, start: 0, end: lines[index]!.segments[at]!.text.length });
+      const printed = cells.map(cell => lines[cell.index]!.segments[cell.segment]!.text.slice(cell.start, cell.end));
+      const lengths = printed.map(text => text.replace(/\s+/g, '').length);
+      if (lengths.includes(0) || lengths.reduce((sum, length) => sum + length, 0) !== letters.length || !looksSame(wanted, printed.join(''))) continue;
+      const parts: string[] = [];
+      let from = 0;
+      for (const length of lengths) parts.push(wanted.slice(letters[from]!, letters[(from += length) - 1]! + 1));
+      // Each line ends at the end of a word.
+      if (parts.join(' ') !== wanted) continue;
+      return cells.reduce((all, cell, place) => withText(all, cell, `${cell.start ? ' ' : ''}${parts[place]!}`), lines);
+    }
+  }
+  return null;
 }
 /** The word that OCR misread, if both answers of the model agree on the value. */
 function misreadSpot(kind: ValueKind, { value, label }: { value: string; label: string | null }, lines: Line[], within: number[], pages: Map<number, Page>): Spot | null {
@@ -336,7 +368,9 @@ function questionFor(target: Target, item: Reading, pages: Map<number, Page>, wi
   }
   const answer = firstAnswer(raw, target);
   const cited = raw.fields[column.name]?.find(entry => entry.value)?.page;
-  const near = target.candidate ? lines.find(line => line.text.includes(target.candidate!)) : undefined;
+  // An amount of the document stands below the items, and "15.00" is not a part of "9,815.00".
+  const spots = target.candidate ? spotsOf(kind, target.candidate, lines) : [];
+  const near = spots.length ? lines[(kind === 'money' ? spots.at(-1)! : spots[0]!).index] : target.candidate ? lines.find(line => line.text.includes(target.candidate!)) : undefined;
   const page = pages.get(cited ?? near?.page ?? pageOfLabel(target, item)) ?? pages.get(item.numbers[0]!)!;
   const what = wordsOf(column, MEANINGS[`${kind}:${concept}`]);
   // The meaning of a value needs the complete page. A misread word needs a closer look.
@@ -357,7 +391,7 @@ function joined(boxes: Box[]): Box | null {
 }
 
 /** `number` is the number of the document, if the pages were assigned with a misread one. */
-interface Change { raw: RawRecord; lines: Line[]; number?: string }
+interface Change { raw: RawRecord; lines: Line[]; number?: string; /** Sums with these fields must prove the change. */ proofs?: string[] }
 /** The record with what the two answers prove. Null if they prove nothing. */
 function settle(target: Target, answer: Look, item: Reading, pages: Map<number, Page>, { raw: values, lines }: Change, forms: Set<string>): Change[] {
   const { kind, concept, column, child, row } = target;
@@ -394,18 +428,30 @@ function settle(target: Target, answer: Look, item: Reading, pages: Map<number, 
     // The name of the customer can be right in the address of the delivery only.
     const other = kind === 'party' ? nearestSpot(look.value, lines, within, 1 / 5, (part, line) => !line.segments.some(({ text }) => text.includes(part) && signs(text).includes(signs(look.value)))) : null;
     const corrected = other ? withText(lines, other, first!) : null;
-    return [{ raw, lines, ...number }, ...spots.filter(spot => signs(textAt(lines, spot)) === signs(first!)).map(spot => ({ raw, lines: withText(lines, spot, first!), ...number })), ...labeled(raw, true), ...(corrected ? [{ raw, lines: corrected }, ...labeled(raw, true, corrected)] : [])];
+    return [{ raw, lines, ...number }, ...spots.filter(spot => signs(textAt(lines, spot)) === signs(first!)).map(spot => ({ raw, lines: withText(lines, spot, first!), ...number })), ...labeled(raw, true), ...(corrected ? [{ raw, lines: corrected }, ...labeled(raw, true, corrected)] : []), ...misreadAmount()];
   }
   // OCR misread the value.
   if (!lines.some(line => line.fromImage)) return [];
+  if (kind === 'text' && child) { const printed = withName(lines, within, first!); if (printed) return [{ raw, lines: printed }]; }
   const spot = misreadSpot(kind, look, lines, within, pages);
-  if (!spot) return [];
+  if (!spot) return misreadAmount();
   const { start, end } = spot;
   // The pages can be assigned by the same misread word.
   if (kind === 'code' && assigned && NUMBERS.has(concept ?? '') && looksSame(assigned, lines[spot.index]!.segments[spot.segment]!.text.slice(start, end))) number.number = first!;
   const corrected = withText(lines, spot, first!);
   // The label of the value, or the title beside the name, can be damaged too.
-  return [{ raw, lines: corrected, ...number }, ...labeled(raw, true, corrected)];
+  return [{ raw, lines: corrected, ...number }, ...labeled(raw, true, corrected), ...misreadAmount()];
+
+  /** OCR is sure of "366,72" for "355,72", or of "156.00" for "15.00". The subtotal, the tax and the total show which one is right. */
+  function misreadAmount(): Change[] {
+    if (kind !== 'money' || child || !lines.some(line => line.fromImage)) return [];
+    // "Pallet delivery to Dayton, 817.00, 8,170.00" is an item and not the charge for the delivery.
+    const named = (part: string, { segments }: Line): boolean => segments.flatMap(({ text }) => amountsIn(text)).length === 1
+      && segments.some(({ text }) => (look.label && isLabel(text.replace(part, ''), look.label, true)) || labelIn(text, 'money')?.concept === concept);
+    const other = nearestSpot(look.value, lines, within, 1 / 2, (part, line) => signs(part) !== signs(look.value) && Math.abs(digits(part).length - digits(look.value).length) <= 1 && named(part, line));
+    const corrected = other && withText(lines, other, first!);
+    return corrected ? [{ raw, lines: corrected }, ...labeled(raw, true, corrected)].map(change => ({ ...change, proofs: [column.name] })) : [];
+  }
 
   function labeled(values: RawRecord, allowed: boolean, text = lines): Change[] {
     if (!allowed || !labels) return [];
@@ -464,6 +510,8 @@ export async function confirmValues(schema: TableSchema, found: (Reading | null)
       const keep = (change: Change): boolean => {
         const number = change.number ?? item.number;
         const checked = item.check(assume, change.lines, change.raw, number);
+        if (change.proofs?.some(field => !checked.checks.some(({ ok, equals, sum }) => ok && [equals, ...sum].some(name => name.replace(/^-/, '') === field)))) return false;
+        if (change.proofs?.length && checked.review.some(({ path }) => !item.checked.review.some(entry => entry.path === path))) return false;
         if (left(checked) >= left(item.checked)) return false;
         Object.assign(item, { checked, raw: change.raw, lines: change.lines, number });
         return true;
@@ -473,7 +521,11 @@ export async function confirmValues(schema: TableSchema, found: (Reading | null)
       // Two unknown columns can need their labels at the same time.
       for (const part of [answered, answered.filter(({ target }) => target.child)]) {
         let all: Change = { raw: item.raw, lines: item.lines };
-        for (const { target, look } of part) if (targetsOf(schema, item).some(({ path }) => path === target.path)) all = settle(target, look, item, pages, all, forms).at(-1) ?? all;
+        for (const { target, look } of part) if (targetsOf(schema, item).some(({ path }) => path === target.path)) {
+          const changes = settle(target, look, item, pages, all, forms);
+          const next = changes.findLast(change => !change.proofs) ?? changes.at(-1);
+          if (next) all = { ...all, ...next, proofs: [...(all.proofs ?? []), ...(next.proofs ?? [])] };
+        }
         if ((all.lines !== item.lines || all.raw !== item.raw || all.number) && keep(all)) break;
       }
       for (const { target, look } of answered) if (targetsOf(schema, item).some(({ path }) => path === target.path)) settle(target, look, item, pages, { raw: item.raw, lines: item.lines }, forms).some(keep);

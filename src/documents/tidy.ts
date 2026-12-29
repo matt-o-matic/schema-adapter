@@ -5,9 +5,12 @@ import type { TableSchema } from '../types.js';
 import type { Line } from './pages.js';
 import type { RawRecord } from './verify.js';
 
-const PAGE_NUMBER = /^\W*page\W*\d+\s*(?:of|\/)\s*\d+\W*$/i;
+const PAGE_NUMBER = /^\W*page\W*\d+\s*(?:of|\/)\s*\d+\W*$|^\W*\d{1,3}\s+of\s+\d{1,3}\W*$/i;
+/** "1 of 3" as OCR reads it: "lof3", "20f3", "1 0f 3". */
+const MISREAD_PAGE_NUMBER = /^\W*(?:page\W*)?[\dlI|]{1,3}\s*[o0]\s?f\s*[\dlI|]{1,3}\W*$/i;
+const isPageNumber = ({ text, fromImage }: Line): boolean => PAGE_NUMBER.test(text) || Boolean(fromImage && MISREAD_PAGE_NUMBER.test(text));
 /** Leaves out the lines that hold only a page number, such as "Page 1 of 2", and the column of row numbers. A quantity and its unit get their own cells. */
-export const tidyLines = (lines: Line[]): Line[] => withoutRowNumbers(withUnitsApart(withOneSign(withoutRates(lines.filter(line => !PAGE_NUMBER.test(line.text))))));
+export const tidyLines = (lines: Line[]): Line[] => withoutRowNumbers(withUnitsApart(withOneSign(withoutRates(lines.filter(line => !isPageNumber(line))))));
 
 /** OCR reads "VAT 6%" as "VAT €%". This is not an amount in euros. */
 const withoutRates = (lines: Line[]): Line[] => lines.map(line => {
@@ -48,11 +51,19 @@ function withOneSign(lines: Line[]): Line[] {
 /** How many lines a name in a narrow column can have. */
 const NAME_LINES = 3;
 
+const CONTACT = /[\s,;]+(?:c\/o|care\s+of|attn|attention|att|fao)\b[\s.:].*$/isu;
+/** "Ferris Logistics Inc c/o Dana Wells" is the name of a company and of the person who gets the letter. The field takes the company. */
+export function withoutContacts(schema: TableSchema, raw: RawRecord): RawRecord {
+  const parties = schema.columns.filter(column => column.type === 'string' && conceptOf([column.name, ...(column.aliases ?? [])], 'party')).map(({ name }) => name);
+  if (!parties.some(name => raw.fields[name]?.some(({ value }) => value && CONTACT.test(value)))) return raw;
+  return { ...raw, fields: Object.fromEntries(Object.entries(raw.fields).map(([name, items]) => [name, parties.includes(name) ? items.map(item => item.value ? { ...item, value: item.value.replace(CONTACT, '') || item.value } : item) : items])) };
+}
+
 /** The names without the words that have a digit: "Labour, 2 technicians" is "labourtechnicians". */
 const wordsOnly = (text: string): string => bare(text.split(/\s+/).filter(word => !/\d/.test(word)).join(' '));
 
 /**
- * Gives the names of line items their printed commas and numbers. A model can write "2 in. box" for the printed "2 in, box", because
+ * Gives the names of line items their printed commas, hyphens and numbers. A model can write "2 in. box" for the printed "2 in, box", because
  * that is the usual form, or "Labour, technicians" for "Labour, 2 technicians". The lines show what is printed.
  */
 export function withPrintedNames(schema: TableSchema, raw: RawRecord, lines: Line[]): RawRecord {
@@ -89,10 +100,13 @@ export function withPrintedNames(schema: TableSchema, raw: RawRecord, lines: Lin
       if (complete && !/\d/.test(words[0]!) && !/\d/.test(words.at(-1)!)) cells.set(row, { ...(cells.get(row) ?? row.cells), [name]: complete });
       continue;
     }
-    if (!/[.;](?=\s|$)/.test(value)) continue;
+    if (!/[.;](?=\s|$)|[–—]/.test(value)) continue;
     // The place of a sign is the number of letters and digits in front of it, because OCR can lose a space.
-    const commas = new Set([...own.matchAll(/,/g)].map(({ index }) => bare(own.slice(0, index)).length));
+    const placesOf = (sign: RegExp): Set<number> => new Set([...own.matchAll(sign)].map(({ index }) => bare(own.slice(0, index)).length));
+    const [commas, hyphens] = [placesOf(/,/g), placesOf(/-/g)];
     const text = value.replace(/[.;](?=\s)/g, (sign, at: number) => commas.has(bare(value.slice(0, at)).length) ? ',' : sign)
+      // The model writes "0–100 psi" for the printed "0-100 psi".
+      .replace(/[–—]/g, (sign, at: number) => hyphens.has(bare(value.slice(0, at)).length) ? '-' : sign)
       // Dirt behind a name can look like a period.
       .replace(/(?<=\p{L}{3})\.\s*$/u, sign => /\.\s*$/.test(own) ? sign : '');
     cells.set(row, { ...(cells.get(row) ?? row.cells), [name]: text });

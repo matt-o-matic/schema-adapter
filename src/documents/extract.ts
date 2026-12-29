@@ -16,7 +16,7 @@ import { isAddress } from './parties.js';
 import { lookAgain, useUsualSpelling, type Reading } from './second-look.js';
 import { clearTerms, dateOrders } from './settle.js';
 import { areScansOfOne, pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
-import { tidyLines, withPrintedNames } from './tidy.js';
+import { tidyLines, withoutContacts, withPrintedNames } from './tidy.js';
 import { enlarged } from './transcript.js';
 import { checkRecord, type Assume, type CheckedRecord, type Cited, type CitedRow, type RawRecord, type RecordReview, type TotalResult, type ValueSource } from './verify.js';
 
@@ -263,7 +263,7 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
         clearTerms(schema, checked, within);
         return checked;
       };
-      const values = withPrintedNames(schema, raw, lines);
+      const values = withPrintedNames(schema, withoutContacts(schema, raw), lines);
       found[index] = { record, raw: values, numbers, lines, check, checked: check(assume, lines, values) };
     } catch (error) {
       if (!(error instanceof AdapterError) || error.code === 'ABORTED') throw error;

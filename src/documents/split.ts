@@ -70,8 +70,13 @@ const OWN_NUMBER = ['invoice', 'quote', 'receipt'];
 const normal = (number: string): string => number.replace(/^#\s*/, '').replace(/\s+/g, '').toUpperCase();
 export const pageText = (lines: Line[]): string => lines.map(line => `${line.id}: ${line.segments.map(segment => segment.text).join('\t')}`).join('\n');
 
-/** The numbers that code finds next to a document number label. */
-const labeledNumbers = (lines: Line[]): string[] => [...new Set(codeSpots(lines, OWN_NUMBER).map(spot => normal(spot.text)))];
+/** The numbers that code finds next to a document number label. On a page with an invoice number, "Quote ref. Q-4601" is a reference. */
+function ownNumbers(lines: Line[]): Spot[] {
+  const spots = codeSpots(lines, OWN_NUMBER);
+  const invoices = new Set(spots.filter(({ concept }) => concept === 'invoice').map(({ line }) => line.page));
+  return spots.filter(({ concept, line }) => concept !== 'quote' || !invoices.has(line.page));
+}
+const labeledNumbers = (lines: Line[]): string[] => [...new Set(ownNumbers(lines).map(spot => normal(spot.text)))];
 /** True for the header of an item table. "Items, Total" above two numbers is a summary and not an item table. */
 function itemHeader(lines: Line[], index: number): boolean {
   const header = tableHeader(lines[index]!);
@@ -149,6 +154,9 @@ const positionIn = (text: string, image: boolean): { n: number; of: number | nul
     return `${lead}${+page > +of && page.endsWith('0') ? page.slice(0, -1) : page} of ${of}`;
   }) : text);
 
+/** True for "5015" and "lots" as the readings of "5 of 5" and "1 of 5". The other pages of the document must show which page this one is. */
+const looksLikePage = (text: string, { n, of }: { n: number; of: number }): boolean => new RegExp(`^${n}0[FT1]${of}$`).test(shape(text.replace(/[^\p{L}\p{N}]/gu, '')));
+
 /** Dirt behind a number can look like a bracket: "5)" for "5". Two brackets make an amount negative. */
 const withoutBracket = (word: string): string => /^\(/.test(word) === /\)$/.test(word) ? word : word.replace(/^\(|\)$/g, '');
 /** The words with a digit, without the digits that OCR can misread. An amount keeps its digits, and each word keeps its letters and signs, such as "₩45.00". */
@@ -188,7 +196,10 @@ const DAMAGED = /\d[.,]?[%&*?!{}[\]|~^_=+<>@"\\]+[.,]?\d/;
 export function areScansOfOne(a: Line[], b: Line[], values: string[]): boolean {
   if (!a[0]?.fromImage || !b[0]?.fromImage || a.length !== b.length) return false;
   const proven = new Set(values.flatMap(value => value.split(/\s+/)));
-  const same = (word: string, wanted: string): boolean => (proven.has(word) || proven.has(wanted)) && (looksSame(word, wanted) || ((DAMAGED.test(word) || DAMAGED.test(wanted)) && distance(word, wanted, 2) <= 2));
+  // "5 1b" and "5 Ib" are two readings of the value "5 lb".
+  const shapes = new Set([...proven].map(shape));
+  const misreadBoth = (word: string, wanted: string): boolean => shapes.has(shape(word)) && shape(word) === shape(wanted);
+  const same = (word: string, wanted: string): boolean => misreadBoth(word, wanted) || (proven.has(word) || proven.has(wanted)) && (looksSame(word, wanted) || ((DAMAGED.test(word) || DAMAGED.test(wanted)) && distance(word, wanted, 2) <= 2));
   const other = b.map((line, index) => {
     const [words, wanted] = [line.text.split(/\s+/), a[index]!.text.split(/\s+/)];
     return words.length !== wanted.length ? line : { ...line, text: words.map((word, at) => same(word, wanted[at]!) ? wanted[at]! : word).join('  ') };
@@ -215,7 +226,7 @@ function secondStart(lines: Line[]): boolean {
 /** One value printed twice on one line under the same label shows two documents next to each other. */
 function repeatsOnLine(lines: Line[]): boolean {
   const seen = new Map<string, Set<string>>();
-  for (const spot of [...moneySpots(lines).filter(item => item.concept === 'total' || item.concept === 'subtotal'), ...codeSpots(lines, OWN_NUMBER)]) {
+  for (const spot of [...moneySpots(lines).filter(item => item.concept === 'total' || item.concept === 'subtotal'), ...ownNumbers(lines)]) {
     const key = `${spot.line.id}:${spot.concept}`;
     seen.set(key, (seen.get(key) ?? new Set()).add(`${spot.segment}`));
   }
@@ -311,7 +322,7 @@ function segmentsOf(page: Page, answer: Answer['pages'][number]): Segment[] {
     const claimed = item.number && normal(item.number);
     const printed = claimed && lines.some(line => normal(line.text).includes(claimed)) ? claimed : null;
     // "1316869" is the reading of OCR for "I316869", and the model sees the shape of the letter.
-    const read = page.images && claimed && own.length === 1 ? codeSpots(lines, OWN_NUMBER).map(spot => spot.text) : [];
+    const read = page.images && claimed && own.length === 1 ? ownNumbers(lines).map(spot => spot.text) : [];
     const similar = read.some(text => looksSame(claimed!, text) || hasExtraLetter(claimed!, text.replace(/\s+/g, '')));
     const number = printed ?? (own.length === 1 && !similar ? own[0]! : null) ?? (page.images ? claimed : null) ?? null;
     const position = lines.flatMap(line => line.segments).map(segment => positionIn(segment.text, Boolean(page.images))).find(Boolean) ?? null;
@@ -439,6 +450,9 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
     const positions = record.segments.map(segment => segment.position);
     if (positions.every(Boolean) && record.segments.length > 1) record.segments.sort((a, b) => a.position!.n - b.position!.n);
     const of = positions.find(position => position?.of)?.of;
+    if (of && positions.every((position, index) => !position || (position.n === index + 1 && position.of === of))) record.segments.forEach((segment, index) => {
+      if (!segment.position && segment.image && segment.lines.some(line => line.segments.length === 1 && looksLikePage(line.text, { n: index + 1, of }))) positions[index] = segment.position = { n: index + 1, of };
+    });
     const have = new Set(positions.map(position => position?.n));
     if (of) {
       const missing = Array.from({ length: of }, (_, index) => index + 1).filter(number => !have.has(number));
@@ -447,7 +461,7 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
     const image = record.segments.some(segment => segment.image);
     // OCR can read another letter, or one too many: "Al861" is "A1861", and "Al1872" is "A1872".
     const same = (text: string): boolean => image && Boolean(record.number) && (looksSame(record.number!, text) || hasExtraLetter(record.number!, text.replace(/\s+/g, '')));
-    const labeled = [...new Set(codeSpots(textOf(record), OWN_NUMBER).map(spot => same(spot.text) ? record.number! : oneForm(normal(spot.text), image)))];
+    const labeled = [...new Set(ownNumbers(textOf(record)).map(spot => same(spot.text) ? record.number! : oneForm(normal(spot.text), image)))];
     // OCR reads dirt behind the title as "Invoice 3".
     const own = image && record.number && record.number.length > 3 && labeled.includes(record.number) ? labeled.filter(number => number.length > 2) : labeled;
     if (own.length > 1 && !record.segments.some(segment => segment.unclear)) flag(record, 'several-documents', `The record has several document numbers: ${own.slice(0, 5).join(', ')}.`);

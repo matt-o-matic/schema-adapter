@@ -80,6 +80,7 @@ const NO_AMOUNT = /\b(?:tax|vat|gst|hst|pst|qst)\s+(?:invoice|receipt|bill|no|nu
 const PAYING = new Set(['please', 'kindly', 'pay', 'payment', 'payments', 'payable', 'due', 'is', 'are', 'this', 'the', 'your', 'invoice', 'bill', 'account', 'amount', 'balance', 'total', 'in', 'full', 'settle']);
 /** The first word of a phrase that makes another amount out of a total, such as "per month" and "excl. tax". */
 const CHANGES_TOTAL = /^\W*(?:[-+]|(?:per|each|every|excl?\w*|before|without|not|un\w+|past|overdue|plus|less|minus|part\w*|deposit|month\w*|week\w*|year\w*|annual\w*|[ymq]td)\b)/i;
+const PAY_TO = /\b(?:payable|paid|payments?|pay|remit\w*|cheques?|checks?)\b.{0,20}\bto\b/i;
 /** What a form prints in the cell behind a total. */
 const HARMLESS_NEXT = /\b(?:signatures?|received\s+by|e\s?&\s?oe?|unpaid|overdue|past\s+due|credit\s+terms?|not\s+an?\s+(?:tax\s+)?(?:invoice|receipt))(?!\p{L})/giu;
 /** "E.S.T." without its dots. "p.m." stays. */
@@ -92,8 +93,11 @@ const isDate = (column: SchemaColumn): boolean => column.type === 'date' || colu
 const CLEAR = 3, WEAK = -8;
 /** `proven` if quantity times price is the amount and the forms of the numbers show which one is which, and `fits` if they do not. */
 type Proof = 'none' | 'fits' | 'differs' | 'proven';
+/** "7.5" hours between amounts such as "494,00". The arithmetic of the row must show that this is the quantity. */
+const plainQuantity = (number: string): string | null => /^\d{1,4}[.,]\d{1,2}$/.test(number) ? number.replace(',', '.') : null;
 /** True if a value stands in the column that the proven rows show for this concept. */
 type Shown = (place: Place, concept: 'quantity' | 'price') => boolean;
+const NUMERIC_CELLS = ['quantity', 'price', 'amount'];
 interface Place { index: number; segment: number; start: number; end: number; /** A name over several lines. */ joined?: { text: string; cells: Array<{ index: number; segment: number }> } }
 
 /** The day of a printed date, as 2026-03-31. It fails if the date can have two meanings. */
@@ -231,7 +235,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       return otherAmount(label ? `${label.lead.trim().split(/\s+/).slice(-3).join(' ')}  ${label.rest}` : before) ?? otherAmount(behind, true) ?? [shortNext, ...under].filter(text => !/\d/.test(text) && text.split(/\s+/).length <= 3).map(text => otherAmount(text, true)).find(Boolean) ?? null;
     }
     // In the cells of the label and the amount, each word must be known. In the cells next to them, only a few words count.
-    const around = label ? `${label.concept === 'rounding' ? label.lead.replace(/\bafter\W*$/i, ' ') : label.lead}  ${label.rest}` : before;
+    // "Net to pay" is the final amount.
+    const lead = label?.concept === 'rounding' ? label.lead.replace(/\bafter\W*$/i, ' ') : label?.concept === 'due' ? label.lead.replace(/\bnet\s*$/i, ' ') : label?.lead;
+    const around = label ? `${lead}  ${label.rest}` : before;
     const cell = label ? lines[label.index]!.segments[label.segment]! : null;
     const left = label && label.index === index && !label.lead.trim() ? lines[index]!.segments[label.segment - 1]?.text ?? '' : '';
     const heading = cell && lines[label!.index - 1] && !/\d/.test(lines[label!.index - 1]!.text) && !headers.has(label!.index - 1) ? cellsAt(lines, label!.index - 1, cell, line.page) : [];
@@ -380,11 +386,33 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       while (span.end + 1 < limit && span.end - span.start < 3 && lines[span.end + 1]!.page === lines[span.start]!.page
         && !lines[span.end + 1]!.segments.some(({ text }) => amountsIn(text).some(amount => amount.money) || labelIn(text, 'money'))) span.end += 1;
     });
+    // The model can cite the first line of a long description only. The words of the next line show that it belongs to it.
+    const described = child.columns.find(item => cellConcept(item) === 'description');
+    if (described) spans.forEach((span, index) => {
+      const text = normalizeName(rows[index]!.cells[described.name] ?? '');
+      if (!span || !text) return;
+      const limit = spans.slice(index + 1).find(Boolean)?.start ?? lines.length;
+      for (let next = lines[span.end + 1]; next && span.end + 1 < limit && next.page === lines[span.end]!.page && next.segments.length === 1; next = lines[span.end + 1]) {
+        const rest = normalizeName(next.text);
+        if (!rest || !text.endsWith(` ${rest}`) || normalizeName(lines[span.end]!.text).includes(rest) || headers.has(span.end + 1)) break;
+        span.end += 1;
+      }
+    });
     const mixed = spans.map((span, index) => Boolean(span) && spans.some((other, at) => at !== index && other && other.start <= span!.end && other.end >= span!.start));
     const disordered = spans.map((span, index) => Boolean(span) && spans.slice(0, index).some(other => other && other.start > span!.start));
 
     const proofs = rows.map((row, position) => { const span = spans[position]; return span ? provenByMath(child, row, all.slice(span.start, span.end + 1)) : 'none'; });
-    const shown = columnsOf(child, rows.flatMap((row, position) => proofs[position] === 'proven' ? [{ row, within: all.slice(spans[position]!.start, spans[position]!.end + 1) }] : []));
+    const provenRows = rows.flatMap((row, position) => proofs[position] === 'proven' ? [{ row, within: all.slice(spans[position]!.start, spans[position]!.end + 1) }] : []);
+    const pageOfRow = ({ within }: { within: number[] }): number => lines[within[0]!]!.page;
+    const columns = new Map([...new Set(provenRows.map(pageOfRow))].map(page => [page, columnsOf(child, provenRows.filter(item => pageOfRow(item) === page))]));
+    const everywhere = columnsOf(child, provenRows);
+    const corrected = new Map<Header[], Header[]>();
+    /** The header of a row, with the meaning of the numeric columns that the rows below it prove. */
+    const headerOfRow = (index: number): Header[] | undefined => {
+      const header = headerAbove(index);
+      if (header && !corrected.has(header)) corrected.set(header, provenHeader(child, header, provenRows.filter(({ within }) => headerAbove(within[0]!) === header)));
+      return header && corrected.get(header);
+    };
     children[child.name] = rows.map((row, position) => {
       const span = spans[position]!;
       const at = `${child.name}[${position}]`;
@@ -397,7 +425,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const within = span ? all.slice(span.start, span.end + 1) : [];
       const proof = proofs[position]!;
       const proven = proof === 'proven';
-      const header = span ? headerAbove(span.start) : undefined;
+      const shown = (span && columns.get(lines[span.start]!.page)) ?? everywhere;
+      const header = span ? headerOfRow(span.start) : undefined;
       for (const column of child.columns) {
         const path = `${at}.${column.name}`;
         const value = row.cells[column.name] ?? null;
@@ -472,10 +501,11 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   }
 
   /** The header that is nearest to the value. */
-  function columnAt(item: { index: number; segment: number }, header: Header[]): string {
+  function columnAt(item: { index: number; segment: number }, header: Header[]): string { return cellAt(item, header).concept; }
+  function cellAt(item: { index: number; segment: number }, header: Header[]): Header {
     const own = lines[item.index]!.segments[item.segment]!;
     const distance = (cell: { x0: number; x1: number }): number => Math.max(0, cell.x0 - own.x1, own.x0 - cell.x1) + Math.abs(cell.x0 + cell.x1 - own.x0 - own.x1) / 1000;
-    return [...header].sort((a, b) => distance(a) - distance(b))[0]!.concept;
+    return [...header].sort((a, b) => distance(a) - distance(b))[0]!;
   }
 
   function provenByMath(child: ChildSchema, row: CitedRow, within: number[]): Proof {
@@ -483,7 +513,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const column = child.columns.find(item => isNumeric(item) && cellConcept(item) === concept);
       const text = column && row.cells[column.name];
       const [amount, ...others] = text ? amountsIn(text) : [];
-      const plain = amount && !others.length ? plainNumber(amount.number, mark) : null;
+      const plain = amount && !others.length ? plainNumber(amount.number, mark) ?? (concept === 'quantity' ? plainQuantity(amount.number) : null) : null;
       return plain === null ? null : { value: Number(plain) * (amount!.negative ? -1 : 1), money: amount!.money, printed: find(text!, 'money', within).length > 0 };
     };
     const [quantity, price, amount] = [part('quantity'), part('price'), part('amount')];
@@ -508,6 +538,27 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     if (!quantity || !price || (quantity.x0 <= price.x1 && quantity.x1 >= price.x0)) return null;
     const meets = (range: { x0: number; x1: number }, { index, segment }: Place): boolean => { const { x0, x1 } = lines[index]!.segments[segment]!; return x0 <= range.x1 && x1 >= range.x0; };
     return (place, concept) => meets(concept === 'price' ? price : quantity, place) && !meets(concept === 'price' ? quantity : price, place);
+  }
+
+  /**
+   * A header with the meaning of its numeric columns from the rows that prove themselves. "# Units, Unit fee, Cost" above
+   * "6, 271.00, 1,626.00" is a quantity, a price and an amount. A column for a discount or a tax keeps its meaning.
+   */
+  function provenHeader(child: ChildSchema, header: Header[], proven: { row: CitedRow; within: number[] }[]): Header[] {
+    const votes = new Map<Header, Set<string>>();
+    for (const { row, within } of proven) {
+      const cells = NUMERIC_CELLS.map(concept => {
+        const places = find(row.cells[child.columns.find(item => isNumeric(item) && cellConcept(item) === concept)!.name]!, 'money', within);
+        return places.length === 1 ? cellAt(places[0]!, header) : null;
+      });
+      // With a quantity of 1, the price and the amount are equal and show nothing.
+      if (cells.includes(null) || new Set(cells).size < cells.length) continue;
+      cells.forEach((cell, at) => votes.set(cell!, (votes.get(cell!) ?? new Set()).add(NUMERIC_CELLS[at]!)));
+    }
+    return header.map(cell => {
+      const [concept, other] = votes.get(cell) ?? [];
+      return concept && !other && [...NUMERIC_CELLS, 'unit', 'unknown'].includes(cell.concept) ? { ...cell, concept } : cell;
+    });
   }
 
   /** Only a price that is printed with more than two decimals can be rounded, by half of its last digit. */
@@ -538,7 +589,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       if (!place && !inOrder) { add(path, readable(lines[within[0]!]!.page) ? 'not-found' : 'not-readable', 'The text is not printed like this in the document.', value); return null; }
       if (place) {
         const own = lines[place.index]!.segments[place.segment]!.text;
-        const [before, after] = [own.slice(0, place.start), own.slice(place.end)];
+        let [before, after] = [own.slice(0, place.start), own.slice(place.end)];
+        // OCR can join the column of the days with the names: "30 September 2025 Cedar fence panel".
+        for (const { text: day } of datesIn(before)) before = before.replace(day, ' ');
         // A count in front and a price behind are not a part of the text.
         if (/\p{L}{2,}/u.test(before.replace(/^\W*\d+\s*(?:x|ea|pcs?)\b/iu, '')) || /\p{L}{2,}/u.test(after.replace(/\b(?:USD|EUR|GBP|CAD|AUD)\b/g, ''))) {
           if (concept === 'description') { add(path, 'partial-text', 'The value is only a part of the printed text.', value); return null; }
@@ -587,7 +640,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     try {
       const text = lines[place.index]!.segments[place.segment]!.text;
       if (kind === 'money' && signApart(place, amountsIn(text).find(item => item.start === place.start)!, header)) throw new ConversionError('The amount has a sign or a credit mark that stands apart', value);
-      const plain = kind === 'date' ? dateText(column, place, value) : convertAmount(amountsIn(text).find(item => item.start === place.start)!);
+      const amount = kind === 'money' ? amountsIn(text).find(item => item.start === place.start)! : null;
+      const plain = !amount ? dateText(column, place, value) : (concept === 'quantity' && proven && plainNumber(amount.number, mark) === null ? plainQuantity(amount.number) : null) ?? convertAmount(amount);
       const result = convert(column, plain, path, value);
       if (result) { cite(place, path); usedAmounts.add(`${place.index}:${place.segment}:${place.start}`); sources[path] = sourceOf(place); }
       return result;
@@ -680,6 +734,29 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     return key(a) === key(b);
   }
 
+  /**
+   * "Taxable amount 200.00" is the subtotal if it is the sum of the items, and the total is this amount with the tax or the shipping.
+   * The model can leave it out, because the document does not call it a subtotal.
+   */
+  function sumOfItems(sums: TotalResult[]): void {
+    const column = schema.columns.find(item => isNumeric(item) && conceptOf([item.name, ...(item.aliases ?? [])], 'money') === 'subtotal');
+    const [child, name] = sums.find(({ ok, sum }) => ok && sum.length > 1 && sum[0]!.includes('.'))?.sum[0]!.split('.') ?? [];
+    if (!column || !child || data[column.name] !== null || review.some(entry => entry.path === column.name)) return;
+    const items = cents(children[child]!.reduce((sum, row) => sum + Number(row[name!] ?? 0), 0));
+    const taken = new Set([...cited.keys()].map(key => Number(key.split(':')[0])));
+    for (let index = Math.max(...usedLines, -1) + 1; index < lines.length; index++) {
+      const amounts = lines[index]!.segments.flatMap(({ text }) => amountsIn(text));
+      if (amounts.length !== 1 || taken.has(index) || !hasWords(lines[index]!.segments[0]!.text)) continue;
+      const plain = plainNumber(amounts[0]!.number, mark);
+      if (plain === null || amounts[0]!.negative || !near(Number(plain), items)) continue;
+      const result = convert(column, plain, column.name, amounts[0]!.text);
+      if (!result) return;
+      data[column.name] = result.value;
+      sources[column.name] = sourceOf({ index, segment: 0, start: 0, end: 0 });
+      return;
+    }
+  }
+
   /** "Balance Due" or "Balance" if the document has no total and no amount due. */
   function onlyBalance(): Spot | undefined {
     const balances = money.filter(spot => spot.concept === 'balance' && /[1-9]/.test(spot.text));
@@ -746,7 +823,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     // "Balance Due 45.00" is the total of a receipt that shows no other total, and it has the same rules as "Amount Due".
     const balance = concept === 'total' ? onlyBalance() : undefined;
     const labeled = places.map(place => {
-      const label = labelFor(outside, place.index, place.segment, place.start, kind);
+      const found = labelAt(outside, place.index, place.segment, place.start, kind);
+      // "Make checks payable to Alder Electric" names one company, and not the one on the next line.
+      const label = found && kind === 'party' && found.index !== place.index && /\p{L}/u.test(found.rest) && PAY_TO.test(found.text) ? null : found?.concept ?? null;
       return { place, label: label === 'balance' && balance && sameValue(balance.text, value, kind) ? 'due' : concept === 'total' && label === 'subtotal' && isLastNet(place) ? 'total' : label };
     });
     let place = places[0]!, amountOf: number | null = null;
@@ -899,7 +978,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const labeled = (item: Place): boolean => {
         const { text } = lines[item.index]!.segments[item.segment]!;
         const before = normalizeName(text.slice(0, item.start)).split(' ').filter(word => word && word !== 'of');
-        return before.length > 0 && before.every(word => label.has(word) || label.has(`${word}s`) || (label.has('terms') && PAYING.has(word))) && !/[\p{L}\p{N}]/u.test(text.slice(item.end));
+        // "Settlement terms Net 60"
+        const named = label.has('terms') && before.length < 4 && /^(?:terms?|conditions)$/.test(before.at(-1) ?? '');
+        return before.length > 0 && (named || before.every(word => label.has(word) || label.has(`${word}s`) || (label.has('terms') && PAYING.has(word)))) && !/[\p{L}\p{N}]/u.test(text.slice(item.end));
       };
       const whole = places.find(item => complete(item, kind) || labeled(item));
       if (!whole) return refuse('partial-text', 'The value is only a part of the printed text.');
@@ -1119,8 +1200,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     if (foreign.length) add(null, 'currency', `The amounts are in ${foreign.join(', ')}, and the schema has no currency column.`);
   }
 
-  // "Value of Goods 3,600.00" below the items is the subtotal if it passed as one, and not a missed item.
-  const summed = new Set([...cited].filter(([, paths]) => paths.some(path => conceptOf([path], 'money') === 'subtotal' && data[path] !== null)).map(([key]) => Number(key.split(':')[0])));
+  // "Value of Goods 3,600.00" below the items is the subtotal if it passed as one, and not a missed item. The total is not an item too.
+  const summed = new Set([...cited].filter(([, paths]) => paths.some(path => ['subtotal', 'total'].includes(conceptOf([path], 'money') ?? '') && data[path] !== null)).map(([key]) => Number(key.split(':')[0])));
   for (let at = review.length - 1; at >= 0; at--) if (unusedAmounts.has(review[at]!) && summed.has(unusedAmounts.get(review[at]!)!)) review.splice(at, 1);
   // Two fields cannot come from one printed value.
   for (const [key, paths] of cited) {
@@ -1154,6 +1235,13 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   groups(schema.requireOneOf, data, null, name => review.some(entry => entry.path === name));
   for (const child of schema.children ?? []) children[child.name]!.forEach((row, index) => groups(child.requireOneOf, row, `${child.name}[${index}]`, name => review.some(entry => entry.path === `${child.name}[${index}].${name}`)));
 
+  // If the items add up to the printed subtotal, and the parts to the total, no item is missing. The other amounts mean something else.
+  if (unusedAmounts.size) {
+    const others = review.filter(entry => !unusedAmounts.has(entry));
+    const sums = checkTotals(schema, data, children, others, lines);
+    if (sums.every(({ ok }) => ok) && sums.some(({ sum }) => sum.some(name => name.includes('.')))) review.splice(0, review.length, ...others);
+  }
+  sumOfItems(checkTotals(schema, data, children, review, lines));
   const checks = checkTotals(schema, data, children, review, lines);
   for (const check of checks) if (check.ok === false) {
     // If the readings agree on the total, one of its parts has another meaning. If they agree on all, the document itself does not add up.

@@ -1,4 +1,4 @@
-// Prepares the image of a page for OCR: it takes out gray bands, punch holes and ruled lines, and enlarges small text.
+// Prepares the image of a page for OCR: it takes out gray and dark bands, punch holes and ruled lines, and enlarges small text.
 import sharp from 'sharp';
 
 /** The length of the longer side at which the text of a letter page is large enough for OCR. */
@@ -149,6 +149,65 @@ export function withoutShade(pixels: Uint8Array, width: number, height: number):
   return out ?? pixels;
 }
 
+/** The height and the width of a square of cells that no letter can fill. */
+const SOLID = 5;
+/**
+ * Prints dark letters on white where light letters stand on a dark band, for example the names of the columns. OCR loses such a band
+ * if the page was scanned at an angle. The search starts between two words, where the band is dark over its full height, and follows
+ * the upper and the lower edge in both directions.
+ */
+export function withoutDarkBands(pixels: Uint8Array, width: number, height: number): Uint8Array {
+  const [w, h] = [Math.floor(width / CELL), Math.floor(height / CELL)];
+  if (w < 4 * STROKE || h < 4 * STROKE) return pixels;
+  const paper = commonest(pixels, null);
+  const most = paper * 0.7;
+  const dark = new Uint8Array(w * h).fill(1);
+  for (let y = 0; y < h * CELL; y++) for (let at = Math.floor(y / CELL) * w, place = y * width, end = at + w; at < end; at++, place += CELL) {
+    if (dark[at]) for (let near = place; near < place + CELL; near++) if (pixels[near]! > most) { dark[at] = 0; break; }
+  }
+  const isDark = (x: number, y: number): boolean => x >= 0 && x < w && y >= 0 && y < h && dark[y * w + x] === 1;
+  const seen = new Uint8Array(w * h);
+  let out: Uint8Array | null = null;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (!isDark(x, y) || seen[y * w + x] || isDark(x, y - 1)) continue;
+    let bottom = y;
+    while (isDark(x, bottom + 1)) bottom += 1;
+    const size = bottom - y + 1;
+    if (size < SOLID || size > h / 12 || !Array.from({ length: SOLID }, (_, step) => step).every(step => { for (let row = y + 1; row < bottom; row++) if (!isDark(x + step, row)) return false; return true; })) continue;
+    // Letters do not touch the edges of the band.
+    const edges = new Map<number, [number, number]>([[x, [y, bottom]]]);
+    for (const step of [1, -1]) {
+      let [top, low] = [y, bottom];
+      for (let at = x + step; at >= 0 && at < w; at += step) {
+        const [up, down] = [[-1, 0, 1].find(move => isDark(at, top + move)), [1, 0, -1].find(move => isDark(at, low + move))];
+        if (up === undefined || down === undefined || isDark(at, top + up - 2) || isDark(at, low + down + 2)) break;
+        [top, low] = [top + up, low + down];
+        if (Math.abs(low - top + 1 - size) > 2) break;
+        edges.set(at, [top, low]);
+      }
+    }
+    for (const [at, [top, low]] of edges) for (let row = top; row <= low; row++) seen[row * w + at] = 1;
+    if (edges.size < w / 10) continue;
+    const inside: number[] = [], border: number[] = [], halo: number[] = [];
+    const add = (list: number[], at: number, row: number): void => {
+      if (at >= 0 && at < w && row >= 0 && row < h) for (let line = 0; line < CELL; line++) for (let near = 0; near < CELL; near++) list.push((row * CELL + line) * width + at * CELL + near);
+    };
+    for (const [at, [top, low]] of edges) for (let row = top - 2; row <= low + 2; row++) add(row >= top && row <= low ? inside : row === top - 1 || row === low + 1 ? border : halo, at, row);
+    const [first, last] = [Math.min(...edges.keys()), Math.max(...edges.keys())];
+    for (const [at, side] of [[first, -1], [last, 1]] as const) for (let row = edges.get(at)![0] - 1; row <= edges.get(at)![1] + 1; row++) { add(border, at + side, row); add(halo, at + 2 * side, row); }
+    const base = commonest(pixels, inside), middle = (base + paper) / 2;
+    const light = inside.filter(place => pixels[place]! > middle).length;
+    // Black letters on a gray band are not this case, and a band without letters stays as it is.
+    if (light < inside.length * 0.01 || light > inside.length / 2 || inside.filter(place => pixels[place]! < base * 0.6 - 10).length > light) continue;
+    out ??= Uint8Array.from(pixels);
+    for (const place of inside) out[place] = Math.max(0, Math.min(255, Math.round((paper - pixels[place]!) * 255 / Math.max(1, paper - base))));
+    for (const place of border) out[place] = 255;
+    // The edge of a band is not sharp on a scan.
+    for (const place of halo) if (pixels[place]! > paper / 2) out[place] = 255;
+  }
+  return out ?? pixels;
+}
+
 /** The width of a part of a page for the model. A narrow part is enlarged up to three times. */
 const PART_WIDTH = 1900;
 /** Parts of a page image, one below the other and larger than on the page. A part goes from `top` to `bottom`, over the full width between `left` and `right`. */
@@ -171,7 +230,7 @@ export async function partsOfImage(png: Uint8Array, parts: { left: number; right
 export async function forOcr(png: Uint8Array): Promise<{ image: Uint8Array; scale: number }> {
   const { data, info: { width, height } } = await sharp(png).grayscale().raw().toBuffer({ resolveWithObject: true });
   const scale = Math.max(1, Math.min(MAX_SCALE, GOOD_SIDE / Math.max(width, height)));
-  const clean = sharp(withoutRules(withoutHoles(withoutShade(data, width, height), width, height), width, height), { raw: { width, height, channels: 1 } });
+  const clean = sharp(withoutRules(withoutHoles(withoutShade(withoutDarkBands(data, width, height), width, height), width, height), width, height), { raw: { width, height, channels: 1 } });
   const image = await (scale > 1 ? clean.resize({ width: Math.round(width * scale), kernel: 'cubic' }) : clean).toColourspace('b-w').png({ compressionLevel: 1 }).toBuffer();
   return { image, scale };
 }

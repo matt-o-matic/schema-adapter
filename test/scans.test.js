@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { extractPages } from '../dist/documents/extract.js';
 import { joinReadings, visualLines, wantedWords } from '../dist/documents/reading.js';
-import { partsOfImage, withoutHoles, withoutRules, withoutShade } from '../dist/documents/scan-image.js';
+import { partsOfImage, withoutDarkBands, withoutHoles, withoutRules, withoutShade } from '../dist/documents/scan-image.js';
 import { askAgain, boxesOf } from '../dist/documents/second-look.js';
+import { tableHeader } from '../dist/documents/table-header.js';
 import { extract, invoice, only as record, reasons, start } from './record-helpers.js';
 
 const only = (content, answer) => record(content, answer, { assume: { dollar: 'USD' } });
@@ -535,6 +536,10 @@ test('a copy with one misread letter in a short word is a copy, and another mont
   const answer = { ...facts, issue_date: '3 Mar 2026' };
   const copied = await scan([page, page.replace('Net total', 'Nat total')], [answer, answer], { numbers: ['A-1', 'A-1'] });
   assert.deepEqual(copied.map(record => reasons(record, null)), [[]]);
+  // OCR read "lb" in two wrong ways.
+  const coffee = { ...answer, rows: [{ ...rows[0], description: 'Coffee, 5 lb' }, rows[1]] };
+  const twice = await scan([page.replace('Copper pipe', 'Coffee, 5 1b'), page.replace('Copper pipe', 'Coffee, 5 Ib')], [coffee, coffee], { numbers: ['A-1', 'A-1'] });
+  assert.deepEqual(twice.map(record => record.review), [[]]);
   const other = await scan([page, page.replace('Mar', 'May')], [answer, { ...answer, issue_date: '3 May 2026' }], { numbers: ['A-1', 'A-1'] });
   assert.deepEqual(other.map(record => reasons(record, null)), [['same-number'], ['same-number']]);
 });
@@ -987,4 +992,145 @@ test('savings on an invoice are its discount, if the second look and the sum agr
   const record = await one(page, answer, { look: () => ({ value: '-5.00', label: 'Savings' }) });
   assert.deepEqual([record.data.discount, record.review], [-5, []]);
   assert.ok((await one(page, answer, { look: () => ({ value: '-6.00', label: 'Savings' }) })).review.length > 0);
+});
+
+test('the rows that prove themselves show what the columns with other names hold', async () => {
+  const named = (names, lines = '2 | Copper pipe | 10.00 | 20.00\n3 | Pump seal kit | 5.00 | 15.00') => `${head}\n${names}\n${lines}\nSubtotal | | | 35.00\nTax | | | 3.50\nTotal | | | $38.50`;
+  for (const names of ['# Units | Work done | Unit fee | Cost', 'Goods supplied | Qty Supplied | Price each | Value', 'Scope | Amt Ordered | Rate per Unit | Line Sum']) {
+    const lines = names.startsWith('#') ? undefined : 'Copper pipe | 2 | 10.00 | 20.00\nPump seal kit | 3 | 5.00 | 15.00';
+    const record = await onText(named(names, lines), facts);
+    assert.deepEqual([record.children.lines.map(line => [line.quantity, line.unit_price, line.amount]), record.review], [[[2, 10, 20], [3, 5, 15]], []], names);
+  }
+  // Two names that stand in one cell are two columns.
+  const header = names => tableHeader({ ...lineOf(names, 1, 1), fromImage: false })?.map(({ concept }) => concept);
+  assert.deepEqual(header('Service Date | What we did | Rate per Unit Qty Supplied | Cost'), ['date', 'unknown', 'price', 'quantity', 'amount']);
+  assert.deepEqual(header('Description | Quantity | Unit Price | Amount'), ['description', 'quantity', 'price', 'amount']);
+});
+
+test('a quantity such as 7.5 between amounts with a decimal comma is a quantity if the row proves it', async () => {
+  const page = `${head}\nQuantity | Description | Unit Price | Amount\n7.5 | Copper pipe | 1.010,00 € | 7.575,00 €\n2 | Pump seal kit | 494,00 € | 988,00 €\nTotal | | | 8.563,00 €`;
+  const answer = { ...facts, subtotal: null, tax: null, currency: '€', total: '8.563,00 €', rows: [{ quantity: '7.5', description: 'Copper pipe', unit_price: '1.010,00 €', amount: '7.575,00 €' }, { quantity: '2', description: 'Pump seal kit', unit_price: '494,00 €', amount: '988,00 €' }] };
+  const record = await onText(page, answer);
+  assert.deepEqual([record.children.lines[0].quantity, record.review], [7.5, []]);
+  const wrong = await onText(page.replace('7.5 |', '7.6 |'), { ...answer, rows: [{ ...answer.rows[0], quantity: '7.6' }, answer.rows[1]] });
+  assert.ok(wrong.review.length > 0);
+});
+
+test('light words in a dark band become dark words on white paper', () => {
+  const [width, height] = [1200, 900];
+  const paint = (pixels, tone, x0, y0, x1, y1) => { for (let y = y0; y < y1; y++) pixels.fill(tone, y * width + x0, y * width + x1); };
+  const words = (pixels, tone, top) => { for (let x = 140; x < 1000; x += 24) if (x % 240 < 170) { paint(pixels, tone, x, top, x + 4, top + 22); paint(pixels, tone, x, top + 18, x + 14, top + 22); } };
+  const page = new Uint8Array(width * height).fill(250);
+  paint(page, 40, 100, 200, 1100, 250);
+  words(page, 245, 214);
+  words(page, 20, 414);
+  const out = withoutDarkBands(page, width, height);
+  const at = (x, y) => out[y * width + x];
+  assert.ok(at(141, 220) < 110, `a letter of the band is ${at(141, 220)}`);
+  assert.ok(at(150, 220) > 200, `the band is ${at(150, 220)}`);
+  assert.ok(at(141, 420) < 40 && at(150, 420) > 200, 'dark letters on paper stay');
+  // A page without a band stays as it is.
+  const plain = new Uint8Array(width * height).fill(250);
+  words(plain, 20, 414);
+  assert.deepEqual(withoutDarkBands(plain, width, height), plain);
+});
+
+test('the number of a quote on an invoice is a reference', async () => {
+  for (const line of ['Quote Ref.: Q-4601', 'Quote No. | Q-4601', 'Quotation Number: 4601']) {
+    const page = `${head}\n${line}\n${table}`;
+    assert.deepEqual([line, (await onText(page)).review, (await one(page)).review], [line, [], []]);
+  }
+});
+
+test('other names of the subtotal, the total and the number of an invoice', async () => {
+  const net = await onText(`${head}\n${table.replace('Total | | | $38.50', 'Net to pay | | | $38.50')}`);
+  assert.deepEqual([net.data.total, net.review], [38.5, []]);
+  // The model leaves the subtotal out. The sum of the items shows it.
+  const page = `${head}\n${table.replace('Subtotal', 'Taxable Amount')}`;
+  const left = await onText(page, { ...facts, subtotal: null });
+  assert.deepEqual([left.data.subtotal, left.sources.subtotal?.text.includes('35.00'), left.review], [35, true, []]);
+  const other = await onText(page.replace('| 35.00', '| 34.00'), { ...facts, subtotal: null });
+  assert.equal(other.data.subtotal, null);
+  const look = () => ({ value: '35.00', label: 'Taxable Amount' });
+  assert.deepEqual((await one(page, facts, { look })).review, []);
+});
+
+test('"Reference invoice" is the number of an invoice, and on a credit note it is another document', async () => {
+  const look = () => ({ value: 'A-1501', label: 'Reference Invoice' });
+  const page = `${head.replace('Invoice No: A-1', 'Reference Invoice | A-1501')}\n${table}`, answer = { ...facts, invoice_number: 'A-1501' };
+  const record = await one(page, answer, { look });
+  assert.deepEqual([record.data.invoice_number, record.review], ['A-1501', []]);
+  assert.ok((await one(`Credit Note\n${page}`, answer, { look })).review.length > 0);
+});
+
+test('the customer is not the company that the line above names for the payment, and a contact is not a part of the name', async () => {
+  const page = `${head}\n${table}\nMake checks payable to Alder Electric\nHarbor Hotel`;
+  assert.ok(reasons(await onText(page, { ...facts, customer: 'Harbor Hotel' }), 'customer').includes('no-label'));
+  for (const contact of ['c/o Dana Wells', 'Attn: Dana Wells']) {
+    const record = await onText(`${head}\nBill To\nHarbor Hotel\n${contact}\n${table}`, { ...facts, customer: `Harbor Hotel ${contact}` });
+    assert.deepEqual([record.data.customer, record.review], ['Harbor Hotel', []], contact);
+  }
+});
+
+test('terms of payment behind their label are complete', async () => {
+  const page = line => `${head}\n${line}\n${table}`;
+  const record = await onText(page('Settlement Terms Net 60'), { ...facts, payment_terms: 'Net 60' });
+  assert.deepEqual([record.data.payment_terms, record.review], ['Net 60', []]);
+  assert.ok(reasons(await onText(page('Late charges after Net 60'), { ...facts, payment_terms: 'Net 60' }), 'payment_terms').length > 0);
+});
+
+test('OCR is sure of a wrong amount, and the sum shows the right one', async () => {
+  const page = `${head}\nQuantity | Description | Unit Price | Amount\n15 | Pallet delivery to | 1.00 | 15.00\n | Dayton\n2 | Copper pipe | 10.00 | 20.00\nSubtotal | | | 35.00\nCartage | | | 156.00\nTotal | | | $50.00`;
+  const answer = { ...facts, tax: null, shipping: '15.00', total: '$50.00', rows: [{ quantity: '15', description: 'Pallet delivery to Dayton', unit_price: '1.00', amount: '15.00' }, rows[0]] };
+  const record = await one(page, answer, { look: () => ({ value: '15.00', label: 'Cartage' }) });
+  assert.deepEqual([record.data.shipping, record.children.lines[0].unit_price, record.review], [15, 1, []]);
+  // Without the proof, the difference stays.
+  assert.ok((await one(page.replace('$50.00', '$51.00'), { ...answer, total: '$51.00' }, { look: () => ({ value: '15.00', label: 'Cartage' }) })).review.length > 0);
+  const tax = await one(`${head}\n${table.replace('Tax | | | 3.50', 'G5T | | | 3.50')}`, facts, { look: () => ({ value: '3.50', label: 'GST:' }) });
+  assert.deepEqual([tax.data.tax, tax.review], [3.5, []]);
+});
+
+test('amounts below the items that no field uses are not lost items if all sums agree', async () => {
+  const page = `${head}\n${table.replace('Subtotal', 'Insurance value | | | 12.00\nSubtotal')}`;
+  assert.deepEqual((await onText(page)).review, []);
+  assert.ok((await onText(page.replace('$38.50', '$50.50'), { ...facts, total: '$50.50' })).review.length > 0);
+});
+
+test('a name over several lines is corrected in each of its lines', async () => {
+  const printed = (first, second) => `${head}\nDescription | Quantity | Unit Price | Amount\n${first} | 2 | 10.00 | 20.00\n${second}\nPump seal kit | 3 | 5.00 | 15.00\nSubtotal | | | 35.00\nTax | | | 3.50\nTotal | | | $38.50`;
+  const answer = { ...facts, rows: [{ ...rows[0], description: 'Mortar mix type S, 80 lb' }, rows[1]] };
+  const look = () => ({ value: 'Mortar mix type S, 80 lb', label: 'Description' });
+  for (const [first, second] of [['Mortar mix type S,', '80 1b'], ['Mortar mix type S,', '801b'], ['28 December 2025 Mortar mix type S,', '80 1b']]) {
+    const record = await one(printed(first, second), answer, { look });
+    assert.deepEqual([record.children.lines[0].description, record.review], ['Mortar mix type S, 80 lb', []], `${first} ${second}`);
+  }
+  assert.ok((await one(printed('Mortar mix type S,', '30 1b'), answer, { look })).review.length > 0);
+});
+
+test('a hyphen between two numbers in the name of an item stays', async () => {
+  const page = `${head}\n${table.replace('Copper pipe', 'Pressure gauge 0-100 psi')}`;
+  const record = await one(page, { ...facts, rows: [{ ...rows[0], description: 'Pressure gauge 0–100 psi' }, rows[1]] });
+  assert.deepEqual([record.children.lines[0].description, record.review], ['Pressure gauge 0-100 psi', []]);
+});
+
+test('page numbers that OCR misread are read from the other pages of the document', async () => {
+  const part = (item, page) => `Alder Electric | Invoice No: A-1501\n${item}\n${page}`;
+  const pages = numbers => [`${head.replace('A-1', 'A-1501')}\nQuantity | Description | Unit Price | Amount\n2 | Copper pipe | 10.00 | 20.00\n${numbers[0]}`, part('3 | Pump seal kit | 5.00 | 15.00', numbers[1]), part('Subtotal | | | 35.00\nTax | | | 3.50\nTotal | | | $38.50', numbers[2])];
+  const read = async numbers => (await scan(pages(numbers), [{ ...facts, invoice_number: 'A-1501' }], { numbers: ['A-1501', 'A-1501', 'A-1501'], roles: ['start', 'continues', 'continues'] }))[0];
+  for (const numbers of [['lof3', '20f3', '3 of 3'], ['lots', '2 of 5', '3 of 5'], ['1of3', '2013', '3013']]) {
+    const record = await read(numbers);
+    const flags = record.review.filter(({ reason }) => reason === 'page-missing');
+    assert.equal(flags.length, numbers[1] === '2 of 5' ? 1 : 0, numbers.join(', '));
+    if (flags[0]) assert.match(flags[0].message, /page 4, 5 was/);
+  }
+  assert.ok((await read(['1 of 3', '9013', '3 of 3'])).review.some(({ reason }) => reason === 'page-missing'));
+});
+
+test('a misread quantity is corrected, although another column of the row has the same number', async () => {
+  const page = `${head}\nCode | Description | Quantity | Unit Price | Amount\n1 | Copper pipe | if | 20.00 | 20.00\n2 | Pump seal kit | 3 | 5.00 | 15.00\nTotal | | | | $35.00`;
+  const answer = { ...facts, subtotal: null, tax: null, total: '$35.00', rows: [{ ...rows[0], quantity: '1', unit_price: '20.00' }, rows[1]] };
+  const record = await one(page, answer);
+  assert.deepEqual([record.children.lines[0].quantity, record.review], [1, []]);
+  // The printed quantity is another number.
+  assert.ok((await one(page.replace('| if |', '| 4 |'), answer)).review.length > 0);
 });

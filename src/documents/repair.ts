@@ -155,6 +155,12 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     // Quantity times price is the amount, and OCR read two of the three in the same way. The digits of a number without its separators count too.
     const unread = missing.filter(cell => digitsOf(cell.text).length < 3 || !tokens(index).some(({ text }) => digitsOf(text) === digitsOf(cell.text)));
     const proven = multiplies() && unread.length <= 1 && missing.length <= 2;
+    // OCR read the quantity "1" as "if", and another column of the row has a "1".
+    const count = by('quantity');
+    if (count && multiplies() && !missing.some(cell => cell !== count)) {
+      const below = inColumn(tokens(index), 'quantity', index);
+      if (below && !/\d/.test(below.text) && below.text.length <= Math.max(3, count.text.length + 1)) { change(index, below.segment, below.start, below.end, count.text); return; }
+    }
     // The "5" of "Welding rod, 5 lb" belongs to the name.
     const named = new Set(child.columns.filter(item => !isNumeric(item)).flatMap(column => (row.cells[column.name] ?? '').toLowerCase().split(/\s+/)));
     for (const cell of missing) {
@@ -172,9 +178,14 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     if (close) return close;
     // A quantity of one digit is often read as a letter or a sign, and dirt can make a word of a price.
     if (concept !== 'quantity' && concept !== 'price') return undefined;
-    const header = lines.slice(Math.max(0, index - 60), index).map(tableHeader).findLast(Boolean);
-    const column = header?.find(cell => cell.concept === concept);
-    return column && free.find(token => { const own = out[index]!.segments[token.segment]!; return token.text === own.text.trim() && token.text.length <= Math.max(3, wanted.length + 1) && own.x0 < column.x1 + 12 && own.x1 > column.x0 - 12; });
+    const token = inColumn(free, concept, index);
+    return token && token.text.length <= Math.max(3, wanted.length + 1) ? token : undefined;
+  }
+
+  /** The only word of the cell that stands in this column of the table. */
+  function inColumn(words: Token[], concept: string, index: number): Token | undefined {
+    const column = lines.slice(Math.max(0, index - 60), index).map(tableHeader).findLast(Boolean)?.find(cell => cell.concept === concept);
+    return column && words.find(token => { const own = out[index]!.segments[token.segment]!; return token.text === own.text.trim() && own.x0 < column.x1 + 12 && own.x1 > column.x0 - 12; });
   }
 
   /** Puts the text of the model in the place of the words that OCR read a little differently. */
