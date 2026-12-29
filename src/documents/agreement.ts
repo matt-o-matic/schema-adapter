@@ -300,7 +300,11 @@ export async function compareReadings(schema: TableSchema, found: (Reading | nul
   const settled = new Set<Reading>(), absorbed = new Set<number>();
   const columns = schema.columns.filter(column => !isCurrency(column));
   const vendor = columns.find(column => !isExact(column) && isNamed(column, 'vendor', 'party'))?.name;
+  // More readings cost several times as much as the first one. They are not necessary if the text of OCR and the sums prove every value of it.
+  const isProven = ({ checked, record }: Reading): boolean => !checked.review.length && !record.flags.length
+    && columns.every(column => (checked.data[column.name] ?? null) !== null || !(isDate(column) || isTotal(column) || column.name === vendor));
   await pool(picturesOf(found, pages), concurrency, async ({ page, items }) => {
+    if (items.length === 1 && isProven(items[0]!)) return;
     try {
       const second = await readTranscript(provider, page, schema.columns, { signal, onUsage });
       if (!second.lines.length || (items.length > 1 && second.receipts !== 1)) return;

@@ -60,9 +60,22 @@ test('the first reading gets a small picture in a larger size, and a large pictu
   assert.deepEqual(await firstOf(LARGE), [800, 1600]);
 });
 
-test('a clear receipt gets two readings, and a date that only the model sees gets three', async () => {
-  assert.deepEqual((await read()).calls, ['split', 'first', 'second']);
+test('a receipt gets more readings only if OCR and the sums do not prove the first one', async () => {
+  const clear = await read();
+  assert.deepEqual([clear.calls, clear.open, clear.data.total], [['split', 'first'], [], 16.05]);
+  // OCR did not read the subtotal, and the sums of the second reading prove it.
+  assert.deepEqual((await read({ ocr: without('Subtotal') })).calls, ['split', 'first', 'second']);
+  // Only the model sees the date, so three readings must give it.
   assert.deepEqual((await read({ ocr: without('03/14') })).calls, ['split', 'first', 'second', 'third']);
+  // The first reading leaves out the name.
+  assert.ok((await read({ first: { vendor: null } })).calls.includes('second'));
+});
+
+test('a doubt about the number of receipts in the picture brings a second reading', async () => {
+  const split = [{ role: 'start', first_line: null, first_text: null, number: null, side_by_side: true }];
+  const { calls, open } = await read({ split });
+  assert.deepEqual([calls, open], [['split', 'first', 'second'], []]);
+  assert.ok((await read({ split, receipts: 2 })).review.some(({ reason }) => reason === 'side-by-side'));
 });
 
 test('a digit on which the readings do not agree goes to a person, if OCR and the sums do not show it', async () => {
@@ -77,7 +90,8 @@ test('a digit on which the readings do not agree goes to a person, if OCR and th
 });
 
 test('OCR proves the digit of a date, also if it misread another part of the date', async () => {
-  const other = { issue_date: '03/11/2026' }, seen = text => PAPER.replace('03/14/2026', text);
+  // OCR did not read the name either, so the first reading is not proven.
+  const other = { issue_date: '03/11/2026' }, seen = text => without('Alder').replace('03/14/2026', text);
   const { data, open } = await read({ ocr: seen('03/14/202¢'), first: other });
   assert.deepEqual([data.issue_date, open], ['2026-03-14', []]);
   // The digit is damaged, the text shows the other day, too much is damaged, or the text shows both days.
@@ -114,7 +128,7 @@ test('the sums choose between two totals', async () => {
 
 test('the sums prove a total against two readings and OCR, if one digit differs', async () => {
   const items = 'Alder Kitchen\n12 Mill Road\n03/14/2026 18:20\nSoup | 8.00\nBread | 7.00\nTea | 1.05\nTotal | 16.05\nCash | 16.05\nThank you', none = { subtotal: null, tax: null };
-  const readWith = total => read({ ocr: items.replaceAll('16.05', total), copy: items, first: { ...none, total }, second: none, third: { ...none, total } });
+  const readWith = total => read({ ocr: items.replaceAll('16.05', total).replace('Alder Kitchen', '~ . ='), copy: items, first: { ...none, total }, second: none, third: { ...none, total } });
   const less = await readWith('16.03');
   assert.deepEqual([less.data.total, less.open], [16.05, []]);
   // A larger amount can have a tip in it, so a person decides.
