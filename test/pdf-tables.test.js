@@ -138,10 +138,13 @@ test('rows of two lists between the same lines are not repeated', async () => {
 test('text and lines outside the page are left out', async () => {
   const xs = [50, 130, 330, 400];
   const rows = [['Code', 'Description', 'Price'], ['A1', 'Bucket', '4.00'], ['A2', 'Ladder', '59.00'], ['A3', 'Rope', '12.00']];
-  const marks = [...ruled(xs, range(5, index => 100 + index * 14)), ...rows.flatMap((cells, index) => row(110 + index * 14, xs.map(x => x + 2), cells)),
-    // The page is a part of a larger sheet, with the prices of last year beside this list.
-    ...range(4, index => row(110 + index * 14, [642, 702], index ? [`A${index}`, `${index}.99`] : ['Code', 'Old price'])).flat(), ...ruled([640, 700, 760], range(5, index => 100 + index * 14))];
-  assert.deepEqual(await read(marks), [{ columns: rows[0], rows: rows.slice(1) }]);
+  const list = rows.flatMap((cells, index) => row(110 + index * 14, xs.map(x => x + 2), cells));
+  // The page is a part of a larger sheet, with the prices of last year beside this list.
+  const other = range(4, index => row(110 + index * 14, [642, 702], index ? [`A${index}`, `${index}.99`] : ['Code', 'Old price'])).flat();
+  const ys = range(5, index => 100 + index * 14);
+  assert.deepEqual(await read([...ruled(xs, ys), ...list, ...other, ...ruled([640, 700, 760], ys)]), [{ columns: rows[0], rows: rows.slice(1) }]);
+  // A list without lines is lost, if the lines outside the page count.
+  for (const outside of [[640, 700, 760], [-140, -80, -20]]) assert.deepEqual(await read([...list, ...other, ...ruled(outside, ys)]), [{ columns: rows[0], rows: rows.slice(1) }]);
 });
 
 test('the borders of a header also divide the list below it', async () => {
@@ -176,4 +179,78 @@ test('rows with words for a price and no line between them stay apart', async ()
     ...row(132, xs.map(x => x + 2), ['Coil', '#3 - #8', 'On request']), ...row(146, xs.map(x => x + 2), ['Straight bar', '#3 - #8', 'On request'])];
   const [table] = await read(marks);
   assert.deepEqual(table.rows, [['Plate', '#2', '40.00'], ['Coil', '#3 - #8', 'On request'], ['Straight bar', '#3 - #8', 'On request']]);
+});
+
+test('texts that run far under the next column do not hide that column', async () => {
+  const xs = [40, 90, 180, 330];
+  const marks = [...row(100, xs, ['Code', 'Supplier', 'Brand', 'Price']), ...range(14, index => row(114 + index * 14, xs, [`B${index + 10}`, index % 3 ? 'Hill Farm' : 'Old Valley Trading Company (12)', `Cider ${index + 1}`, `${index + 20}.50`])).flat()];
+  const [table] = await read(marks);
+  assert.deepEqual(table.columns, ['Code', 'Supplier', 'Brand', 'Price']);
+  assert.deepEqual(table.rows.map(cells => cells[2]), range(14, index => `Cider ${index + 1}`));
+});
+
+test('a title in another font is not a part of the row above it', async () => {
+  // The titles stand under the descriptions, as far from the row above as from the row below.
+  const xs = [50, 130, 330];
+  const item = index => [`90${index + 10}`, `Pipe ${index + 1} mm`, `${index + 3}.40`];
+  const marks = [...row(100, xs, ['Code', 'Description', 'Price'])];
+  let y = 100;
+  range(9, index => {
+    if (index % 3 === 0) marks.push(['t', 130, y += 9, `GROUP ${'ABC'[index / 3]}`, 8, true]);
+    marks.push(...row(y += 9, xs, item(index)));
+  });
+  const [table] = await read(marks);
+  assert.deepEqual(table.rows.map(cells => cells.slice(0, 3)), range(9, item));
+});
+
+test('the second line of a description can have another font', async () => {
+  const xs = [50, 130, 330];
+  const marks = [...row(100, xs, ['Code', 'Description', 'Price']), ...range(6, index => [['t', 50, 116 + index * 24, `C${index}`], ['t', 130, 116 + index * 24, `Chair ${index}`, 8, true], ['t', 130, 125 + index * 24, 'oak and leather'], ['t', 330, 116 + index * 24, `${index + 60}.00`]]).flat()];
+  const [table] = await read(marks);
+  assert.deepEqual(table.rows, range(6, index => [`C${index}`, `Chair ${index} oak and leather`, `${index + 60}.00`]));
+});
+
+test('the title and the date of a page are not names of columns', async () => {
+  const xs = [40, 90, 240, 300, 360];
+  const names = ['Code', 'Supplier', 'Age', 'Size', 'Price'];
+  // Every second row has a shaded box behind it.
+  const marks = [['t', 90, 80, 'Quarterly list', 14], ['t', 236, 88, 'May 1, 2026', 10], ...range(5, index => ['b', 36, 105 + index * 28, 380, 14, '0.9']),
+    ...row(100, xs, names), ...range(10, index => row(115 + index * 14, xs, [`D${index}`, `Farm ${index}`, `${index}Y`, '.75L', `${index + 11}.95`])).flat()];
+  assert.deepEqual(await read(marks), [{ columns: names, rows: range(10, index => [`D${index}`, `Farm ${index}`, `${index}Y`, '.75L', `${index + 11}.95`]) }]);
+});
+
+test('columns without borders beside a column with borders stay apart', async () => {
+  const xs = [52, 120, 260, 330, 400];
+  const item = index => [`SB${index + 40}`, `Bumper ${index + 1}`, `$${index + 120}.99`, `$${index + 80}.99`, `${index + 41}%`];
+  // Lines stand around the whole list and around the fourth column only.
+  const marks = [...ruled([50, 325, 390, 440], [100, 100 + 8 * 14]), ...range(8, index => row(110 + index * 14, xs, item(index))).flat()];
+  const [table] = await read(marks);
+  assert.deepEqual(table.rows, range(8, item));
+});
+
+test('items with an empty space between them in one box are rows', async () => {
+  const xs = [40, 200, 300, 400, 520];
+  const item = (y, code, number, size, order) => [...row(y, [202, 302, 402], [code, size, order]), ['t', 202, y + 11, number]];
+  const marks = [...ruled(xs, [80, 100, 240, 360]), ...row(94, xs.slice(0, 4).map(x => x + 2), ['Description', 'Code', 'Size', 'Order']),
+    ['t', 42, 116, 'Fuse, dual sensing'], ...item(116, '7-49-60', '5000770', '8 Amp', 'RT 58C05'), ...item(156, '7-49-61', '5000771', '15 Amp', 'RT 58C08'), ...item(196, '7-49-62', '5000772', '25 Amp', 'RT 58C10'),
+    ['t', 42, 256, 'Fuse, current sensing'], ...item(256, '7-49-65', '5000773', '40 Amp', 'RT 53C12'), ...item(296, '7-49-66', '5000774', '65 Amp', 'RT 53C14')];
+  const [table] = await read(marks);
+  assert.deepEqual(table.rows.map(cells => cells.slice(1, 4)), [['7-49-60 5000770', '8 Amp', 'RT 58C05'], ['7-49-61 5000771', '15 Amp', 'RT 58C08'], ['7-49-62 5000772', '25 Amp', 'RT 58C10'], ['7-49-65 5000773', '40 Amp', 'RT 53C12'], ['7-49-66 5000774', '65 Amp', 'RT 53C14']]);
+});
+
+test('one item with paragraphs in one box stays one row', async () => {
+  const xs = [40, 120, 320, 400];
+  const at = xs.slice(0, 3).map(x => x + 2);
+  const marks = [...ruled(xs, [80, 100, 170, 240]), ...row(94, at, ['Code', 'Description', 'Price']),
+    ...row(112, at, ['PX-10', 'Pump of 10 bar', '80.00']), ['t', 122, 134, 'For garden and pool.'], ['t', 122, 156, 'With a 3-pin plug.'],
+    ...row(182, at, ['PX-20', 'Pump of 20 bar', '95.00']), ['t', 122, 204, 'For wells.'], ['t', 122, 226, 'With a 5-pin plug.']];
+  assert.deepEqual(await read(marks), [{ columns: ['Code', 'Description', 'Price'], rows: [['PX-10', 'Pump of 10 bar For garden and pool. With a 3-pin plug.', '80.00'], ['PX-20', 'Pump of 20 bar For wells. With a 5-pin plug.', '95.00']] }]);
+});
+
+test('a row that is printed two times at the same place is read one time', async () => {
+  const xs = [50, 130, 330, 400];
+  const rows = [['Line', 'Description', 'Price'], ['1', 'Buffer 7.00 20 mL', '20.30'], ['2', 'Beaker 50 mL', '9.42'], ['3', 'Test strips', '12.15']];
+  // The second print of the first record misses some letters.
+  const marks = [...ruled(xs, range(5, index => 100 + index * 14)), ...rows.flatMap((cells, index) => row(110 + index * 14, xs.map(x => x + 2), cells)), ...row(124, xs.map(x => x + 2), ['1', 'B ff', '20 30'])];
+  assert.deepEqual(await read(marks), [{ columns: rows[0], rows: rows.slice(1) }]);
 });

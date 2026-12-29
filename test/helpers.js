@@ -66,7 +66,7 @@ const widthOf = (value, size) => [...value].reduce((sum, char) => sum + (WIDTHS[
 
 /**
  * Draws a PDF. Each page is a list of marks, with y from the top of the page:
- * ['t', x, y, text, size?] is text from the left, ['r', x, y, text, size?] is text that ends at x (digits and points only),
+ * ['t', x, y, text, size?, bold?] is text from the left, ['r', x, y, text, size?] is text that ends at x (digits and points only),
  * ['l', x0, y0, x1, y1] is a line, and ['b', x, y, width, height, gray] is a filled box.
  */
 export function drawPdf(pages, { rotate = 0 } = {}) {
@@ -76,7 +76,7 @@ export function drawPdf(pages, { rotate = 0 } = {}) {
     if (kind === 'l') return `${x} ${height - y} m ${a} ${height - b} l S`;
     if (kind === 'b') return `${c} g ${x} ${height - y - b} ${a} ${b} re f 0 g`;
     const size = b ?? 8;
-    return `BT /F1 ${size} Tf 1 0 0 1 ${kind === 'r' ? x - widthOf(a, size) : x} ${height - y} Tm (${escaped(a)}) Tj ET`;
+    return `BT /F${c ? 2 : 1} ${size} Tf 1 0 0 1 ${kind === 'r' ? x - widthOf(a, size) : x} ${height - y} Tm (${escaped(a)}) Tj ET`;
   };
   const kids = pages.map((_, index) => `${4 + index * 2} 0 R`).join(' ');
   const objects = ['<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Kids[${kids}]/Count ${pages.length}>>`, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>'];
@@ -85,7 +85,7 @@ export function drawPdf(pages, { rotate = 0 } = {}) {
   const box = rotate === 90 ? [height, width] : [width, height];
   pages.forEach((marks, index) => {
     const stream = `0.5 w\n${turn}${marks.map(mark).join('\n')}`;
-    objects.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${box.join(' ')}]/Rotate ${rotate}/Contents ${5 + index * 2} 0 R/Resources<</Font<</F1 3 0 R>>>>>>`, `<</Length ${stream.length}>>stream\n${stream}\nendstream`);
+    objects.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${box.join(' ')}]/Rotate ${rotate}/Contents ${5 + index * 2} 0 R/Resources<</Font<</F1 3 0 R/F2<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>>>>>>>`, `<</Length ${stream.length}>>stream\n${stream}\nendstream`);
   });
   let out = '%PDF-1.4\n';
   const offsets = objects.map((object, index) => { const start = out.length; out += `${index + 1} 0 obj${object}endobj\n`; return start; });

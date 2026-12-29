@@ -108,7 +108,7 @@ npx schema-adapter demo
 | Content | Support |
 |---|---|
 | **Tables** in XLSX, XLSM, CSV, TSV, JSON, DOCX, PPTX, HTML and Markdown | Full. No model is needed. |
-| **Tables** in PDF with text, such as price lists | No model is needed. The reader uses the drawn lines and the places of the text. On 35 pages of 20 public price lists that were not used to adjust it, 95% of the cells and 84% of the column names were right. Compare the rows with the file before you approve a mapping. |
+| **Tables** in PDF with text, such as price lists | No model is needed. The reader uses the drawn lines and the places of the text. Quality depends on the layout. In two tests on public price lists that it had not seen, 95% of the cells were right on 35 pages, and 83% on 21 other pages. [The plan](docs/plan.md#tables-in-pdfs-with-text) has the details. Compare the rows with the file before you approve a mapping. |
 | **Tables** in images (PNG, JPEG, WebP, GIF) and scanned PDFs | Full. Needs a model that reads images. Every value needs a review. |
 | **Receipts, quotes and invoices**, one or many in a file | Needs a model. Code checks every value against the document. A value that fails is null and goes to review. |
 | **Lists**, such as repeated "Name: ..." blocks or steady bullets | Best effort, only in a document without a table. Every value needs a review. An unsteady list gives no rows and a reason. |

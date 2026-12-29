@@ -7,8 +7,8 @@ import { markdownTable } from './convert/office-markdown.js';
 import { findGrids, type Grid, type PageRules, type Rule } from './pdf-rules.js';
 import { alignHeaders } from './tables.js';
 
-export interface TextItem { str: string; transform: number[]; width: number; height: number; hasEOL?: boolean }
-interface Fragment { order: number; text: string; x0: number; x1: number; y: number; h: number; spaced?: boolean }
+export interface TextItem { str: string; transform: number[]; width: number; height: number; hasEOL?: boolean; fontName?: string }
+interface Fragment { order: number; text: string; x0: number; x1: number; y: number; h: number; font: string; spaced?: boolean }
 interface Span { x0: number; x1: number }
 interface Segment extends Span { text: string }
 interface Line { y: number; h: number; fragments: Fragment[]; segments: Segment[] }
@@ -20,6 +20,8 @@ interface Row {
   band?: number;
   /** The last column of a cell that covers more than one. */
   spans?: Map<number, number>;
+  /** The font of the first text in each cell. */
+  fonts?: (string | undefined)[];
 }
 interface Block { rows: Row[]; columns: Span[]; ruled: boolean; lines: Line[]; top: number; bottom: number }
 /** `header` tells if the first row holds the names of the columns, if that is certain. */
@@ -27,6 +29,8 @@ export interface PageTable { top: number; rows: string[][]; orders: Set<number>;
 
 const MIN_TABLE_LINES = 3;
 const MAX_MEAN_CELL_CHARS = 40;
+/** Text of this size next to other text has another role on the page. */
+const LARGER = 1.2;
 /** A title between two parts of a table is short. From longer text only the largest lines are kept. */
 const MAX_LABEL_CHARS = 200;
 
@@ -51,7 +55,7 @@ function toFragments(items: TextItem[]): Fragment[] {
     const kept = withoutLeader(text);
     if (!kept) return;
     const width = (part: string): number => [...part].reduce((sum, char) => sum + (char === '.' || char === ' ' ? 0.27 : 0.5), 0);
-    fragments.push({ order, text: kept, x0: x, x1: x + (item.width || 0) * (kept === text ? 1 : width(kept) / width(text)), y, h });
+    fragments.push({ order, text: kept, x0: x, x1: x + (item.width || 0) * (kept === text ? 1 : width(kept) / width(text)), y, h, font: `${item.fontName ?? ''} ${Math.round(h * 2)}` });
   });
   return settleSmall(fragments);
 }
@@ -120,12 +124,41 @@ function settleSmall(fragments: Fragment[]): Fragment[] {
 /** True if a run of text continues the word before it. */
 const touches = (last: Fragment | Segment, fragment: Fragment, h: number): boolean => !fragment.spaced && fragment.x0 - last.x1 <= h * 0.1 && fragment.x0 - last.x1 > h * -0.5;
 
-/** Text that is too long for its cell can run under the text of the next cell, as in a spreadsheet. It ends where the next text starts. */
+/**
+ * Some programs print a text two times at the same place, for bold letters or by an error. The
+ * second print can miss some letters. Gives each copy with the text that it is a copy of.
+ */
+function findCopies(fragments: Fragment[]): Map<Fragment, Fragment> {
+  const copies = new Map<Fragment, Fragment>();
+  const letters = (text: string): string => text.replace(/\s+/g, '');
+  for (const line of groupLines(fragments)) {
+    let host: Fragment | null = null;
+    for (const fragment of [...line.fragments].sort((a, b) => a.x0 - b.x0 || b.x1 - a.x1 || b.text.length - a.text.length)) {
+      if (host && fragment.x1 <= host.x1 + fragment.h * 0.1 && Math.abs(fragment.h - host.h) < 0.5 && Math.abs(fragment.y - host.y) < fragment.h * 0.1) {
+        const all = letters(host.text), own = letters(fragment.text);
+        let at = 0;
+        for (const char of own) { at = all.indexOf(char, at) + 1; if (!at) break; }
+        if (at) { copies.set(fragment, host); continue; }
+      }
+      if (!host || fragment.x1 > host.x1) host = fragment;
+    }
+  }
+  return copies;
+}
+
+/**
+ * Text that is too long for its cell can run under the text of the next cell, as in a spreadsheet.
+ * It ends where the next text starts. If the next text starts where the texts of other lines start,
+ * that is the start of a column, and the two texts stand apart.
+ */
 function clip(fragments: Fragment[]): Fragment[] {
+  const starts = new Map<number, number>();
+  for (const { x0 } of fragments) starts.set(Math.round(x0), (starts.get(Math.round(x0)) ?? 0) + 1);
+  const startsColumn = (x: number): boolean => [-1, 0, 1].reduce((sum, step) => sum + (starts.get(Math.round(x) + step) ?? 0), 0) >= 4;
   for (const line of groupLines(fragments)) {
     line.fragments.forEach((fragment, index) => {
       const next = line.fragments[index + 1];
-      if (next && next.x0 < fragment.x1 - fragment.h * 0.3 && next.x0 > fragment.x0 + fragment.h) fragment.x1 = next.x0 - 0.1;
+      if (next && next.x0 < fragment.x1 - fragment.h * 0.3 && next.x0 > fragment.x0 + fragment.h) fragment.x1 = startsColumn(next.x0) ? Math.max(fragment.x0 + fragment.h, next.x0 - fragment.h) : next.x0 - 0.1;
     });
   }
   return fragments;
@@ -194,6 +227,36 @@ function cutAt(fragment: Fragment, borders: number[]): Fragment[] {
 
 const covers = (rule: Rule, at: number, slack = 1): boolean => at >= rule.from - slack && at <= rule.to + slack;
 
+/** The form of a code: "4-17-16" and "4-20-02" have the same one. */
+const formOf = (text: string): string => text.replace(/\d/g, '9').replace(/\p{L}/gu, 'a');
+
+/**
+ * One box can hold several items, with an empty space between them. Each item then has a code of
+ * the same form in the same column, and text in another column. Null if the box does not look so.
+ */
+function itemsInBox(lines: Line[], columnOf: (fragment: Fragment) => number): Line[][] | null {
+  const groups: Line[][] = [];
+  for (const line of lines) {
+    const last = groups.at(-1)?.at(-1);
+    if (last && last.y - line.y < Math.max(last.h, line.h) * 1.8) groups.at(-1)!.push(line); else groups.push([line]);
+  }
+  if (groups.length < 2) return null;
+  // The first text of each column in each group.
+  const firsts = groups.map(group => {
+    const first = new Map<number, string>();
+    for (const line of group) for (const fragment of line.fragments) if (!first.has(columnOf(fragment))) first.set(columnOf(fragment), fragment.text);
+    return first;
+  });
+  const isCode = (text: string | undefined): text is string => Boolean(text && /\d.*[-./\p{L}]|[-./\p{L}].*\d/u.test(text) && !/\s/.test(text) && !VALUE.test(text));
+  for (const column of new Set(firsts.flatMap(first => [...first.keys()]))) {
+    const own = firsts.filter(first => first.size >= 2 && isCode(first.get(column)));
+    const texts = own.map(first => first.get(column)!);
+    if (own.length < 2 || own.length < groups.length * 0.6 || new Set(texts).size < texts.length || new Set(texts.map(formOf)).size > 1) continue;
+    return groups;
+  }
+  return null;
+}
+
 /** The rows between two borders. Without a border between them, lines are rows if several of them are full. `dividers` are shorter lines between records. */
 function rowsInBand(cells: Fragment[][], top: number, bottom: number, dividers: number[] = []): Row[] {
   const all = cells.flat();
@@ -206,11 +269,14 @@ function rowsInBand(cells: Fragment[][], top: number, bottom: number, dividers: 
   cells.forEach((list, column) => list.forEach(fragment => columnOf.set(fragment, column)));
   const lines = groupLines(all);
   const h = percentile(all.map(fragment => fragment.h), 0.5);
-  const rows = lines.map(line => {
+  const rowOf = (own: Line[]): Row => {
     const parts: Fragment[][] = cells.map(() => []);
-    for (const fragment of line.fragments) parts[columnOf.get(fragment)!]!.push(fragment);
-    return { cells: parts.map(joinText), top: line.y, bottom: line.y, h: line.h, orders: line.fragments.map(fragment => fragment.order) };
-  });
+    for (const fragment of own.flatMap(line => line.fragments)) parts[columnOf.get(fragment)!]!.push(fragment);
+    return { cells: parts.map(joinText), top: own[0]!.y, bottom: own.at(-1)!.y, h: own[0]!.h, orders: own.flatMap(line => line.fragments.map(fragment => fragment.order)) };
+  };
+  const items = itemsInBox(lines, fragment => columnOf.get(fragment)!);
+  if (items) return items.map(rowOf);
+  const rows = lines.map(line => rowOf([line]));
   if (rows.length > 1) {
     const most = Math.max(...rows.map(row => filled(row.cells)));
     const full = rows.filter(row => filled(row.cells) >= Math.max(2, most * 0.6));
@@ -275,12 +341,30 @@ function spreadMerged(bands: Band[], blank: boolean[][]): void {
   for (const [column, from, to] of later) if (found.has(`${from} ${to}`)) spread(column, from, to);
 }
 
-function gridBlock(grid: Grid, fragments: Fragment[], firstBand: number, across: Rule[]): Block | null {
+/**
+ * Borders can stand around some of the columns only, for example around a colored column. The texts
+ * of the other columns then stand side by side between two borders, on almost every line.
+ */
+function undrawnBorders(grid: Grid, inside: Fragment[]): number[] {
+  return grid.x.slice(1).flatMap((x1, index) => {
+    const x0 = grid.x[index]!;
+    const lines = groupLines(inside.filter(fragment => fragment.x0 > x0 - 2 && fragment.x1 < x1 + 2));
+    if (lines.length < 5 || lines.filter(line => line.segments.length >= 3).length < lines.length * 0.8 || lines[0]!.segments.length < 3) return [];
+    const columns = columnsFromGaps(lines);
+    if (columns.length < 3 || aligned(lines, columns) < lines.length * 0.95) return [];
+    return columns.slice(1).map((column, at) => (columns[at]!.x1 + column.x0) / 2);
+  });
+}
+
+function gridBlock(drawnGrid: Grid, fragments: Fragment[], firstBand: number, across: Rule[]): Block | null {
+  let grid = drawnGrid;
   const inside = fragments.filter(fragment => {
     const x = (Math.max(fragment.x0, grid.left) + Math.min(fragment.x1, grid.right)) / 2;
     return x > grid.left - 2 && x < grid.right + 2 && fragment.x0 < grid.right && fragment.x1 > grid.left && middle(fragment) < grid.top + 1 && middle(fragment) > grid.bottom - 1;
   });
   if (inside.length < 2) return null;
+  const extra = undrawnBorders(grid, inside);
+  if (extra.length) grid = { ...grid, x: [...grid.x, ...extra].sort((a, b) => a - b), down: [...grid.down, ...extra.map(at => ({ at, from: grid.bottom, to: grid.top }))] };
   const width = grid.right - grid.left;
   // Lines at almost the same height are one border.
   const levels: { y: number; lines: Rule[] }[] = [];
@@ -499,6 +583,28 @@ function looksLikeTable(lines: Line[], columns: Span[], header?: string): boolea
   return aligned(multi, columns) / multi.length >= 0.7;
 }
 
+/**
+ * The titles of the parts of a list. A title has a font that no full row has in that column, and it
+ * is not closer to the row above it than to the row below it. The second line of a cell can have
+ * another font too, but it is closer to its own row, or most rows have one.
+ */
+function sectionTitles(rows: Row[], pending: Row[], isAnchor: (row: Row) => boolean): Set<Row> {
+  const anchors = rows.filter(isAnchor);
+  const used = new Set(anchors.flatMap(row => row.cells.flatMap((cell, column) => cell ? [`${column} ${row.fonts?.[column]}`] : [])));
+  const pitch = percentile(anchors.slice(1).map((row, index) => anchors[index]!.bottom - row.top), 0.5);
+  const other = new Set(pending.filter(row => row.fonts && values(row.cells) < filled(row.cells) && row.cells.every((cell, column) => !cell || !used.has(`${column} ${row.fonts![column]}`))));
+  const titles: Row[] = [];
+  for (let start = 0; start < rows.length; start++) {
+    if (!other.has(rows[start]!)) continue;
+    let end = start;
+    while (other.has(rows[end + 1]!)) end += 1;
+    const above = rows.slice(0, start).findLast(isAnchor), below = rows.slice(end + 1).find(isAnchor);
+    if (!above || above.bottom - rows[start]!.top >= (below ? rows[end]!.bottom - below.top : pitch) * 0.9) titles.push(...rows.slice(start, end + 1));
+    start = end;
+  }
+  return new Set(titles.length <= anchors.length * 0.7 ? titles : []);
+}
+
 // A wrapped cell shows up as its own line holding only that cell. It belongs to the nearest
 // full row, but only if that row already has text in the same column. Header rows spread
 // across lines keep their separate lines because their cells land in empty columns.
@@ -514,10 +620,12 @@ function joinWrappedLines(rows: Row[], columnCount: number, divided: (a: number,
   const distance = (row: Row, anchor: Row): number => row.top > anchor.top ? row.top - anchor.top : anchor.bottom - row.top;
   const pending = rows.filter(row => !isAnchor(row) && count.get(row)! <= maxFilled);
   const firstData = rows.findIndex(row => count.get(row)! >= 2 && values(row.cells) > 0);
-  // A line over the first name of a header is a title and not a part of the name.
-  const isTitle = (row: Row, anchor: Row): boolean => row.top > anchor.top && count.get(row) === 1 && Boolean(row.cells[0]) && place.get(anchor)! < firstData;
+  // A line over the first name of a header, or larger text over any name, is a title and not a part of the name.
+  const isTitle = (row: Row, anchor: Row): boolean => row.top > anchor.top && place.get(anchor)! < firstData && ((count.get(row) === 1 && Boolean(row.cells[0])) || row.h >= anchor.h * LARGER);
+  const sections = sectionTitles(rows, pending, isAnchor);
   for (let pass = 0; pass < 3; pass++) {
     for (const row of [...pending]) {
+      if (sections.has(row)) continue;
       let nearest: Row | null = null;
       const at = place.get(row)!;
       for (const anchor of rows.slice(Math.max(0, at - 6), at + 7)) {
@@ -570,7 +678,7 @@ function lineRow(line: Line, columns: Span[]): Row {
     const free = start >= 0 && start < at && line.fragments.some(other => other !== fragment && VALUE.test(other.text)) && !line.fragments.some(other => other !== fragment && other.x1 > columns[start]!.x0 && other.x0 < column.x1);
     parts[free ? start : at]!.push(fragment);
   }
-  return { cells: parts.map(joinText), top: line.y, bottom: line.y, h: line.h, orders: line.fragments.map(fragment => fragment.order) };
+  return { cells: parts.map(joinText), top: line.y, bottom: line.y, h: line.h, orders: line.fragments.map(fragment => fragment.order), fonts: parts.map(part => part[0]?.font) };
 }
 
 /** More lines across a page than this are a drawing. */
@@ -591,8 +699,8 @@ function recordsBetween(lines: Line[], columns: Span[], cuts: Rule[]): Row[] | n
   return groups.flatMap(group => {
     if (group.filter(full).length !== 1) return group;
     const main = group.find(full)!;
-    // A line over the record, in a cell that the record fills, is a title.
-    const titles = group.slice(0, group.indexOf(main)).filter(row => filled(row.cells) === 1 && row.cells[0]);
+    // A line over the record, in a cell that the record fills, is a title. Larger text over it is one too.
+    const titles = group.slice(0, group.indexOf(main)).filter(row => (filled(row.cells) === 1 && row.cells[0]) || row.h >= main.h * LARGER);
     const own = group.filter(row => !titles.includes(row));
     const cells = columns.map((_, column) => own.map(row => row.cells[column]).filter(Boolean).join(' '));
     return [...titles, { ...main, cells, top: own[0]!.top, bottom: own.at(-1)!.bottom, orders: own.flatMap(row => row.orders) }];
@@ -837,6 +945,8 @@ function settleHeader(rows: Row[], divided: (a: number, b: number) => boolean): 
     const row = rows[start - 1]!;
     const groups = row.spans && [...row.spans].some(([from, to]) => row.cells[from] && to - from + 1 < width * 0.7);
     const over = groups && row.cells.every((cell, column) => !cell || cell === cells[column] || row.spans!.has(column) || !cells[column]);
+    // Larger text over the names is the title of the page.
+    if (row.band === undefined && row.h >= rows[at]!.h * LARGER) break;
     if (!near(row, rows[start]!) || !(wrapped(row, rows[start]!) || fills(row) || over)) break;
     row.cells.forEach((cell, column) => {
       if (!cell) return;
@@ -1190,10 +1300,12 @@ const NO_RULES: PageRules = { across: [], down: [] };
 
 /** `previous` describes the last table of the page before this one. */
 export function pageToMarkdown(items: TextItem[], previous: { header: string; width: number } | null = null, rules: PageRules = NO_RULES): { text: string; tableCount: number; heads: { rows: number; header?: 'first' | 'none' }[]; unread: number; last: { header: string; width: number } | null } {
-  const fragments = clip(toFragments(items));
+  const printed = toFragments(items), copies = findCopies(printed);
+  const fragments = clip(printed.filter(fragment => !copies.has(fragment)));
   const tables = detectTables(fragments, rules, previous?.header);
   const placed = new Map<object, PageTable>();
   const consumed = new Set(tables.flatMap(table => [...table.orders]));
+  for (const [copy, host] of copies) if (consumed.has(host.order)) consumed.add(copy.order);
   const blocks: { text: string; y: number | undefined; inline: boolean }[] = textLines(items, consumed).map(line => ({ text: line.text, y: line.y, inline: true }));
   for (const table of tables) {
     const at = blocks.findIndex(block => block.y !== undefined && block.y < table.top);

@@ -167,20 +167,16 @@ function upright(page) {
   return [a, -b, c, -d, e, height - f];
 }
 
-/** The text of a page, upright. Text outside the page is left out, because a reader of the page cannot see it. */
+/** The text of a page, upright. PDF.js already leaves out the text outside the page. */
 function uprightItems(items, page) {
   const [a, b, c, d, e, f] = upright(page);
-  const { width: right, height: top } = page.getViewport({ scale: 1 });
   const scale = Math.hypot(a, b) || 1;
-  return items.flatMap(item => {
-    if (!Array.isArray(item.transform)) return [item];
+  return items.map(item => {
+    if (!Array.isArray(item.transform)) return item;
     const [p, q, r, s, x, y] = item.transform;
     const width = item.width * scale, height = item.height * scale;
     const transform = [a * p + c * q, b * p + d * q, a * r + c * s, b * r + d * s, a * x + c * y + e, b * x + d * y + f];
-    const [left, bottom] = [transform[4], transform[5]];
-    const reach = Math.max(width, height);
-    if (left > right || bottom > top || left + reach < 0 || bottom + reach < 0) return [];
-    return [{ ...item, width, height, transform }];
+    return { ...item, width, height, transform };
   });
 }
 

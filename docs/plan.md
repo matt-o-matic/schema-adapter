@@ -300,7 +300,17 @@ A PDF holds no tables, only text and lines at places on the page. `src/pdf-rules
 - Text and lines outside the page are ignored.
 
 `test/pdf-tables.test.js` draws small price lists for each of these cases. Real price lists stay out of the repository.
-A first look at 35 held-back pages from 20 public price lists gave 95.2% right cells and 84.3% right column names. The reader before this work gave 56.8% and 43.0% on the same pages.
+The reader is measured on public price lists that were not used to adjust it. The right values are written down before the first run, and only the first run counts as unseen.
+
+| Test | Pages | Lists | Cells right | Column names right |
+|---|---|---|---|---|
+| First set, before this work | 35 | 20 | 56.8% | 43.0% |
+| First set, first run | 35 | 20 | 95.2% | 84.3% |
+| Second set, first run | 21 | 11 | 83.0% | 79.9% |
+| Second set, after the causes were fixed | 21 | 11 | 98.0% | 97.9% |
+
+The last line is not a test on unseen pages, because the fixes came from those pages. One list of the second set has a publisher whose other list was used before. In the second set, 17 of the 21 pages gave 90% or more of the cells in the first run. The other four gave 0% to 38%: a page of boxes with several items in each box, columns without borders beside drawn columns, and titles in another font between the rows.
+A page without a price list can still give a small table, for example from a block of bank details.
 
 ## Tables in images and scanned PDFs
 
