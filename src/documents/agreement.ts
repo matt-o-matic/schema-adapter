@@ -18,7 +18,7 @@ interface Answer { value: string | null; names: string[] }
 /** `value` is undefined if the readings do not agree. `agreed` is true if no reading gave another value and at least three readings looked.
  * `rivals` are the values of the readings that differ. `misread` is true if they differ in one digit or letter only.
  * `backed` is true if something other than a reading of the model proves the value. */
-interface Decision { value: string | null | undefined; agreed: boolean; rivals: string[]; misread: boolean; backed?: boolean }
+interface Decision { value: string | null | undefined; agreed: boolean; rivals: string[]; misread: boolean; backed?: boolean; /** The readings spell a name in different ways. */ spelling?: boolean }
 
 /** Reasons that a third reading can settle. "Which is the day and which is the month" is not one of them. */
 const DOUBT = new Set<ReviewReason>(['not-found', 'not-readable', 'partial-text', 'label-mismatch', 'no-label', 'conflict', 'maybe-missed', 'total-mismatch', 'same-source']);
@@ -117,18 +117,34 @@ class Votes {
     const rivals = rivalsOf(value), misread = rivals.length > 0 && rivals.every(rival => this.close(column, rival, value));
     const tie = best.some(other => !this.alike(column, other, value)) && (isExact(column) || rivals.length > 0);
     if (most < 2 || most < readings.length - given.length || tie) return { value: undefined, agreed: false, rivals, misread };
-    return { value, agreed: readings.length > 2 && given.length > 1 && (!rivals.length || misread), rivals, misread };
+    const spelling = !isExact(column) && given.some(other => !this.same(column, other, value));
+    return { value, agreed: readings.length > 2 && given.length > 1 && (!rivals.length || misread), rivals, misread, spelling };
   }
 
-  /** The form of a name that most readings show, if they differ in one or two letters. Null if no form has more readings than the others. */
+  /** The form of a name that most readings show, if they differ in one or two letters. Null if nothing else shows this form: two readings can
+   * misread the same worn letter, and a model corrects a name that the shop spells in its own way. */
   private spelled(column: SchemaColumn, name: string, readings: Answer[]): string | null {
     const all = readings.map(({ value, names }) => [value, ...names].filter((item): item is string => item !== null));
     const forms = new Map([name, ...all.flat().filter(item => this.close(column, item, name))].map(item => [lettersOf(item), item]));
     if (forms.size < 2) return name;
-    const votes = [...forms].map(([key, item]) => ({ item, votes: all.filter(own => own.some(other => lettersOf(other).includes(key))).length + (this.count(column, item, this.printed) > 0 ? 1 : 0) })).sort((one, two) => two.votes - one.votes);
+    const votes = [...forms].map(([key, item]) => ({ key, item, votes: all.filter(own => own.some(other => lettersOf(other).includes(key))).length + (this.count(column, item, this.printed) > 0 ? 1 : 0) })).sort((one, two) => two.votes - one.votes);
     // "Alder" and "The Alder" are not two spellings.
-    const rival = votes.find(({ item }) => !lettersOf(item).includes(lettersOf(votes[0]!.item)) && !lettersOf(votes[0]!.item).includes(lettersOf(item)));
-    return votes[0]!.votes > (rival?.votes ?? 0) ? votes[0]!.item : null;
+    const [top] = votes, rivals = votes.filter(({ key }) => !key.includes(top!.key) && !top!.key.includes(key));
+    if (!rivals.length) return top!.item;
+    // The second reading copied the address too, so its own spelling of the address proves nothing for its own spelling of the name.
+    const second = (all[1] ?? []).map(lettersOf);
+    const addressed = [top!, ...rivals].filter(({ key, item }) => hasAddress(item, this.printed) || (!second.some(own => own.includes(key)) && hasAddress(item, this.copied)));
+    if (addressed.length === 1) return addressed[0]!.item;
+    return top!.votes > rivals[0]!.votes && this.shows(top!.key, rivals.map(({ key }) => key)) ? top!.item : null;
+  }
+  /** True if the text of OCR is more like this spelling than like the others. OCR can misread other letters of the name, and the name can go on in the next line. */
+  private shows(key: string, rivals: string[]): boolean {
+    // The input is not trusted: a page has no limit for its lines, and a model can return anything.
+    if (key.length > 100 || rivals.length > 6) return false;
+    const text = this.printed.slice(0, 400).map(line => lettersOf(line.text.slice(0, 100))), places = text.map((line, at) => line + (text[at + 1] ?? ''));
+    const errors = (name: string): number => Math.min(...places.map(place => misreadIn(name, place)));
+    const own = errors(key);
+    return own <= Math.max(1, key.length / 8) && rivals.every(rival => own < errors(rival));
   }
 
   /** True if something other than a reading of the model proves a value: the text of OCR or the sums. */
@@ -203,6 +219,16 @@ function joined([item, ...others]: Reading[]): Reading {
   return Object.assign(item!, { raw: { fields, children }, lines: [...new Map(all.flatMap(({ lines }) => lines).map(line => [line.id, line])).values()].sort((one, two) => one.id - two.id) });
 }
 
+/** The number of wrong, missing and extra letters in the part of a text that is most like a name. */
+function misreadIn(name: string, text: string): number {
+  let row = new Array<number>(text.length + 1).fill(0);
+  for (let at = 1; at <= name.length; at++) {
+    const next = [at];
+    for (let to = 1; to <= text.length; to++) next.push(Math.min(row[to]! + 1, next[to - 1]! + 1, row[to - 1]! + (name[at - 1] === text[to - 1] ? 0 : 1)));
+    row = next;
+  }
+  return Math.min(...row);
+}
 /** True if the web or mail address on the receipt has this name in it, such as "service@alder.example". */
 function hasAddress(name: string, lines: Line[]): boolean {
   const key = lettersOf(name);
@@ -244,14 +270,14 @@ function compare(columns: SchemaColumn[], readings: Map<string, Answer[]>, item:
         }
         const backed = votes.backed(column, value, next);
         decision = { ...decision, backed };
-        // Two readings can show the same wrong digit of a small or worn print. If nothing else shows the date or the total, all readings must give it.
+        // Two readings can show the same wrong digit or letter of a small or worn print. If nothing else shows the date, the total or the name, all readings must give it.
         const unseen = !backed && own.length > 2 && own.some(reading => reading.value === null);
-        const refused = !rivals.length ? unseen && (isDate(column) || isTotal(column) || lettersOf(value).length < 4)
+        const refused = !rivals.length ? unseen && (isDate(column) || isTotal(column) || !isExact(column))
           : misread ? isExact(column) && !backed && !votes.showsDigit(column, value, rivals)
           : isTotal(column) ? !votes.settles(value, rivals, column, next)
           : isExact(column) ? isDate(column) && !backed
-          // The readings chose two names. Both are names of the business, or two readings or OCR give the same answer.
-          : (!backed && own.filter(reading => reading.value !== null && votes.alike(column, reading.value, value)).length < 2 && rivals.some(rival => !own.some(({ names }) => names.some(name => votes.alike(column, name, rival)))))
+          // The readings chose two names. Both are names of the business, or OCR shows the one that more readings give.
+          : (!backed && rivals.some(rival => !own.some(({ names }) => names.some(name => votes.alike(column, name, rival)))))
             // The address on the receipt shows the other one.
             || (!hasAddress(value, lines) && rivals.some(rival => hasAddress(rival, lines)));
         if (refused) decision = { ...decision, value: undefined, agreed: false };
@@ -319,9 +345,9 @@ export async function compareReadings(schema: TableSchema, found: (Reading | nul
       const partsWhere = (ok: boolean): Set<string> => new Set(checked.checks.filter(check => check.ok === ok).flatMap(check => [check.equals, ...check.sum.map(name => name.replace(/^-/, ''))]));
       const wrong = partsWhere(false), proven = partsWhere(true);
       const isOpen = (column: SchemaColumn): boolean => {
-        const { name } = column, { value, rivals, backed } = state.decisions.get(name)!;
+        const { name } = column, { value, rivals, backed, spelling } = state.decisions.get(name)!;
         const alone = Boolean(value) && !backed && !proven.has(name) && (isDate(column) || isTotal(column) || name === vendor);
-        return value === undefined || rivals.length > 0 || alone || wrong.has(name) || (!passes(again, name) && entriesOf(checked, name).some(entry => DOUBT.has(entry.reason)));
+        return value === undefined || rivals.length > 0 || spelling || alone || wrong.has(name) || (!passes(again, name) && entriesOf(checked, name).some(entry => DOUBT.has(entry.reason)));
       };
       // The amounts prove each other, so they are read together.
       const money = columns.some(column => isNumeric(column) && isOpen(column));

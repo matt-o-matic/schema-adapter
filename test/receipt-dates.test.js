@@ -44,5 +44,21 @@ test('a rate with many decimals does not change the meaning of the other amounts
 });
 
 test('letters in front of an amount can be a currency', async () => {
-  for (const sign of ['LE', 'SR', 'QR', 'KD']) assert.equal((await read(`Harbor Foods\nWrap | ${sign}95.00\nSalad | ${sign}189.00\nTotal Amount | ${sign}284.00`, 'total', `${sign}284.00`)).value, 284, sign);
+  for (const sign of ['LE', 'SR', 'QR', 'KD', 'RO']) assert.equal((await read(`Harbor Foods\nWrap | ${sign}95.00\nSalad | ${sign}189.00\nTotal Amount | ${sign}284.00`, 'total', `${sign}284.00`)).value, 284, sign);
+});
+
+test('the rial of Oman has three decimals', async () => {
+  for (const sign of ['Ro', 'RO ', 'R.O. ']) assert.deepEqual(await read(`Harbor Foods\nFish | ${sign}5.800\nRice | ${sign}46.570\nAmount Due | ${sign}52.370`, 'total', `${sign}52.370`), { value: 52.37, reasons: [] }, sign);
+  // A dinar with a comma can be a thousand.
+  assert.equal((await read('Harbor Foods\nFish | KD 5.800\nTotal | KD 13.750', 'total', 'KD 13.750')).value, 13.75);
+  assert.equal((await read('Harbor Foods\nTotal | KD 1,250', 'total', 'KD 1,250')).value, null);
+});
+
+test('the code of an item or an invoice is not an amount in another currency', async () => {
+  const kinds = { schema: { name: 'sales', columns: [{ name: 'total', type: 'number' }, { name: 'currency', type: 'string' }] }, assume: { dollar: 'USD' } };
+  for (const [invoice, item] of [['DH9020', 'DH-3301'], ['TK9020', 'TK3301'], ['A9020', 'KSH-3301']]) {
+    const { data, review } = await only(`Harbor Foods | INVOICE ${invoice}\n${item} Oak board | $45.00\n${item.slice(0, -2)}99 Birch board | $15.00\nTotal | $60.00`, { total: '$60.00' }, kinds);
+    assert.deepEqual([data, review], [{ total: 60, currency: 'USD' }, []], item);
+  }
+  assert.equal((await only('Harbor Foods\nTotal | DH45.00', { total: 'DH45.00' }, kinds)).data.currency, 'AED');
 });

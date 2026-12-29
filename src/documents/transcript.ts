@@ -4,6 +4,7 @@
 import sharp from 'sharp';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse, SchemaColumn } from '../types.js';
+import { amountsIn, datesIn } from './labels.js';
 import type { Line, Page, Segment } from './pages.js';
 
 /** The answers of one reading. `names` are all printed names of the business: a receipt can show a brand, a shop and a company. */
@@ -78,13 +79,15 @@ const asked = (columns: SchemaColumn[]): string[] => [
   'The total is the last amount that the customer has to pay, with the tax, before the cash and the change.'
 ];
 
+const HANDWRITTEN = /^\(handwritten\)/i;
 /** Lines for the checks. The cells get places as on a till: the first at the left side, and the last at the right side. */
 function toLines(rows: { cells: string[] }[], page: number): Line[] {
   const WIDTH = 48;
   return rows.flatMap(({ cells }, index): Line[] => {
-    // ".23.50" is an amount with a currency sign that the model could not read.
-    const texts = cells.map(cell => cell.replace(/\s+/g, ' ').trim().replace(/^[.,](?=\d+[.,]\d{2}(?!\d))/, '')).filter(Boolean);
-    if (!texts.length) return [];
+    // ".23.50" and ".45,600" are amounts with a mark or a currency sign in front that the model could not read.
+    const texts = cells.map(cell => cell.replace(/\s+/g, ' ').trim().replace(/^[.,·](?=\d+[.,]\d{2,3}(?!\d))/, '')).filter(Boolean);
+    // A mark that a person wrote on the paper is not a name of the shop. A tip, a total or a date by hand counts.
+    if (!texts.length || (HANDWRITTEN.test(texts[0]!) && !texts.some(text => datesIn(text).length > 0 || amountsIn(text).some(({ money }) => money)))) return [];
     const segments = texts.map((text, at): Segment => {
       const x0 = at === 0 ? 0 : at === texts.length - 1 ? Math.max(texts[0]!.length + 2, WIDTH - text.length) : Math.round(at * WIDTH / texts.length);
       return { text, x0: x0 * 10, x1: (x0 + text.length) * 10 };

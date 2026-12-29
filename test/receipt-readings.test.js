@@ -136,6 +136,20 @@ test('the sums prove a total against two readings and OCR, if one digit differs'
   assert.deepEqual([more.data.total, more.open], [null, ['total']]);
 });
 
+test('amounts with a mark in front that nobody can read keep their value', async () => {
+  const paper = 'Alder Kitchen\n03/14/2026\nSoup | .45,600\nRice | .74,000\nTotal | .119,600\nCash | .119,600', none = { subtotal: null, tax: null };
+  const { data, open } = await read({ ocr: 'Alder Kitchen\n03/14/2026\n~ . =', copy: paper, first: { ...none, total: '119,600' }, second: { ...none, total: '119,600' }, third: { ...none, total: '119,600' } });
+  assert.deepEqual([data.total, open], [119600, []]);
+});
+
+test('a mark that a person wrote on the receipt is not the name of the shop', async () => {
+  // One reading takes the mall for the shop, so the checks look at the lines around the name.
+  for (const mark of ['(handwritten) (P)', '(handwritten) ?-4', '(handwritten) R-1-2']) {
+    const { data, open } = await read({ ocr: without('Subtotal').replace('Alder Kitchen', 'C. Alder'), copy: `${mark}\n${PAPER.replace('Alder Kitchen', 'C. Alder')}`, first: { vendor: 'C. Alder' }, second: { vendor: 'Mill Mall' }, third: { vendor: 'C. Alder' } });
+    assert.deepEqual([data.vendor, open], ['C. Alder', []], mark);
+  }
+});
+
 test('a brand, a shop and a company are names of one business', async () => {
   const copy = `ALDER\n${PAPER.replace('Alder Kitchen', 'Mill Road Foods Ltd')}`, names = ['ALDER', 'Mill Road Foods Ltd'];
   const { data, open } = await read({ ocr: `~\n${without('Alder')}`, copy, names, first: { vendor: 'ALDER' }, second: { vendor: 'Mill Road Foods Ltd' }, third: { vendor: 'ALDER' } });
@@ -150,9 +164,36 @@ test('two letters that one reading does not take for a name go to a person', asy
   assert.deepEqual((await read({ ocr: without('Alder'), copy, names: ['OE'], first: { vendor: null }, second: { vendor: 'OE' }, third: { vendor: 'OE' } })).open, ['vendor']);
 });
 
-test('the spelling that most readings give is the name', async () => {
-  const { data, open } = await read({ ocr: without('Alder'), names: ['Alder Kitchen'], first: { vendor: 'Aldar Kitchan' } });
-  assert.deepEqual([data.vendor, open], ['Alder Kitchen', []]);
+test('a letter on which the readings of a name differ goes to a person, if OCR and the address do not show it', async () => {
+  const names = ['Alder Kitchen'], first = { vendor: 'Aldar Kitchen' }, nameOf = async change => { const { data, open } = await read({ ocr: without('Alder'), names, first, ...change }); return [data.vendor, open]; };
+  // Two of three readings can misread the same worn letter.
+  assert.deepEqual(await nameOf({}), [null, ['vendor']]);
+  // OCR misread another letter of the name, or it has the name on two lines.
+  assert.deepEqual(await nameOf({ ocr: PAPER.replace('Alder Kitchen', 'Alder Kitcnen') }), ['Alder Kitchen', []]);
+  assert.deepEqual(await nameOf({ ocr: PAPER.replace('Alder Kitchen', 'Alder\nKitcnen') }), ['Alder Kitchen', []]);
+  // OCR shows the letter of the other reading, or none of the two.
+  assert.deepEqual(await nameOf({ ocr: PAPER.replace('Alder Kitchen', 'Aldar Kitcnen') }), [null, ['vendor']]);
+  assert.deepEqual(await nameOf({ ocr: PAPER.replace('Alder Kitchen', 'Ald¢r Kitchen') }), [null, ['vendor']]);
+  // The address on the receipt counts if OCR read it, or if the reading that copied it gives another name.
+  const address = `${PAPER}\nwww.alderkitchen.example`;
+  assert.deepEqual(await nameOf({ copy: address }), [null, ['vendor']]);
+  assert.deepEqual(await nameOf({ copy: address, ocr: `${without('Alder')}\nwww.alderkitchen.example` }), ['Alder Kitchen', []]);
+  assert.deepEqual(await nameOf({ copy: address.replace('Alder Kitchen', 'Aldar Kitchen'), names: ['Aldar Kitchen'], first: { vendor: 'Alder Kitchen' }, second: { vendor: 'Aldar Kitchen' }, third: { vendor: 'Aldar Kitchen' } }), ['Alder Kitchen', []]);
+});
+
+test('a name that one of the readings cannot see, or sees as another name, goes to a person', async () => {
+  const names = ['Alder Kitchen'];
+  assert.deepEqual((await read({ ocr: without('Alder'), names, first: { vendor: null } })).open, ['vendor']);
+  assert.deepEqual((await read({ ocr: without('Alder'), names, first: { vendor: 'Cedar' } })).open, ['vendor']);
+  // OCR shows the name too.
+  for (const vendor of [null, 'Cedar']) assert.deepEqual((await read({ names, first: { vendor } })).data.vendor, 'Alder Kitchen');
+});
+
+test('a dispute about a letter of a name brings the third reading', async () => {
+  assert.deepEqual((await read({ names: ['Alder Kitchen'], first: { vendor: 'Aldar Kitchen' } })).calls, ['split', 'first', 'second', 'third']);
+});
+
+test('a longer form of a name is not another spelling', async () => {
   // "The Alder Kitchen" is not another spelling of "Alder Kitchen".
   const article = await read({ ocr: without('Alder'), copy: `Alder Kitchen\n${PAPER.replace('Alder', 'The Alder')}`, names: ['Alder Kitchen', 'The Alder Kitchen'], first: { vendor: 'The Alder Kitchen' }, second: { vendor: 'The Alder Kitchen' }, third: { vendor: 'The Alder Kitchen' } });
   assert.deepEqual([article.data.vendor, article.open], ['The Alder Kitchen', []]);

@@ -134,8 +134,8 @@ export function conceptOf(names: string[], kind: Kind): string | null {
 // OCR can put a space behind the decimal mark. "6, 76" that stands alone is one amount.
 const NUMBER = String.raw`(?<=^\W*)\d{1,6}[.,] \d{2}(?=[\s)]*\p{Sc}?\s*$)|\d{1,3}(?:[ '’\u00a0]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)*|(?<=(?:^|RM|[-−–﹣－\p{Sc}])\s*)[.,]\d{2}(?=\s*$)`;
 // Every currency sign of Unicode, and "R$" and "zł", so that a sign in front of them is found.
-// "RM 45.00" is an amount in ringgit, and "RM 204" can be a room. "Euro 5" is a class of engines. "R15.00" and "P15.00" are rand and pesos. "Rs" is the rupee of several countries.
-const SYMBOL = String.raw`(?<![A-Z])[A-Z]{1,3}\$|\p{Sc}|zł|Kč|(?:RM|Eur(?:os?)?|EUROS?)(?!\p{L}|\s*\d+(?![\d.,]))|R[sp](?!\p{L})\.?|R[Pp]\.?(?=\s?\d{1,3}[.,]\d{3})|đ(?!\p{L})|(?<![\p{L}\p{N}])[RPKQLN](?=\d[\d.,]*[.,]\d{2}(?!\d))|(?<=\d\s?)[円원元]|(?<!\p{L})(?:P[Hh][Pp]|K[Ss][Hh]s?|D[Hh]s?|T[Kk])(?!\p{L})\.?|(?<=\d[.,\s]\d{3}\s?)Ft(?!\p{L})|(?<![\p{L}\p{N}])(?:L\.?E\.?|SR|QR|TL|[KBJ]D|EGP|QAR|TRY|KWD|BHD|OMR|JOD|LKR|PKR|KES|NGN|GHS|MAD|TND|COP|PEN|ARS|RSD|BGN|ISK)(?=\s?\d[\d.,]*[.,]\d{2,3}(?!\d))|(?<=\d[.,]\d{2}\s?)(?:L\.?E\.?|SR|QR|TL|EGP|QAR|TRY|LKR|PKR|KES|NGN|GHS|MAD|COP|PEN|ARS|RSD|BGN)(?!\p{L})|(?:USD|CAD|AUD|NZD|EUR|GBP|CHF|JPY|CNY|INR|MXN|SEK|NOK|DKK|PLN|SGD|HKD|TWD|KRW|THB|MYR|IDR|PHP|VND|ILS|AED|SAR|CZK|HUF|RON|BRL|ZAR|CLP)(?:(?![\p{L}\d_])|(?=\d[\d.,]*[.,]\d{2}(?!\d)))`;
+// "RM 45.00" is an amount in ringgit, and "RM 204" can be a room. "DH-3301" and "DH3301" are the codes of an item or an invoice. "Euro 5" is a class of engines. "R15.00" and "P15.00" are rand and pesos. "Rs" is the rupee of several countries.
+const SYMBOL = String.raw`(?<![A-Z])[A-Z]{1,3}\$|\p{Sc}|zł|Kč|(?:RM|Eur(?:os?)?|EUROS?)(?!\p{L}|\s*\d+(?![\d.,]))|R[sp](?!\p{L})\.?|R[Pp]\.?(?=\s?\d{1,3}[.,]\d{3})|đ(?!\p{L})|(?<![\p{L}\p{N}])[RPKQLN](?=\d[\d.,]*[.,]\d{2}(?!\d))|(?<=\d\s?)[円원元]|(?<!\p{L})(?:(?:P[Hh][Pp]|K[Ss][Hh]s?)(?!\p{L}|[-–]\d+(?![\d.,]))|(?:D[Hh]s?|T[Kk])(?!\p{L}|[-–]?\d+(?![\d.,])))\.?|(?<=\d[.,\s]\d{3}\s?)Ft(?!\p{L})|(?<![\p{L}\p{N}])(?:L\.?E\.?|R\.?[Oo]\.?|SR|QR|TL|[KBJ]D|EGP|QAR|TRY|KWD|BHD|OMR|JOD|LKR|PKR|KES|NGN|GHS|MAD|TND|COP|PEN|ARS|RSD|BGN|ISK)(?=\s?\d[\d.,]*[.,]\d{2,3}(?!\d))|(?<=\d[.,]\d{2}\s?)(?:L\.?E\.?|SR|QR|TL|EGP|QAR|TRY|LKR|PKR|KES|NGN|GHS|MAD|COP|PEN|ARS|RSD|BGN)(?!\p{L})|(?:USD|CAD|AUD|NZD|EUR|GBP|CHF|JPY|CNY|INR|MXN|SEK|NOK|DKK|PLN|SGD|HKD|TWD|KRW|THB|MYR|IDR|PHP|VND|ILS|AED|SAR|CZK|HUF|RON|BRL|ZAR|CLP)(?:(?![\p{L}\d_])|(?=\d[\d.,]*[.,]\d{2}(?!\d)))`;
 // Codes such as ALL, TOP and PEN are words too, so they count only where a currency is expected.
 export const CURRENCIES = new Set(Intl.supportedValuesOf('currency'));
 // Each optional part takes the spaces after it, so that a long run of spaces has one reading only.
@@ -409,21 +409,23 @@ export function amountsIn(text: string): Amount[] {
   });
 }
 
+/** Dinars and the rial of Oman have three decimals, and the countries that use them print a point in front of them. */
+const THREE_PLACES = /^(?:KWD|BHD|OMR|JOD|[KBJ]D|R\.?O\.?)$/i;
 const POINT = /^\d+\.\d{1,2}$|,\d{3}\.\d|^\d+\.\d{4,}$/, COMMA = /^\d+,\d{1,2}$|\.\d{3},\d|^\d+,\d{4,}$/;
 
 /** The decimal mark that the amounts of a document use, or null if nothing shows it. */
 export function decimalMark(lines: Line[]): '.' | ',' | 'mixed' | null {
   let point = false, comma = false;
-  for (const line of lines) for (const { text } of line.segments) for (const { number, money } of amountsIn(text)) {
+  for (const line of lines) for (const { text } of line.segments) for (const { number, money, symbol } of amountsIn(text)) {
     if (!money) continue;
-    if (POINT.test(number)) point = true;
+    if (POINT.test(number) || (symbol && THREE_PLACES.test(symbol) && /^\d+\.\d{3}$/.test(number))) point = true;
     if (COMMA.test(number)) comma = true;
   }
   return point && comma ? 'mixed' : point ? '.' : comma ? ',' : wholeAmounts(lines);
 }
 
 /** Currencies with three decimals, so "1.250" can be one and a quarter. */
-const THREE_DECIMALS = /\b(?:KWD|BHD|OMR|JOD|TND|LYD|IQD|[Dd]inars?|DINARS?|fils|baisa|millimes?)\b|\d\s?(?:K\.?D|B\.?D|J\.?D|D\.?T)\b|\b(?:K\.?D|B\.?D|J\.?D|D\.?T)\.?\s?\d{1,3}[.,]\d{3}(?!\d)/;
+const THREE_DECIMALS = /\b(?:KWD|BHD|OMR|JOD|TND|LYD|IQD|[Dd]inars?|DINARS?|fils|baisa|millimes?)\b|\d\s?(?:K\.?D|B\.?D|J\.?D|D\.?T)\b|\b(?:K\.?D|B\.?D|J\.?D|D\.?T|R\.?[Oo])\.?\s?\d{1,3}[.,]\d{3}(?!\d)/;
 /** Weights and volumes have three decimals too. */
 const MEASURED = /(?<!\p{L})(?:kgs?|kilo\w*|weight|gewicht|poids|peso|lit(?:er|re)s?|lbs?|tons?|tonnes?|[mc]m|m[²³23])(?!\p{L})/iu;
 /** Currencies that print no cents. */
