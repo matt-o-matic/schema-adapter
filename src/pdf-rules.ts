@@ -175,9 +175,32 @@ function withoutFrames(lines: { across: Rule[]; down: Rule[] }): { across: Rule[
   const at = new Set(table.map(line => Math.round(line.at))), left = lowest(at), right = highest(at);
   const near = (line: Rule, others: Set<number>): boolean => [-4, -3, -2, -1, 0, 1, 2, 3, 4].some(step => others.has(Math.round(line.at) + step));
   const around = frames.some(line => line.at < left - 4) && frames.some(line => line.at > right + 4);
-  if (around || frames.every(line => near(line, at)) || frames.some(line => near(line, new Set([left, right])))) return lines;
+  if (around || frames.every(line => near(line, at))) return lines;
+  if (frames.some(line => near(line, new Set([left, right])))) {
+    // A box with a title can stand on the table. A picture beside it in the same space touches the table too.
+    const apart = frames.filter(line => !near(line, at) && (line.from > (top ?? Infinity) - 1 || line.to < (bottom ?? -Infinity) + 1));
+    return apart.length ? { across: lines.across, down: lines.down.filter(line => !apart.includes(line)) } : lines;
+  }
   const above = highest(table.map(line => line.to)) + NEAR, below = lowest(table.map(line => line.from)) - NEAR;
   return { across: lines.across.filter(line => line.at <= above && line.at >= below), down: table };
+}
+
+/** A shaded row can have a cell without a color, such as a merged cell. The cells after it stand apart, at the same height. */
+function withCellsBeside(groups: { across: Rule[]; down: Rule[] }[]): { across: Rule[]; down: Rule[] }[] {
+  if (groups.length > 2000) return groups;
+  const ends = ({ down }: { down: Rule[] }): { from: number; to: number } | null => {
+    const { from, to } = down[0] ?? { from: 0, to: 0 };
+    return to - from > 6 && to - from < 60 && down.every(line => Math.abs(line.from - from) <= 1 && Math.abs(line.to - to) <= 1) ? { from, to } : null;
+  };
+  const taken = new Set<unknown>(), cells = groups.filter(({ down }) => down.length === 2);
+  const joined = groups.map(group => {
+    const row = group.down.length >= 3 && group.across.length <= 4 ? ends(group) : null;
+    if (!row) return group;
+    const beside = cells.filter(cell => { const own = ends(cell); return !taken.has(cell) && own && Math.abs(own.from - row.from) <= 1 && Math.abs(own.to - row.to) <= 1; });
+    for (const cell of beside) taken.add(cell);
+    return { across: [...group.across, ...beside.flatMap(cell => cell.across)], down: [...group.down, ...beside.flatMap(cell => cell.down)] };
+  });
+  return joined.filter((_, index) => !taken.has(groups[index]));
 }
 
 export function findGrids({ across, down }: PageRules): Grid[] {
@@ -192,7 +215,7 @@ export function findGrids({ across, down }: PageRules): Grid[] {
   across.forEach((h, j) => group(j).across.push(h));
   down.forEach((v, i) => group(across.length + i).down.push(v));
   const grids: Grid[] = [];
-  for (const lines of groups.values()) {
+  for (const lines of withCellsBeside([...groups.values()])) {
     if (!lines.across.length || lines.down.length < 3) continue;
     const { across, down } = withoutFrames(lines);
     const x: number[] = [];

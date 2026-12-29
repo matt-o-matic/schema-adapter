@@ -357,3 +357,102 @@ test('reads the table in each box of a flyer page', async () => {
   assert.deepEqual(found.map(table => table.columns), [names, names, names]);
   assert.deepEqual(found.map(cells).sort(), [one, two, three].sort());
 });
+
+test('reads the lists on a page with a colored bar at the top and at the side', async () => {
+  const names = ['Code', 'Size (mm)', 'Pcs/bag', 'Pcs/box', 'EUR/pc'], xs = [200, 290, 350, 420, 510];
+  const lists = [[['3078893', '20', '5', '70', '558.48'], ['3078896', '25', '5', '70', '650.53'], ['3078919', '32', '3', '42', '1071.30']], [['3079030', '20', '5', '120', '461.61'], ['3079031', '25', '5', '120', '473.83'], ['3079032', '32', '5', '80', '694.40']]];
+  const tables = await read([
+    ['b', 0, 0, 612, 28, 0.6], ['b', 0, 0, 28, 792, 0.6], ['t', 60, 60, 'Valves for hot water', 14, true], ['t', 12, 770, '18'],
+    ...lists.flatMap((rows, list) => { const y = 120 + list * 140; return [['t', 200, y, ['Stop valve', 'Ball valve'][list], 9, true], ...line(y + 12, xs, names, 7), ...rows.flatMap((row, index) => line(y + 27 + index * 12, xs, row))]; }),
+    ['l', 60, 230, 540, 230], ['t', 80, 190, 'Metal head'], ['t', 80, 340, 'Metal handle']
+  ]);
+  const rows = tables.flatMap(table => { const at = names.map(name => table.columns.indexOf(name)); assert.ok(!at.includes(-1), table.columns.join()); return cells(table).map(row => at.map(column => row[column])); });
+  for (const row of lists.flat()) assert.ok(rows.some(other => other.join() === row.join()), row.join());
+});
+
+test('tells close columns apart with the borders of their shaded names', async () => {
+  // The columns are so close that the reader of the file gives a row as one text.
+  const xs = [40, 118, 153, 171, 188.7, 206.5, 224.3, 330, 400, 460], names = [['Item'], ['name'], ['l1', 'mm'], ['l2', 'mm'], ['l3', 'mm'], ['z1', 'mm'], ['z2', 'mm'], ['Pack'], ['Price']];
+  const list = (y, rows) => [
+    ...xs.slice(1).map((x, index) => ['b', xs[index], y - 16, x - xs[index], 20, 0.85]), ...names.flatMap((lines, index) => lines.map((text, at) => ['t', xs[index] + 2, y - (lines.length - 1 - at) * 7, text, 6])),
+    ...rows.flatMap(([code, text, pack, price], index) => [...line(y + 13 + index * 13, [42, 120, 332, 402], [code, text, pack, price]), ['l', 40, y + 17 + index * 13, 460, y + 17 + index * 13]])
+  ];
+  const tables = await read([
+    ...list(120, [['1039946', '25-25-25 47.5 47.5 47.5 19.2 19.2', '20', '15.62']]),
+    ...list(300, [['1046390', '40-40-40 67.6 67.5 67.6 28.6 28.5', '72', '35.64'], ['1046391', '50-50-50 72.6 72.5 72.6 33.2 33.1', '28', '60.48']])
+  ]);
+  const head = ['Item', 'name', 'l1 mm', 'l2 mm', 'l3 mm', 'z1 mm', 'z2 mm', 'Pack', 'Price'];
+  assert.ok(tables.length && tables.every(table => table.columns.join() === head.join()));
+  assert.deepEqual(tables.flatMap(cells), [
+    ['1039946', '25-25-25', '47.5', '47.5', '47.5', '19.2', '19.2', '20', '15.62'],
+    ['1046390', '40-40-40', '67.6', '67.5', '67.6', '28.6', '28.5', '72', '35.64'], ['1046391', '50-50-50', '72.6', '72.5', '72.6', '33.2', '33.1', '28', '60.48']
+  ]);
+});
+
+test('goes on with a border that is drawn between two names only', async () => {
+  // The model ends at the border, and the description starts there.
+  const part = (y, title, models) => [
+    ['t', 251.5, y, title, 8, true], ['t', 251.5, y + 14, '2 frames, black or white'], ['t', 251.5, y + 24, 'Power supply with a driver'], ['t', 251.5, y + 34, 'Weight 18 lbs'],
+    ...models.flatMap(([model, text, price], index) => [['t', 251.5 - 2.2 - model.length * 4.448, y + 52 + index * 16, `${model} ${text}`], ['r', 480, y + 52 + index * 16, price]])
+  ];
+  const [table] = await read([
+    ...[100, 122, 222, 322].map(y => ['l', 50, y, 490, y]), ...[50, 420, 490].map(x => ['l', x, 100, x, 322]), ['l', 250, 100, 250, 122], ...line(114, [130, 300, 435], ['MODEL', 'DESCRIPTION', 'PRICE']),
+    ...part(134, 'Duo', [['410021', 'White light, 75 watt', '5661'], ['410022', 'Color light, 75 watt', '5856']]), ...part(234, 'Trio', [['410031', 'White light, 90 watt', '6566'], ['410032', 'Color light, 90 watt', '6757']])
+  ]);
+  assert.deepEqual(table.columns.slice(0, 3), ['MODEL', 'DESCRIPTION', 'PRICE']);
+  assert.deepEqual(cells(table).filter(row => row[2]).map(row => row.slice(0, 3)), [['410021', 'White light, 75 watt', '5661'], ['410022', 'Color light, 75 watt', '5856'], ['410031', 'White light, 90 watt', '6566'], ['410032', 'Color light, 90 watt', '6757']]);
+});
+
+test('goes on with a list under a title that has a second text at the other side', async () => {
+  const xs = [50, 130, 370, 430, 470, 535], row = (y, [code, color, size, count, price]) => line(y, xs, [code, color, size, count, '$', price]);
+  const title = (y, text, group) => [['t', 50, y, text, 10, true], ...(group ? [['t', 515, y, group, 10, true]] : [])];
+  const upper = [['TA333', 'Grey', '35 lb. Bag', '1', '347.88'], ['TA334', 'White', '35 lb. Bag', '1', '361.68'], ['TA345', 'Grey', '50 lb. Bag', '1', '27.40'], ['TA346', 'White', '50 lb. Bag', '1', '44.89']];
+  const lower = [['TA395', 'Grey', '25 lb. Bag', '1', '44.15'], ['TA396', 'White', '25 lb. Bag', '1', '61.78'], ['TA355', 'White', '25 lb. Bag', '1', '37.97'], ['TA354', 'Grey', '25 lb. Bag', '1', '33.91']];
+  const tables = await read([
+    ...title(94, 'Mortars', 'PG: C76'), ...line(105, [50, 380, 410, 535], ['CODE', 'SIZE', 'UNITS', 'PRICE'], 7),
+    ...upper.flatMap((cells, index) => row(120 + index * 11, cells)), ...title(200, 'Tile mortars and mastics'),
+    ...title(213, 'Quick mortar that sets in a short time, for tiles', 'PG: C88'), ...lower.slice(0, 2).flatMap((cells, index) => row(225 + index * 11, cells)),
+    // The title of a group stands as close to the first row as the rows stand to each other.
+    ...title(259, 'Light mortars', 'PG: C76'), ['t', 50, 271, 'A light mortar with latex, thin set 354', 10, true], ...row(282, lower[2]), ['t', 50, 294, 'Special order', 11, true], ...row(305, lower[3])
+  ]);
+  assert.equal(tables.length, 1);
+  assert.deepEqual([0, 2, 3, 4].map(index => tables[0].columns[index]), ['CODE', 'SIZE', 'UNITS', 'PRICE']);
+  assert.deepEqual(cells(tables[0]).filter(row => row[2]).map(row => row.slice(0, 5)), [...upper, ...lower].map(([code, color, size, count, price]) => [code, color, size, count, `$ ${price}`]));
+});
+
+test('leaves a picture and a box with a title out of the names of the table under them', async () => {
+  const xs = [100, 200, 290, 350, 420, 490], names = ['Product', 'Type', 'Item', 'Case', 'Price'], ys = [200, 218, 240, 262, 284];
+  const rows = [['Breakfast blend', 'Single', '12500', '6 boxes', '39.00'], ['French roast', 'Single', '12501', '6 boxes', '39.50'], ['Evening blend', 'Single', '12502', '6 boxes', '41.00']];
+  const [table] = await read([
+    ...ruled(xs, ys), ...ruled([118, 180], [130, 198]), ...ruled([197, 487], [140, 198]), ['t', 205, 156, 'Single cups', 14, true], ['t', 205, 172, 'For those who want a cup that can be used again.'], ['t', 205, 184, 'A good choice for the office or at home.'],
+    ...line(212, xs.map(x => x + 5), names), ...rows.flatMap((row, index) => line(232 + index * 22, xs.map(x => x + 5), row))
+  ]);
+  assert.deepEqual(table.columns.slice(0, 5), names);
+  assert.deepEqual(cells(table).filter(row => row[4]).map(row => row.slice(0, 5)), rows);
+});
+
+test('keeps the cells after an uncolored cell in their shaded row', async () => {
+  const xs = [50, 110, 290, 460, 520], shade = (y, columns) => columns.map(index => ['b', xs[index], y - 12, xs[index + 1] - xs[index] - 1, 18, 0.85]);
+  const rows = [['KC 1', 'Sample, one time', '', '28.75'], ['KC 2', 'Sample, two hours', 'EN 5667-6', '37.25'], ['KC 3', 'Sample, one day', '', '50.45'], ['KC 4', 'Conductivity', 'SM 2510-B', '6.30'], ['KC 5', 'Temperature', 'SM 2550-B', '6.30'], ['KC 6', 'Total solids', 'SM 2540-B', '11.00'], ['KC 7', 'Total phosphor', 'SM 4500-P, SM 3030', '32.50']];
+  const [table, ...others] = await read([
+    ['b', 50, 82, 469, 18, 0.4], ['t', 55, 94, 'Water', 8, true], ...rows.flatMap((_, index) => index % 2 ? shade(112 + index * 18, index === 1 ? [0, 1, 3] : [0, 1, 2, 3]) : []), ...rows.slice(0, -1).flatMap((row, index) => line(112 + index * 18, xs.map(x => x + 5), row)),
+    // The last row has no shade, a cell of two lines, and a note close under it.
+    ...line(220, xs.map(x => x + 5), ['KC 7', 'Total phosphor', '', '32.50']), ['t', 295, 216, 'SM 4500-P,'], ['t', 295, 224, 'SM 3030'], ['l', 50, 226.5, 520, 226.5], ['t', 55, 233, 'The prices do not hold the tax.', 8, true], ['t', 55, 241, 'The tax is added to the bill at the end.', 8, true]
+  ]);
+  assert.equal(others.length, 0);
+  // The cell without a color covers three rows.
+  assert.deepEqual(cells(table).filter(row => row[3]).map(row => row.slice(0, 4)), rows.map((row, index) => index < 3 ? [row[0], row[1], 'EN 5667-6', row[3]] : row));
+});
+
+test('joins the two lines of a record if the code is in the first one and the price in the second one', async () => {
+  const xs = [57, 164], row = (y, code, name, price) => [...line(y, xs, [code, name], 8.5), ...(price ? [['r', 540, y, price, 8.5]] : [])];
+  const [table] = await read([
+    ...row(100, 'S-RF', 'Rheuma factor', '46.70'), ...row(113, 'F-SalmVi', 'Salmonella, culture', '49.10'), ...row(126, 'S-CCPAb', 'Peptide, antibodies', '63.60'), ...row(139, 'P-TSH', 'Thyrotropin', '77.30'), ...row(152, 'P-T4-V', 'Thyroxin, free', '89.80'), ...row(165, 'B-TVK', 'Full blood count', '82.90'),
+    ['t', 57, 200, 'Packages for a health check', 12, true], ...row(219, 'Check 1'), ...row(232, '(no fasting)', 'Lipids, sugar, liver', '272.20'), ...row(245, 'Check 2', 'Lipids, sugar', '183.70'), ...row(258, 'Check 2b'), ...row(271, '(no fasting)', 'Lipids, liver', '212.70'),
+    ['t', 57, 306, 'Pathology', 12, true], ...row(325, 'Ts-PAD-1', 'Tissue sample, a study of'), ...row(338, '', 'one to three pieces', '112.80'), ...row(351, 'Ts-PAD-3', 'Tissue sample, small', '171.00'), ...row(364, 'Pt-Papa', 'Smear', '84.30')
+  ]);
+  assert.deepEqual(cells(table).filter(row => row[2]).map(row => row.slice(0, 3)).slice(6), [
+    ['Check 1 (no fasting)', 'Lipids, sugar, liver', '272.20'], ['Check 2', 'Lipids, sugar', '183.70'], ['Check 2b (no fasting)', 'Lipids, liver', '212.70'],
+    ['Ts-PAD-1', 'Tissue sample, a study of one to three pieces', '112.80'], ['Ts-PAD-3', 'Tissue sample, small', '171.00'], ['Pt-Papa', 'Smear', '84.30']
+  ]);
+});
