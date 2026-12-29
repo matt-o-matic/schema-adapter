@@ -26,6 +26,14 @@ export function ocrInstalled() {
   try { require.resolve('tesseract.js'); require.resolve('@tesseract.js-data/eng/package.json'); return true; } catch { return false; }
 }
 
+// How Tesseract looks for text: it finds the columns of the page itself, or it takes the page as one block.
+const LAYOUT = { page: '3', block: '6' };
+const layoutOf = new WeakMap();
+async function read(worker, { png, layout }) {
+  if ((layoutOf.get(worker) ?? 'page') !== layout) { layoutOf.set(worker, layout); await worker.setParameters({ tessedit_pageseg_mode: LAYOUT[layout] }); }
+  return worker.recognize(png, {}, { text: true, blocks: true });
+}
+
 // One Tesseract worker per process, one job at a time. Tesseract cannot stop a job, so
 // canceling the running job replaces the worker. Jobs of other callers keep their place.
 const queue = [];
@@ -65,7 +73,7 @@ async function pump() {
       const job = queue.shift();
       running = job;
       const killed = new Promise((_, reject) => { job.kill = reject; });
-      const work = getWorker().then(worker => job.settled ? null : hold(worker, true).recognize(job.png, {}, { text: true, blocks: true }));
+      const work = getWorker().then(worker => job.settled ? null : read(hold(worker, true), job));
       work.catch(() => {});
       try {
         const result = await Promise.race([work, killed]);
@@ -92,12 +100,12 @@ function toLines(data) {
   return { text: lines.map(line => line.text).join('\n'), confidence: Number(data?.confidence) || 0, lines };
 }
 
-/** Reads one PNG. `deadline` is a time in milliseconds and includes the wait in the queue. */
-export function recognize(png, { deadline, signal }) {
+/** Reads one PNG. `deadline` is a time in milliseconds and includes the wait in the queue. `layout` is `page` or `block`. */
+export function recognize(png, { deadline, signal, layout = 'page' }) {
   return new Promise((resolve, reject) => {
     const aborted = () => new AdapterError('ABORTED', 'The work was canceled.');
     if (signal?.aborted) return reject(aborted());
-    const job = { png, settled: false, kill: null };
+    const job = { png, layout, settled: false, kill: null };
     const onAbort = () => cancel(aborted());
     const timer = setTimeout(() => cancel(new AdapterError('TIMEOUT', 'OCR did not finish in time.')), Math.max(1, deadline - Date.now()));
     job.finish = (error, value) => {

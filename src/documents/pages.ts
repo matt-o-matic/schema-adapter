@@ -7,6 +7,8 @@ import { AdapterError } from '../errors.js';
 import { eachPageImage } from '../page-images.js';
 import { runTask } from '../pool.js';
 import type { LoadedFile } from '../read.js';
+import { visualLines, type Word } from './reading.js';
+import { forOcr } from './scan-image.js';
 import type { Limits } from '../types.js';
 
 export interface Segment { text: string; x0: number; x1: number }
@@ -25,39 +27,13 @@ export interface Page {
   images?: Uint8Array[];
   /** True if a part of the page could not be decoded. */
   incomplete?: boolean;
+  /** The words of the first OCR reading, for each image. */
+  words?: OcrLine[][];
+  /** Reads the images one more time, in another way. */
+  reread?: () => Promise<OcrLine[][]>;
 }
-
-interface Word { text: string; x0: number; x1: number; y0: number; y1: number }
-
-const middle = (values: number[]): number => [...values].sort((a, b) => a - b)[values.length >> 1] ?? 0;
-
-/** Puts OCR words back on their printed lines. OCR splits a wide line, such as a label and its amount, into blocks. */
-export function visualLines(ocrLines: { words: Word[] }[]): Segment[][] {
-  const words = ocrLines.flatMap(line => line.words).filter(word => word.text.trim());
-  if (!words.length) return [];
-  const slopes = ocrLines.filter(line => line.words.length > 1).map(({ words }) => {
-    const [first, last] = [words[0]!, words.at(-1)!];
-    return ((last.y1 + last.y0) - (first.y1 + first.y0)) / 2 / Math.max(1, (last.x0 + last.x1 - first.x0 - first.x1) / 2);
-  });
-  const slope = middle(slopes);
-  const height = middle(words.map(word => word.y1 - word.y0)) || 10;
-  const placed = words.map(word => ({ ...word, y: (word.y0 + word.y1) / 2 - slope * (word.x0 + word.x1) / 2 })).sort((a, b) => a.y - b.y);
-  const rows: (typeof placed)[] = [];
-  let center = -Infinity;
-  for (const word of placed) {
-    if (word.y - center > height * 0.7) rows.push([word]); else rows.at(-1)!.push(word);
-    const row = rows.at(-1)!;
-    center = row.reduce((sum, item) => sum + item.y, 0) / row.length;
-  }
-  return rows.map(row => {
-    const segments: Segment[] = [];
-    for (const { text, x0, x1 } of row.sort((a, b) => a.x0 - b.x0)) {
-      const last = segments.at(-1);
-      if (last && x0 - last.x1 < height * 1.5) { last.text += ` ${text}`; last.x1 = x1; } else segments.push({ text, x0, x1 });
-    }
-    return segments;
-  });
-}
+export interface OcrLine { words: Word[] }
+export { visualLines };
 
 const LONG_LINE = 4000;
 
@@ -111,10 +87,15 @@ export async function readPages(file: LoadedFile, limits: Limits, { pages: wante
       scans += 1;
       page.segments = [];
       if (!installed) { page.incomplete = true; return; }
+      page.words = [];
+      page.reread = () => Promise.all(pngs.map(async png => (await recognize(png, { deadline: Date.now() + limits.timeoutMs, signal })).lines as OcrLine[]));
       for (const png of pngs) {
         try {
-          const { lines } = await recognize(png, { deadline, signal });
-          page.segments.push(...visualLines(lines));
+          const { image, scale } = await forOcr(png);
+          const { lines } = await recognize(image, { deadline, signal, layout: 'block' }) as { lines: OcrLine[] };
+          const placed = lines.map(line => ({ words: line.words.map(word => ({ ...word, x0: word.x0 / scale, x1: word.x1 / scale, y0: word.y0 / scale, y1: word.y1 / scale })) }));
+          page.words.push(placed);
+          page.segments.push(...visualLines(placed));
         } catch (error) {
           if (!(error instanceof AdapterError) || error.code !== 'OCR_FAILED') throw error;
           page.incomplete = true;
