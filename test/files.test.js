@@ -285,3 +285,13 @@ test('section titles become a column, and a mapping that does not use it accepts
   const used = approveMapping({ schema, table: list, mapping: { ...mapping, fields: { ...mapping.fields, code: { op: 'text', source: 'Section' } } }, reviewed: ['code', 'price'] });
   await assert.rejects(applyMapping({ schema, table: plain, approved: used }), { code: 'SOURCE_CHANGED' });
 });
+
+test('a text file with a few damaged characters is read with a warning, and a binary file is refused', async () => {
+  const rows = Array.from({ length: 30 }, (_, index) => `${index + 1},Baker\x1as rack no. ${index + 1},${index + 3}.50`);
+  const read = text => readDocument({ bytes: Buffer.from(text), fileName: 'stock.csv' });
+  const { tables: [table], warnings } = await read(`Id,Name,Price\n${rows.join('\n')}\n`);
+  assert.deepEqual([table.columns, table.rows.length, table.rows[0].cells], [['Id', 'Name', 'Price'], 30, ['1', 'Baker\ufffds rack no. 1', '3.50']]);
+  assert.ok(warnings.includes('30 characters are damaged in the file and show as \ufffd. The program that wrote the file lost them, often quotes or dashes.'));
+  await assert.rejects(read('Id,Name\n1,a\0b\n'), { code: 'SIGNATURE_MISMATCH' });
+  await assert.rejects(read(`Id,Name\n1,${'\x02\x03ab'.repeat(20)}\n`), { code: 'INVALID_FILE' });
+});

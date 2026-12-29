@@ -467,7 +467,13 @@ export async function convert({ bytes, format, limits, withPieces = false }) {
   }
   else {
     let text = decodeText(bytes, warnings);
-    if (/[\0\x01-\x08\x0e-\x1f]/.test(text)) fail('INVALID_FILE', 'The file contains binary data and not text.');
+    // Old programs write a control code for a character that they cannot store, often a curly quote. A binary file is full of such codes.
+    const codes = text.match(/[\x01-\x08\x0e-\x1f]/g)?.length ?? 0;
+    if (text.includes('\0') || codes * 20 > text.length) fail('INVALID_FILE', 'The file contains binary data and not text.');
+    if (codes) {
+      text = text.replace(/[\x01-\x08\x0e-\x1f]/g, '\ufffd');
+      warnings.push(`${codes} ${codes === 1 ? 'character is' : 'characters are'} damaged in the file and show as \ufffd. The program that wrote the file lost them, often quotes or dashes.`);
+    }
     if (format === 'csv' || format === 'tsv') {
       const declared = /^sep=(.)\r?\n/i.exec(text);
       if (declared) text = text.slice(declared[0].length);
