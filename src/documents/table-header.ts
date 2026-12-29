@@ -8,10 +8,10 @@ const UNIT = /^\W*u[\s./]*(?:o[\s./]*)?m\W*$/i;
 
 /** Names of columns that hold a word of another column: "Price/Unit" is not a quantity, and "Total price" is not the price of one. */
 const NAMES: [RegExp, string][] = [
-  [/^\W*(?:price|cost|rate|charge|fee)\s*(?:\/|\bper\b)\s*\p{L}+\W*$|^\W*(?:units?|each|u)\s*[/.]?\s*(?:\p{Sc}|price|cost)\W*$|^\W*\p{Sc}\s*(?:\/|per)\s*\p{L}+\W*$/iu, 'Unit price'],
-  [/^\W*(?:total|line|ext(?:ended|\.)?|gross|net)\s*(?:price|cost|charge|value|amt)\W*$/i, 'Amount'],
-  [/^\W*(?:qnty|qnt|quant|qté|qtà|menge|cantidad)\W*$/iu, 'Qty'],
-  [/^\W*(?:articles?|goods|merchandise|commodit(?:y|ies)|designation|tasks?)(?:\s*(?:\/|&|and|or)\s*(?:services?|description|details?))?\W*$/i, 'Description']
+  [/^\W*(?:price|cost|rate|charge|fee|value|amt|amount)\s*(?:(?:\/|\bper\b)\s*\p{L}+|\(?(?:each|ea|per\s+(?:unit|item)|unit)\)?)\W*$|^\W*(?:units?|each|ea|u|per\s+(?:unit|item)|selling|sales?|list|hourly|single)\s*[/.]?\s*(?:\p{Sc}|price|cost|rate|value|amt|amount|charge)\W*$|^\W*per\s+(?:unit|item|piece|hour)\W*$|^\W*\p{Sc}\s*(?:\/|per)\s*\p{L}+\W*$/iu, 'Unit price'],
+  [/^\W*(?:total|line|ext(?:ended|\.)?|gross|net)\s*(?:price|cost|charge|value|amt|amount|sum)\W*$|^\W*(?:charges?|sum|ext(?:ended|ension)?)\W*$/i, 'Amount'],
+  [/^\W*(?:qnty|qnt|quant|q['’]?ty|qté|qtà|menge|cantidad|pieces|pcs|hrs|hours)\W*$/iu, 'Qty'],
+  [/^\W*(?:articles?|goods|merchandise|commodit(?:y|ies)|designation|tasks?|materials?|line\s+items?)(?:\s*(?:\/|&|and|or)\s*(?:services?|description|details?))?\W*$|^\W*(?:job|service|work|item|product)\s*(?:\/\s*)?(?:description|name|details?|service|performed)\W*$/i, 'Description']
 ];
 const ONLY_UNIT = /^\W*units?\W*$/i;
 /** The line with the usual names of its columns. "Unit" is the unit of the quantity if other columns name the quantity and the price. */

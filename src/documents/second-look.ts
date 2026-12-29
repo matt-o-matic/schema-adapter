@@ -96,16 +96,22 @@ export async function lookAgain(schema: TableSchema, found: (Reading | null)[], 
 
 /** The model and OCR can both read the "I" of "I0016219" as "1". If the other numbers of the vendor have a letter there, a person must look. */
 function askForLetters(item: Reading, columns: string[], forms: Set<string>, assume: Assume): void {
+  const doubt = (value: string): string | null => forms.has(formOf(value)) ? null : [...forms].map(form => withLetters(compact(value), form)).find(Boolean) ?? null;
+  markDoubt(item, columns, doubt, other => `The other numbers of this vendor have a letter here, so this number can be "${other}".`, assume);
+}
+
+/** Sends a value to the review if `doubt` returns another reading of it. This stays so if the record is checked again. */
+export function markDoubt(item: Reading, columns: string[], doubt: (value: string) => string | null, message: (other: string) => string, assume: Assume): void {
   const { check } = item;
-  const doubt = (value: unknown): string | undefined => typeof value === 'string' && !forms.has(formOf(value)) ? [...forms].map(form => withLetters(compact(value), form)).find(Boolean) ?? undefined : undefined;
-  if (!columns.some(name => doubt(item.checked.data[name]))) return;
+  const otherOf = (value: unknown): string | null => typeof value === 'string' ? doubt(value) : null;
+  if (!columns.some(name => otherOf(item.checked.data[name]))) return;
   item.check = (...options) => {
     const checked = check(...options);
     for (const name of columns) {
       const value = checked.data[name];
-      const other = doubt(value);
+      const other = otherOf(value);
       if (!other) continue;
-      checked.review.push({ path: name, reason: 'ambiguous', message: `The other numbers of this vendor have a letter here, so this number can be "${other}".`, candidate: String(value) });
+      checked.review.push({ path: name, reason: 'ambiguous', message: message(other), candidate: String(value) });
       checked.data[name] = null;
       delete checked.sources[name];
     }

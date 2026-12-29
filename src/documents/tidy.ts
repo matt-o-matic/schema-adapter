@@ -1,5 +1,5 @@
 // Prepares the lines and the answers of a record for the checks. The model and the sources keep the printed lines.
-import type { Header } from './labels.js';
+import { conceptOf, type Header } from './labels.js';
 import { tableHeader } from './table-header.js';
 import type { TableSchema } from '../types.js';
 import type { Line } from './pages.js';
@@ -7,7 +7,7 @@ import type { RawRecord } from './verify.js';
 
 const PAGE_NUMBER = /^\W*page\W*\d+\s*(?:of|\/)\s*\d+\W*$/i;
 /** Leaves out the lines that hold only a page number, such as "Page 1 of 2", and the column of row numbers. A quantity and its unit get their own cells. */
-export const tidyLines = (lines: Line[]): Line[] => withoutRowNumbers(withUnitsApart(withoutRates(lines.filter(line => !PAGE_NUMBER.test(line.text)))));
+export const tidyLines = (lines: Line[]): Line[] => withoutRowNumbers(withUnitsApart(withOneSign(withoutRates(lines.filter(line => !PAGE_NUMBER.test(line.text))))));
 
 /** OCR reads "VAT 6%" as "VAT €%". This is not an amount in euros. */
 const withoutRates = (lines: Line[]): Line[] => lines.map(line => {
@@ -36,33 +36,60 @@ function withUnitsApart(lines: Line[]): Line[] {
 }
 
 const bare = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+/** OCR reads a few of many "€" signs as "¢". */
+function withOneSign(lines: Line[]): Line[] {
+  let [euros, cents] = [0, 0];
+  for (const { text, fromImage } of lines) if (fromImage) for (const sign of text) if (sign === '€') euros += 1; else if (sign === '¢') cents += 1;
+  if (!cents || euros < 3 || cents * 3 > euros) return lines;
+  const euro = (text: string): string => text.replaceAll('¢', '€');
+  return lines.map(line => line.fromImage && line.text.includes('¢') ? { ...line, segments: line.segments.map(segment => ({ ...segment, text: euro(segment.text) })), text: euro(line.text) } : line);
+}
+
 /** How many lines a name in a narrow column can have. */
 const NAME_LINES = 3;
 
+/** The names without the words that have a digit: "Labour, 2 technicians" is "labourtechnicians". */
+const wordsOnly = (text: string): string => bare(text.split(/\s+/).filter(word => !/\d/.test(word)).join(' '));
+
 /**
- * Gives the names of line items their printed commas. A model can write "2 in. box" for the printed "2 in, box", because that is
- * the usual form. The lines show what is printed.
+ * Gives the names of line items their printed commas and numbers. A model can write "2 in. box" for the printed "2 in, box", because
+ * that is the usual form, or "Labour, technicians" for "Labour, 2 technicians". The lines show what is printed.
  */
-export function withPrintedCommas(schema: TableSchema, raw: RawRecord, lines: Line[]): RawRecord {
-  const changes = (schema.children ?? []).flatMap(child => child.columns.filter(column => column.type === 'string').flatMap(column => (raw.children[child.name] ?? []).flatMap(row => /[.;](?=\s|$)/.test(row.cells[column.name] ?? '') ? [{ row, name: column.name }] : [])));
-  if (!changes.length) return raw;
+export function withPrintedNames(schema: TableSchema, raw: RawRecord, lines: Line[]): RawRecord {
+  const names = (schema.children ?? []).flatMap(child => child.columns.filter(column => column.type === 'string' && conceptOf([column.name, ...(column.aliases ?? [])], 'cell') === 'description').flatMap(column => (raw.children[child.name] ?? []).flatMap(row => row.cells[column.name] ? [{ row, name: column.name }] : [])));
+  if (!names.length) return raw;
   const printed = new Map<string, string>();
+  // Null if two printed names differ in their numbers only.
+  const numbered = new Map<string, string | null>();
+  const show = (text: string): void => {
+    printed.set(bare(text), text);
+    if (!/\d/.test(text) || !/\p{L}{3}/u.test(text)) return;
+    const key = wordsOnly(text), known = numbered.get(key);
+    numbered.set(key, known === undefined || (known !== null && bare(known) === bare(text)) ? text : null);
+  };
   lines.forEach((line, index) => {
     for (const segment of line.segments) {
       let text = segment.text;
-      printed.set(bare(text), text);
+      show(text);
       for (const below of lines.slice(index + 1, index + NAME_LINES)) {
         const next = below.page === line.page ? below.segments.find(({ x0 }) => Math.abs(x0 - segment.x0) < 15) : undefined;
         if (!next) break;
         text += ` ${next.text}`;
-        printed.set(bare(text), text);
+        show(text);
       }
     }
   });
   const cells = new Map<object, Record<string, string | null>>();
-  for (const { row, name } of changes) {
+  for (const { row, name } of names) {
     const value = row.cells[name]!, own = printed.get(bare(value));
-    if (!own) continue;
+    if (!own) {
+      const complete = /\d/.test(value) ? null : numbered.get(bare(value));
+      // The number stands inside the name. In front of it or behind it, it can be the quantity.
+      const words = complete?.split(/\s+/) ?? [];
+      if (complete && !/\d/.test(words[0]!) && !/\d/.test(words.at(-1)!)) cells.set(row, { ...(cells.get(row) ?? row.cells), [name]: complete });
+      continue;
+    }
+    if (!/[.;](?=\s|$)/.test(value)) continue;
     // The place of a sign is the number of letters and digits in front of it, because OCR can lose a space.
     const commas = new Set([...own.matchAll(/,/g)].map(({ index }) => bare(own.slice(0, index)).length));
     const text = value.replace(/[.;](?=\s)/g, (sign, at: number) => commas.has(bare(value.slice(0, at)).length) ? ',' : sign)

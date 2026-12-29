@@ -74,11 +74,11 @@ const TOTALS = new Set(['subtotal', 'total', 'tax', 'tax-included', 'due', 'bala
 /** Names of time zones that are not the label of a number on a receipt. */
 const ZONE = /^(?:UTC|UT|GMT|MSK|MSD|WIB|WITA|WIT|THA|[ECMP]T|(?:[ECMPAHIJKYNB]|AK|HA|MS|NZ|AE|AC|AW|SA|WA|CH|PK|HK|SG|IR|ND)[SD]T|(?:C|W|E)E?S?T|(?:[WCE]A|SG|HK|PK|PH|IC|MY|BR|CL|CO|PE|VE|AR|NP)T)$/;
 
-/** The first word of a phrase that makes another amount out of a total, such as "per month" and "excl. tax". */
-/** "Tax Invoice No" has no amount of tax. */
-const TAX_DOCUMENT = /\btax\s+(?:invoice|receipt|bill|no|number|id|reg\w*|point|date|code)\b/i;
+/** "Tax Invoice No", "GST Reg. No." and "Delivery Note" have no amount. */
+const NO_AMOUNT = /\b(?:tax|vat|gst|hst|pst|qst)\s+(?:invoice|receipt|bill|no|number|id|reg\w*|point|date|code)\b|\b(?:ship\w*|deliver\w*|freight|courier|carriage|dispatch)\s+(?:notes?|date|day|time|no|number|ref\w*|address|method|terms?|to|via|by|ticket|slip|docket|order|advice|instructions?)\b/i;
 /** Words of a sentence such as "Please pay this invoice within 10 days". */
 const PAYING = new Set(['please', 'kindly', 'pay', 'payment', 'payments', 'payable', 'due', 'is', 'are', 'this', 'the', 'your', 'invoice', 'bill', 'account', 'amount', 'balance', 'total', 'in', 'full', 'settle']);
+/** The first word of a phrase that makes another amount out of a total, such as "per month" and "excl. tax". */
 const CHANGES_TOTAL = /^\W*(?:[-+]|(?:per|each|every|excl?\w*|before|without|not|un\w+|past|overdue|plus|less|minus|part\w*|deposit|month\w*|week\w*|year\w*|annual\w*|[ymq]td)\b)/i;
 /** What a form prints in the cell behind a total. */
 const HARMLESS_NEXT = /\b(?:signatures?|received\s+by|e\s?&\s?oe?|unpaid|overdue|past\s+due|credit\s+terms?|not\s+an?\s+(?:tax\s+)?(?:invoice|receipt))(?!\p{L})/giu;
@@ -90,6 +90,10 @@ const isDate = (column: SchemaColumn): boolean => column.type === 'date' || colu
 
 /** How many more signs than all others a name at the top needs to pass without a label, and how many fewer send it to a person. */
 const CLEAR = 3, WEAK = -8;
+/** `proven` if quantity times price is the amount and the forms of the numbers show which one is which, and `fits` if they do not. */
+type Proof = 'none' | 'fits' | 'differs' | 'proven';
+/** True if a value stands in the column that the proven rows show for this concept. */
+type Shown = (place: Place, concept: 'quantity' | 'price') => boolean;
 interface Place { index: number; segment: number; start: number; end: number; /** A name over several lines. */ joined?: { text: string; cells: Array<{ index: number; segment: number }> } }
 
 /** The day of a printed date, as 2026-03-31. It fails if the date can have two meanings. */
@@ -135,6 +139,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   const cited = new Map<string, string[]>(); // the place of a printed value, with the fields that use it
   const usedLines = new Set<number>();
   const usedAmounts = new Set<string>();
+  const unusedAmounts = new Map<RecordReview, number>(); // the review entries for amounts below the items, with their lines
 
   const headers = new Map<number, Header[]>();
   lines.forEach((line, index) => { const header = tableHeader(line); if (header && !isSummary(lines, index)) headers.set(index, header); });
@@ -167,7 +172,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     if (!parts || parts[0]! > 12 || parts[1]! > 12 || parts[0] === parts[1]) return day;
     if (!days) {
       days = { named: new Set(), digits: new Set() };
-      for (const line of lines) for (const date of datesIn(line.text)) {
+      // "Date 06/05/2026" and "Due 05/06/2026" are two days, and both are answers.
+      const answered = new Set(schema.columns.filter(isDate).flatMap(({ name }) => (raw.fields[name] ?? []).map(({ value }) => value?.trim())));
+      for (const line of lines) for (const date of datesIn(line.text)) if (!answered.has(date.text.trim())) {
         const digits = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/.exec(joinedDate(date.text));
         if (digits) days.digits.add(digits.slice(1).map((part, at) => Number(part) % (at === 2 ? 100 : 1000)).join('/'));
         else try { days.named.add(dayOf(date.text, assume, order)); } catch { /* it does not help */ }
@@ -376,6 +383,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     const mixed = spans.map((span, index) => Boolean(span) && spans.some((other, at) => at !== index && other && other.start <= span!.end && other.end >= span!.start));
     const disordered = spans.map((span, index) => Boolean(span) && spans.slice(0, index).some(other => other && other.start > span!.start));
 
+    const proofs = rows.map((row, position) => { const span = spans[position]; return span ? provenByMath(child, row, all.slice(span.start, span.end + 1)) : 'none'; });
+    const shown = columnsOf(child, rows.flatMap((row, position) => proofs[position] === 'proven' ? [{ row, within: all.slice(spans[position]!.start, spans[position]!.end + 1) }] : []));
     children[child.name] = rows.map((row, position) => {
       const span = spans[position]!;
       const at = `${child.name}[${position}]`;
@@ -386,7 +395,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       if (summary) add(at, 'label-mismatch', `This line is the ${summary} of the document and not an item.`, squash(lines[span!.start]!.text));
       else if (span) for (let index = span.start; index <= span.end; index++) usedLines.add(index);
       const within = span ? all.slice(span.start, span.end + 1) : [];
-      const proof = span ? provenByMath(child, row, within) : 'none';
+      const proof = proofs[position]!;
       const proven = proof === 'proven';
       const header = span ? headerAbove(span.start) : undefined;
       for (const column of child.columns) {
@@ -399,7 +408,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
         }
         if (!span) { add(path, 'not-found', 'The line of this item was not found in the document.', value); continue; }
         if (mixed[position] || disordered[position]) { add(path, 'same-source', 'The lines of two items overlap, so this value can belong to the other item.', value); continue; }
-        const accepted = checkCell(column, value, within, header, path, proof);
+        const accepted = checkCell(column, value, within, header, path, proof, shown);
         if (!accepted) continue;
         out[column.name] = accepted.value;
         if (typeof accepted.value === 'number') {
@@ -446,6 +455,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const label = labelIn(line.text, 'money')?.concept;
       if (label && label !== 'fee') continue; // a discount or another labeled amount, which the fields cover
       if (++missed <= 5) add(child.name, 'uncited-amount', `Line ${line.id} on page ${line.page} has an amount that no line item uses.`, squash(line.text));
+      if (missed <= 5) unusedAmounts.set(review.at(-1)!, index);
     }
   }
 
@@ -468,8 +478,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     return [...header].sort((a, b) => distance(a) - distance(b))[0]!.concept;
   }
 
-  /** `proven` if quantity times price is the amount, and the forms of the numbers show which one is which. */
-  function provenByMath(child: ChildSchema, row: CitedRow, within: number[]): 'none' | 'fits' | 'differs' | 'proven' {
+  function provenByMath(child: ChildSchema, row: CitedRow, within: number[]): Proof {
     const part = (concept: string): { value: number; money: boolean; printed: boolean } | null => {
       const column = child.columns.find(item => isNumeric(item) && cellConcept(item) === concept);
       const text = column && row.cells[column.name];
@@ -483,6 +492,24 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     return !quantity.money && price.money && amount.money && price.printed && amount.printed && Math.abs(price.value) >= 0.02 ? 'proven' : 'fits';
   }
 
+  /**
+   * The columns of the quantities and of the prices, from the rows that prove themselves. "2.25" and "464.00" both look like
+   * a price, and the other rows show which one is it. Null if the columns are not apart.
+   */
+  function columnsOf(child: ChildSchema, proven: { row: CitedRow; within: number[] }[]): Shown | null {
+    const ranges = new Map<string, { x0: number; x1: number }>();
+    for (const { row, within } of proven) for (const concept of ['quantity', 'price']) {
+      const places = find(row.cells[child.columns.find(item => isNumeric(item) && cellConcept(item) === concept)!.name]!, 'money', within);
+      if (places.length !== 1) continue;
+      const { x0, x1 } = lines[places[0]!.index]!.segments[places[0]!.segment]!, known = ranges.get(concept);
+      ranges.set(concept, known ? { x0: Math.min(known.x0, x0), x1: Math.max(known.x1, x1) } : { x0, x1 });
+    }
+    const [quantity, price] = [ranges.get('quantity'), ranges.get('price')];
+    if (!quantity || !price || (quantity.x0 <= price.x1 && quantity.x1 >= price.x0)) return null;
+    const meets = (range: { x0: number; x1: number }, { index, segment }: Place): boolean => { const { x0, x1 } = lines[index]!.segments[segment]!; return x0 <= range.x1 && x1 >= range.x0; };
+    return (place, concept) => meets(concept === 'price' ? price : quantity, place) && !meets(concept === 'price' ? quantity : price, place);
+  }
+
   /** Only a price that is printed with more than two decimals can be rounded, by half of its last digit. */
   function fitsMath(quantity: number, price: number, amount: number, printed: string): boolean {
     const decimals = /\.(\d+)$/.exec(plainNumber(amountsIn(printed)[0]?.number ?? '', mark) ?? '')?.[1]!.length ?? 0;
@@ -493,7 +520,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     return conceptOf([column.name, ...(column.aliases ?? [])], 'cell');
   }
 
-  function checkCell(column: SchemaColumn, value: string, within: number[], header: Header[] | undefined, path: string, proof: 'none' | 'fits' | 'differs' | 'proven'): { value: OutputValue } | null {
+  function checkCell(column: SchemaColumn, value: string, within: number[], header: Header[] | undefined, path: string, proof: Proof, shown: Shown | null): { value: OutputValue } | null {
     const kind: Kind = isNumeric(column) ? 'money' : isDate(column) ? 'date' : 'cell';
     const concept = cellConcept(column);
     const proven = proof === 'proven';
@@ -547,12 +574,14 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       } else if (concept === 'quantity') {
         const leading = places.find(item => item.segment === 0 && !/[\p{L}\p{N}]/u.test(lines[item.index]!.segments[0]!.text.slice(0, item.start)) && item.index === within[0]);
         const unit = places.find(item => /^\s*(?:x|@|ea|pcs?|hrs?|hours?)\b/i.test(lines[item.index]!.segments[item.segment]!.text.slice(item.end)) || /(?:qty|quantity|x)\s*:?\s*$/i.test(lines[item.index]!.segments[item.segment]!.text.slice(0, item.start)));
-        if (!leading && !unit && !proven) { add(path, 'no-label', 'Nothing in the document shows that this is a quantity.', value); return null; }
-        place = leading ?? unit ?? place;
+        const own = proof === 'fits' ? places.find(item => shown?.(item, 'quantity')) : undefined;
+        if (!leading && !unit && !proven && !own) { add(path, 'no-label', 'Nothing in the document shows that this is a quantity.', value); return null; }
+        place = leading ?? unit ?? own ?? place;
       } else if (concept === 'price') {
         const unit = places.find(item => /(?:@|x|each|per)\s*[$€£]?\s*$/i.test(lines[item.index]!.segments[item.segment]!.text.slice(0, item.start)) || /^\s*(?:\/|each|ea|per)\b/i.test(lines[item.index]!.segments[item.segment]!.text.slice(item.end)));
-        if (!unit && !proven) { add(path, 'no-label', 'Nothing in the document shows that this is a unit price.', value); return null; }
-        place = unit ?? places.find(item => item.start !== last.start || item.segment !== last.segment) ?? place;
+        const own = proof === 'fits' ? places.find(item => shown?.(item, 'price')) : undefined;
+        if (!unit && !proven && !own) { add(path, 'no-label', 'Nothing in the document shows that this is a unit price.', value); return null; }
+        place = unit ?? own ?? places.find(item => item.start !== last.start || item.segment !== last.segment) ?? place;
       }
     }
     try {
@@ -695,7 +724,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     if (!answers.length) {
       if (agreed) return;
       // OCR can lose the amount and keep its label, such as "Tax".
-      const bare = kind !== 'money' || !concept || own.length ? undefined : outside.find(line => (line.fromImage && MISSED[concept] !== undefined && !line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)) && line.segments.some(({ text }) => labelIn(withoutNames(text), 'money')?.concept === concept && !TAX_DOCUMENT.test(text) && normalizeName(text).split(' ').length <= 4)));
+      const bare = kind !== 'money' || !concept || own.length ? undefined : outside.find(line => (line.fromImage && MISSED[concept] !== undefined && !line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)) && line.segments.some(({ text }) => labelIn(withoutNames(text), 'money')?.concept === concept && !NO_AMOUNT.test(text) && normalizeName(text).split(' ').length <= 4)));
       own.push(...(MISSED[concept ?? ''] ?? []).flatMap(other => spotsOf(kind, other)));
       if (bare) add(path, 'maybe-missed', 'The document has this label, but its amount could not be read.', squash(bare.text));
       else if (own.length) add(path, 'maybe-missed', 'The document has a value with this label, but the model did not return it.', own[0]!.text);
@@ -870,7 +899,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const labeled = (item: Place): boolean => {
         const { text } = lines[item.index]!.segments[item.segment]!;
         const before = normalizeName(text.slice(0, item.start)).split(' ').filter(word => word && word !== 'of');
-        return before.length > 0 && before.every(word => label.has(word) || (label.has('terms') && PAYING.has(word))) && !/[\p{L}\p{N}]/u.test(text.slice(item.end));
+        return before.length > 0 && before.every(word => label.has(word) || label.has(`${word}s`) || (label.has('terms') && PAYING.has(word))) && !/[\p{L}\p{N}]/u.test(text.slice(item.end));
       };
       const whole = places.find(item => complete(item, kind) || labeled(item));
       if (!whole) return refuse('partial-text', 'The value is only a part of the printed text.');
@@ -904,7 +933,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   function adjustment(settles: (index: number, paid: number | null) => boolean): { text: string } | undefined {
     const PAYMENT = /\b(?:paid|payments?(?!\s+(?:terms?|methods?|due|instructions?|details|options?|ref\w*|address|information|questions?|portal|to(?!\s+date))\b)|pre-?paid|pre-?payments?|deposits?|down\s?payment|advances?|retainer|(?<!\b(?:goods|items?|units?|qty|quantity|orders?|materials?|parts?)\s)received|(?:previous|prior|opening|last|old|past)\s+(?:balance|due)|balance\s+(?:forward|brought\s+forward)|(?:balance|amount)\s+from|(?:carried|brought)\s+(?:forward|over)|amounts?\s+applied|gift\s+(?:cards?|certificates?)|vouchers?|credits?(?!\s*(?:cards?|limits?|terms?|notes?|memos?|checks?)\b)|less(?!\s+than|\W{1,4}(?:(?!early|prompt|cash|payment|settlement)[\w.]{1,20}%?\s{1,3})?(?:discounts?|rebates?|allowances?)\b))\b/i;
     const amountOf = (text: string): Amount | undefined => amountsIn(text).find(({ start, end, number, money }) => /[1-9]/.test(number)
-      && (money || !(/^\d{4}$/.test(number) && /\b(?:visa|master\s?card|amex|american\s+express|discover|debit|credit|card)[\s.:#*x•]*$/i.test(text.slice(0, start)) || /^\s*(?:days?|months?|weeks?|hours?|hrs?|st|nd|rd|th)\b/i.test(text.slice(end)) || /(?:\bnet|#|\*|[x•]{2,}|\b(?:no|nr|number|ending|in|account|acct|iban|routing|phone|ref|reference|check|cheque|invoice|page|po))[\s.:#]*$/i.test(text.slice(0, start)))));
+      && (money || !(/^\d{4}$/.test(number) && /\b(?:visa|master\s?card|amex|american\s+express|discover|debit|credit|card)[\s.:#*x•]*$/i.test(text.slice(0, start)) || /^\s*(?:days?|months?|weeks?|hours?|hrs?|st|nd|rd|th)\b/i.test(text.slice(end)) || /(?:\bnet|#|\*|[x•]{2,}|\b(?:no|nr|number|ending|in|account|acct|iban|routing|phone|ref|reference|check|cheque|invoice|page|po))[\s.:#]*$|\b(?:account|acct|iban|routing|sort\s+code|bsb)\b[\s.:#\d-]{1,40}$/i.test(text.slice(0, start)))));
     for (const [index, { segments, page }] of outside.entries()) for (const [at, { text, x0, x1 }] of segments.entries()) {
       const match = PAYMENT.exec(text);
       if (!match) continue;
@@ -1090,6 +1119,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     if (foreign.length) add(null, 'currency', `The amounts are in ${foreign.join(', ')}, and the schema has no currency column.`);
   }
 
+  // "Value of Goods 3,600.00" below the items is the subtotal if it passed as one, and not a missed item.
+  const summed = new Set([...cited].filter(([, paths]) => paths.some(path => conceptOf([path], 'money') === 'subtotal' && data[path] !== null)).map(([key]) => Number(key.split(':')[0])));
+  for (let at = review.length - 1; at >= 0; at--) if (unusedAmounts.has(review[at]!) && summed.has(unusedAmounts.get(review[at]!)!)) review.splice(at, 1);
   // Two fields cannot come from one printed value.
   for (const [key, paths] of cited) {
     if (paths.length < 2) continue;

@@ -275,7 +275,7 @@ test('the heading of an address beside a number is not a part of the number', as
 });
 
 test('one unknown column name does not hide the other columns', async () => {
-  const [parts, wash] = [{ quantity: '2.25', description: 'Pump seal kit', unit_price: '2.00', amount: '4.50' }, { quantity: '3', description: 'Copper pipe', unit_price: '5.00', amount: '15.00' }];
+  const [parts, wash] = [{ quantity: '2.25', description: 'Pump seal kit', unit_price: '2.00', amount: '4.50' }, { quantity: '3.00', description: 'Copper pipe', unit_price: '5.00', amount: '15.00' }];
   const items = 'Pump seal kit | 2.25 | 2.00 | 4.50\n2 | Copper pipe | 3 | 5.00 | 15.00\nTotal | | | | $19.50';
   const answer = { ...facts, subtotal: null, tax: null, currency: null, total: '$19.50', rows: [parts, wash] };
   const record = await one(`${head}\n# | Description of goods | Hrs/Qty | Price each | Value\n1 | ${items}`, answer);
@@ -286,9 +286,9 @@ test('one unknown column name does not hide the other columns', async () => {
 });
 
 test('two unknown column names do not hide four known columns', async () => {
-  const [parts, wash] = [{ quantity: '2.25', description: 'Pump seal kit', unit_price: '2.00', amount: '4.50' }, { quantity: '3', description: 'Copper pipe', unit_price: '5.00', amount: '15.00' }];
+  const [parts, wash] = [{ quantity: '2.25', description: 'Pump seal kit', unit_price: '2.00', amount: '4.50' }, { quantity: '3.00', description: 'Copper pipe', unit_price: '5.00', amount: '15.00' }];
   const answer = { ...facts, subtotal: null, tax: null, currency: null, total: '$19.50', rows: [parts, wash] };
-  const table = names => `${head}\n${names}\nK337 | Pump seal kit | 2.25 | EA | 2.00 | 4.50\nK338 | Copper pipe | 3 | FT | 5.00 | 15.00\nTotal | | | | | $19.50`;
+  const table = names => `${head}\n${names}\nK337 | Pump seal kit | 2.25 | EA | 2.00 | 4.50\nK338 | Copper pipe | 3.00 | FT | 5.00 | 15.00\nTotal | | | | | $19.50`;
   const record = await one(table('Item No. | Details | Qty | U/M | Rate | Net'), answer);
   assert.deepEqual([record.review, record.children.lines.map(line => line.quantity)], [[], [2.25, 3]]);
   // With three known columns, two unknown names are too many.
@@ -861,4 +861,130 @@ test('the question about a total goes to the last page of the document', async (
   await scan(pages.map(page => page.replace('Total |', 'Altogether |')), [{ ...facts, total: null }], { numbers: ['A-1', 'A-1'], roles: ['start', 'continues'], requests, look: () => ({ value: '$38.50', label: 'Altogether' }) });
   assert.match(requests[0].input, /total/);
   assert.equal((await sharp(requests[0].images[0].data).metadata()).height, 610);
+});
+
+test('a closer look at a number that starts with "1" can show the letter "I"', async () => {
+  const page = `${head.replace('A-1', '1539913')}\n${table}`;
+  const answer = { ...facts, invoice_number: '1539913' };
+  const requests = [];
+  const read = value => one(page, answer, { requests, look: () => ({ value, label: 'Invoice No:' }) });
+  const doubt = await read('I539913');
+  assert.deepEqual([doubt.data.invoice_number, reasons(doubt, 'invoice_number')], [null, ['ambiguous']]);
+  assert.doesNotMatch(requests[0].input + requests[0].instructions, /539913/);
+  // The same number, and the number of something else on the line, change nothing.
+  for (const value of ['1539913', '2414964', null]) {
+    const record = await read(value);
+    assert.deepEqual([record.data.invoice_number, record.review], ['1539913', []], String(value));
+  }
+  // Other numbers need no closer look.
+  requests.length = 0;
+  await one(`${head}\n${table}`, facts, { requests, look: () => ({ value: 'I-1', label: null }) });
+  assert.equal(requests.length, 0);
+});
+
+const items = `Quantity | Description | Unit Price | Amount\n2 | Copper pipe | 10.00 | 20.00\n3 | Pump seal kit | 5.00 | 15.00`;
+/** Text without OCR. Each item gets the line that has its name. */
+const onText = (content, answer = facts, assume = {}) => record(content, { ...answer, rows: answer.rows.map(row => ({ ...row, line: content.split('\n').findIndex(line => line.includes(row.description)) + 1 })) }, { assume: { dollar: 'USD', ...assume }, pages: { 1: [start(null)] } });
+
+test('a subtotal with an unknown name that passed is not a missed item', async () => {
+  const page = `${head}\n${items}\nValue of Goods | | | 35.00\nTax | | | 3.50\nTotal | | | $38.50`;
+  const right = await onText(page);
+  assert.deepEqual([right.data.subtotal, right.review], [35, []]);
+  // An amount that is not the sum of the items can be a missed item.
+  const missed = await onText(page.replace('Value of Goods | | | 35.00', 'Garden hose | | | 35.00').replace('$38.50', '$73.50'), { ...facts, subtotal: null, total: '$73.50' });
+  assert.ok(reasons(missed, 'lines').includes('uncited-amount'));
+});
+
+test('the other rows show which column has the price, if a quantity looks like an amount', async () => {
+  const page = (quantity, price) => `${head}\nCount | Thing | Eachone | Lines\n2 | Copper pipe | 10.00 | 20.00\n${quantity} | Pump seal kit | ${price} | 13.50\nTotal | | | $33.50`;
+  const answer = row => ({ ...facts, subtotal: null, tax: null, total: '$33.50', rows: [rows[0], { ...rows[1], amount: '13.50', ...row }] });
+  const right = await onText(page('2.25', '6.00'), answer({ quantity: '2.25', unit_price: '6.00' }));
+  assert.deepEqual([right.children.lines.map(line => [line.quantity, line.unit_price]), right.review], [[[2, 10], [2.25, 6]], []]);
+  // The model changed the two columns.
+  const wrong = await onText(page('2.25', '6.00'), answer({ quantity: '6.00', unit_price: '2.25' }));
+  assert.ok(reasons(wrong, 'lines[1].unit_price').length > 0);
+  // Without another row, nothing shows it.
+  const alone = await onText(page('2.25', '6.00').replace('2 | Copper pipe | 10.00 | 20.00\n', '').replace('$33.50', '$13.50'), { ...answer({ quantity: '2.25', unit_price: '6.00' }), total: '$13.50', rows: [{ ...rows[1], quantity: '2.25', unit_price: '6.00', amount: '13.50' }] });
+  assert.ok(reasons(alone, 'lines[0].unit_price').length > 0);
+});
+
+test('the number of a tax registration or of a delivery is not a lost amount', async () => {
+  const answer = { ...facts, tax: null, subtotal: '35.00', total: '$35.00' };
+  const page = extra => `${head}\n${extra}\n${items}\nSubtotal | | | 35.00\nTotal | | | $35.00`;
+  for (const extra of ['GST Reg. No. | 84-1724008', 'Delivery Note | DN72318', 'Delivery Date | 2026-02-01', 'VAT Number | 84-1724008']) assert.deepEqual((await one(page(extra), answer)).review, [], extra);
+  for (const [extra, path] of [['GST | x.z0', 'tax'], ['Delivery | IS.z', 'shipping']]) assert.deepEqual(reasons(await one(page(extra), answer), path), ['maybe-missed'], extra);
+});
+
+test('the number of a bank account is not a payment', async () => {
+  const page = `${head}\nAmount Payable: $38.50`;
+  const answer = { ...facts, subtotal: null, tax: null, rows: [] };
+  for (const line of ['Please make payment by bank transfer to account 40-11-62 77120934.', 'Payment by bank transfer to IBAN 40116277120934']) {
+    const record = await one(`${page}\n${line}`, answer);
+    assert.deepEqual([record.data.total, record.review], [38.5, []], line);
+  }
+  assert.ok(reasons(await one(`${page}\nPayment by bank transfer 20.00`, answer), 'total').length > 0);
+});
+
+test('the second look finds a charge that the first answer does not have, if the total does not add up', async () => {
+  const page = `${head}\n${table.replace('Tax |', 'Handling | | | 9.95\nTax |').replace('$38.50', '$48.45')}`;
+  const answer = { ...facts, total: '$48.45' };
+  const record = await one(page, answer, { look: line => /shipping/.test(line) ? { value: '9.95', label: 'Handling' } : undefined });
+  assert.deepEqual([record.data.shipping, record.review], [9.95, []]);
+  const open = await one(page, answer, { look: line => /shipping/.test(line) ? { value: '8.95', label: 'Handling' } : undefined });
+  assert.ok(open.review.length > 0);
+});
+
+test('a correction of an amount does not change the same number in a sentence', async () => {
+  const page = `${head}\n${table.replace('Tax |', 'Haulage | | | 15.00\nTax |').replace('$38.50', '$53.50')}\nPayment due within 15 days.`;
+  const record = await one(page, { ...facts, shipping: '15.00', total: '$53.50', payment_terms: 'Payment due within 15 days.' }, { look: line => /shipping/.test(line) ? { value: '15.00', label: 'Haulage' } : undefined });
+  assert.deepEqual([record.data.shipping, record.data.payment_terms, record.review], [15, 'Payment due within 15 days.', []]);
+});
+
+test('a few misread euro signs are not another currency', async () => {
+  const euros = `${head}\n${table}`.replaceAll('$', '').replace(/(\d+\.\d\d)(?= \||$)/gm, '€$1');
+  const answer = { ...facts, currency: '€', total: '€38.50' };
+  const record = await one(euros.replace('€5.00', '¢5.00'), answer);
+  assert.deepEqual([record.data.currency, record.review], ['EUR', []]);
+  assert.ok(reasons(await one(euros.replace('€5.00', '$5.00'), answer), 'currency').length > 0);
+});
+
+test('the name of an item gets the printed number back that the model left out', async () => {
+  const page = `${head}\n${table.replace('Copper pipe', 'Labour, 2 technicians')}`;
+  const answer = { ...facts, rows: [{ ...rows[0], description: 'Labour, technicians' }, rows[1]] };
+  assert.equal((await one(page, answer)).children.lines[0].description, 'Labour, 2 technicians');
+  // If two printed names differ in the number only, nothing shows which one is meant.
+  const both = `${head}\n${table.replace('Copper pipe', 'Labour, 2 technicians').replace('Pump seal kit', 'Labour, 3 technicians')}`;
+  assert.equal((await one(both, { ...facts, rows: [answer.rows[0], { ...rows[1], description: 'Labour, 3 technicians' }] })).children.lines[0].description, 'Labour, technicians');
+});
+
+test('an invoice with unknown labels gets a closer look and not the readings of a receipt', async () => {
+  const page = `${head}\nCustomer Details | Harbor Hotel\nPayable On | 2026-03-05\n${table}`;
+  const tasks = [];
+  const lines = page.split('\n').map((line, index) => lineOf(line, index + 1, 1));
+  const answer = { ...facts, customer: 'Harbor Hotel', due_date: '2026-03-05' };
+  const provider = { name: 'fake', async complete({ task, input, responseSchema }) {
+    tasks.push(task);
+    if (task === 'split') return { output: { pages: [{ page: 1, segments: [start(null, { number: 'A-1' })] }] } };
+    if (task === 'look') return { output: { answers: input.split('\n').filter(line => /^\d+\. Image/.test(line)).map((line, index) => ({ question: index + 1, ...(/customer/.test(line) ? { value: 'Harbor Hotel', label: 'Customer Details' } : { value: '2026-03-05', label: 'Payable On' }) })) } };
+    const { rows: list, ...fields } = answer;
+    return { output: Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type, items: item, properties }]) => [key, type === 'object' ? { value: fields[key] ?? null, ...(properties?.page ? { page: null } : {}) } : list.map(row => ({ ...Object.fromEntries(Object.keys(item.properties).map(name => [name, null])), ...row }))])) };
+  } };
+  const { records } = await extractPages([{ page: 1, images: [blank], words: [wordsOf(page)], lines }], { schema: invoice, provider, assume: { dollar: 'USD' }, concurrency: 1 });
+  assert.deepEqual([tasks, records[0].data.due_date, records[0].review], [['split', 'extract', 'look'], '2026-03-05', []]);
+});
+
+test('the due date is not a second form of the invoice date', async () => {
+  const page = `${head.replace('2026-02-03', '06/05/2026')}\nDue Date: 05/06/2026\n${table}`;
+  const record = (await scan([page], [{ ...facts, issue_date: '06/05/2026', due_date: '05/06/2026' }, facts], { numbers: ['A-1'] }))[0];
+  assert.ok(record.review.every(({ message }) => !/Another date/.test(message)), JSON.stringify(record.review));
+  const ordered = await onText(page, { ...facts, issue_date: '06/05/2026', due_date: '05/06/2026' }, { dateOrder: 'DMY' });
+  assert.deepEqual([ordered.data.issue_date, ordered.data.due_date, ordered.review], ['2026-05-06', '2026-06-05', []]);
+});
+
+test('savings on an invoice are its discount, if the second look and the sum agree', async () => {
+  const page = `${head}\n${table.replace('Tax |', 'Savings | | | -5.00\nTax |').replace('$38.50', '$33.50')}`;
+  const answer = { ...facts, discount: '-5.00', total: '$33.50' };
+  const record = await one(page, answer, { look: () => ({ value: '-5.00', label: 'Savings' }) });
+  assert.deepEqual([record.data.discount, record.review], [-5, []]);
+  assert.ok((await one(page, answer, { look: () => ({ value: '-6.00', label: 'Savings' }) })).review.length > 0);
 });

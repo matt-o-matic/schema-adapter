@@ -7,15 +7,16 @@ import { normalizeName, similarity } from '../names.js';
 import { ask, listOf, object } from '../provider.js';
 import { loadFile, type FileInput } from '../read.js';
 import { requireSchema } from '../schema.js';
-import type { JsonSchema, Limits, ModelProvider, ModelResponse, OutputRow, TableSchema } from '../types.js';
+import type { JsonSchema, Limits, ModelProvider, ModelResponse, OutputRow, SchemaColumn, TableSchema } from '../types.js';
 import { confirmValues } from './confirm.js';
 import { compareReadings } from './agreement.js';
 import { conceptOf } from './labels.js';
 import { readPages, type Line, type Page } from './pages.js';
+import { isAddress } from './parties.js';
 import { lookAgain, useUsualSpelling, type Reading } from './second-look.js';
 import { clearTerms, dateOrders } from './settle.js';
 import { areScansOfOne, pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
-import { tidyLines, withPrintedCommas } from './tidy.js';
+import { tidyLines, withPrintedNames } from './tidy.js';
 import { checkRecord, type Assume, type CheckedRecord, type Cited, type CitedRow, type RawRecord, type RecordReview, type TotalResult, type ValueSource } from './verify.js';
 
 export interface ExtractProgress { stage: 'read' | 'split' | 'extract'; done: number; total: number }
@@ -149,6 +150,16 @@ function partsOf(record: FoundRecord, pages: Map<number, Page>): Part[] {
   return parts;
 }
 
+/** True for a document with a customer and a due date, an order number or payment terms, or with a customer that has an address. The answers of the model show it, also if the labels are not known. */
+function isInvoice(schema: TableSchema, { raw, lines }: Reading): boolean {
+  const answer = (test: (names: string[], column: SchemaColumn) => boolean): string | undefined => schema.columns.filter(column => test([column.name, ...(column.aliases ?? [])], column)).map(({ name }) => raw.fields[name]?.find(({ value }) => value?.trim())?.value?.trim()).find(Boolean);
+  const customer = answer(names => conceptOf(names, 'party') === 'customer');
+  // A shop prints "Customer: CASH" for everybody.
+  if (!customer || /^\W*(?:cash|walk[\s-]?in|guest|counter|customer)\b/i.test(customer)) return false;
+  if (answer(names => conceptOf(names, 'date') === 'due' || conceptOf(names, 'code') === 'order' || names.some(name => /\bterms\b/.test(normalizeName(name))))) return true;
+  return lines.some((line, index) => line.segments.some(({ text, x0, x1 }) => text.toLowerCase().includes(customer.toLowerCase()) && lines.slice(index + 1, index + 4).some(below => below.page === line.page && below.segments.some(cell => cell.x0 < x1 && cell.x1 > x0 && isAddress(cell.text)))));
+}
+
 /** Two scans of one document can differ in a digit that OCR misread. They are copies if the model read the same values in both. Returns the first page of the other copy. */
 function dropCopies(records: FoundRecord[], found: (Reading | null)[]): Map<number, number> {
   const values = ({ raw }: Reading): string => JSON.stringify([Object.entries(raw.fields).map(([name, items]) => [name, items.map(item => item.value)]), Object.entries(raw.children).map(([name, rows]) => [name, rows.map(row => row.cells)])]).replace(/\s+/g, '');
@@ -250,7 +261,7 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
         clearTerms(schema, checked, within);
         return checked;
       };
-      const values = withPrintedCommas(schema, raw, lines);
+      const values = withPrintedNames(schema, raw, lines);
       found[index] = { record, raw: values, numbers, lines, check, checked: check(assume, lines, values) };
     } catch (error) {
       if (!(error instanceof AdapterError) || error.code === 'ABORTED') throw error;
@@ -265,8 +276,10 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
 
   useUsualSpelling(schema, found, assume);
   await lookAgain(schema, found, byNumber, assume, signal);
-  // A photo of a receipt needs more than one reading of the model.
-  const { settled, absorbed } = await compareReadings(schema, found, byNumber, assume, { provider, concurrency, signal, onUsage: count });
+  // A photo of a receipt needs more than one reading of the model. An invoice for a customer gets a closer look at single values.
+  const receipts = found.map(item => item && isInvoice(schema, item) ? null : item);
+  const { settled, absorbed } = await compareReadings(schema, receipts, byNumber, assume, { provider, concurrency, signal, onUsage: count });
+  for (const index of absorbed) found[index] = null;
   await confirmValues(schema, found.map(item => item && settled.has(item) ? null : item), byNumber, assume, { provider, concurrency, signal, onUsage: count });
   // Other documents of the same vendor can show the order of the day and the month.
   if (!assume.dateOrder) dateOrders(schema, found).forEach((dateOrder, index) => { if (dateOrder) found[index]!.checked = found[index]!.check({ ...assume, dateOrder }, found[index]!.lines, found[index]!.raw, found[index]!.number); });
