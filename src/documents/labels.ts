@@ -6,7 +6,7 @@ import type { Line } from './pages.js';
 export type Kind = 'money' | 'date' | 'code' | 'party' | 'cell';
 
 const TAX = '(?:tax(?:es)?|vat|gst|hst|sst|mwst|ust|iva|tva|btw)';
-const ALL = '(?:total\\w*|totaal|gesamt\\w*|summe)';
+const ALL = '(?:total\\w*|totl|totaal|gesamt\\w*|summe|somme|somma|suma|toplam|razem|celkem|kokku|ukupno|jumlah|yhteens[aä]|итого|всего|σ[υύ]νολο|合計|合计|總計|总计|합계)';
 const OF_AMOUNT = '(?:\\s+(?:amount|amt|sales?|price|cost|rm|usd|eur|gbp))*';
 
 // In each list, a specific label comes before a general one that it contains.
@@ -131,14 +131,14 @@ export function conceptOf(names: string[], kind: Kind): string | null {
   return null;
 }
 
-const NUMBER = String.raw`\d{1,3}(?:[ '’\u00a0]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)*|(?<=(?:^|RM|[-−–\p{Sc}])\s*)[.,]\d{2}(?=\s*$)`;
+const NUMBER = String.raw`\d{1,3}(?:[ '’\u00a0]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)*|(?<=(?:^|RM|[-−–﹣－\p{Sc}])\s*)[.,]\d{2}(?=\s*$)`;
 // Every currency sign of Unicode, and "R$" and "zł", so that a sign in front of them is found.
 // "RM 45.00" is an amount in ringgit, and "RM 204" can be a room. "Euro 5" is a class of engines. "Rs" is the rupee of several countries.
 const SYMBOL = String.raw`(?<![A-Z])[A-Z]{1,3}\$|\p{Sc}|zł|Kč|(?:RM|Eur(?:os?)?|EUROS?)(?!\p{L}|\s*\d+(?![\d.,]))|Rs(?!\p{L})\.?|(?:USD|CAD|AUD|NZD|EUR|GBP|CHF|JPY|CNY|INR|MXN|SEK|NOK|DKK|PLN|SGD|HKD|TWD|KRW|THB|MYR|IDR|PHP|VND|ILS|AED|SAR|CZK|HUF|RON|BRL|ZAR|CLP)(?:(?![\p{L}\d_])|(?=\d[\d.,]*[.,]\d{2}(?!\d)))`;
 // Codes such as ALL, TOP and PEN are words too, so they count only where a currency is expected.
 export const CURRENCIES = new Set(Intl.supportedValuesOf('currency'));
 // Each optional part takes the spaces after it, so that a long run of spaces has one reading only.
-const AMOUNT = new RegExp(`(?<![\\p{L}\\p{N}.,/#-])(?:(?<open>\\()\\s*)?(?:(?<minus>[-−–])\\s*)?(?:(?<symbol>${SYMBOL})\\s*)?(?:(?<minus2>[-−–])\\s*)?(?<number>${NUMBER})\\s?(?:(?<after>${SYMBOL})(?!\\s?\\d[\\d,]*[.,]\\d{2}(?!\\d)))?(?<close>\\)|-(?![\\p{L}\\p{N}]))?(?!\\s*%|[\\p{N}/]|[.,:]\\d|-\\p{N}|-\\p{L})`, 'gu');
+const AMOUNT = new RegExp(`(?<![\\p{L}\\p{N}.,/#-])(?:(?<open>\\()\\s*)?(?:(?<minus>[-−–﹣－])\\s*)?(?:(?<symbol>${SYMBOL})\\s*)?(?:(?<minus2>[-−–﹣－])\\s*)?(?<number>${NUMBER})\\s?(?:(?<after>${SYMBOL})(?!\\s?\\d[\\d,]*[.,]\\d{2}(?!\\d)))?(?<close>\\)|-(?![\\p{L}\\p{N}]))?(?!\\s*%|[\\p{N}/]|[.,:]\\d|-\\p{N}|-\\p{L})`, 'gu');
 // A minus directly in front of a number is part of it, also after a word and a space.
 const DATE = /(?<![\p{N}])(?:\d{4}(?<year>[-/.])\d{1,2}\k<year>\d{1,2}|\d{1,2}(?<day>[-/.])\d{1,2}\k<day>(?:\d{4}|\d{2})|\d{1,2}(?:st|nd|rd|th)?[\s-]+\p{L}{3,9}\.?,?[\s-]+\d{4}|\p{L}{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})(?![\p{N}])/gu;
 const MONTH = /jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec/i;

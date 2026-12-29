@@ -7,6 +7,7 @@ import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, Tabl
 import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, headerOf, isSummary, joinMarks, labelAt, labelFor, labelIn, otherAmount, plainNumber, possibleDate, qualifier, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
 import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, VENDOR_INTRO, greeted, hasOwnLabel, isIntro, isRegistration, isRivalName, notName, sameBrand } from './parties.js';
+import { checkTotal, rankTotals } from './totals.js';
 
 export interface Assume {
   /** The order of a date such as 03/04/2026. */
@@ -59,6 +60,8 @@ const TOTALS = new Set(['subtotal', 'total', 'tax', 'tax-included', 'due', 'bala
 /** Names of time zones that are not the label of a number on a receipt. */
 const ZONE = /^(?:UTC|UT|GMT|MSK|MSD|WIB|WITA|WIT|THA|[ECMP]T|(?:[ECMPAHIJKYNB]|AK|HA|MS|NZ|AE|AC|AW|SA|WA|CH|PK|HK|SG|IR|ND)[SD]T|(?:C|W|E)E?S?T|(?:[WCE]A|SG|HK|PK|PH|IC|MY|BR|CL|CO|PE|VE|AR|NP)T)$/;
 
+/** The first word of a phrase that makes another amount out of a total, such as "per month" and "excl. tax". */
+const CHANGES_TOTAL = /^\W*(?:[-+]|(?:per|each|every|excl?\w*|before|without|not|un\w+|past|overdue|plus|less|minus|part\w*|deposit|month\w*|week\w*|year\w*|annual\w*|[ymq]td)\b)/i;
 /** What a form prints in the cell behind a total. */
 const HARMLESS_NEXT = /\b(?:signatures?|received\s+by|e\s?&\s?oe?|unpaid|overdue|past\s+due|credit\s+terms?|not\s+an?\s+(?:tax\s+)?(?:invoice|receipt))(?!\p{L})/giu;
 /** "E.S.T." without its dots. "p.m." stays. */
@@ -491,6 +494,7 @@ export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: L
   const money = spots(outside, 'money');
   const dates = spots(outside, 'date');
   const flow = amountFlow(outside, mark);
+  let ranks: ReturnType<typeof rankTotals> | undefined;
 
   for (const column of schema.columns) {
     data[column.name] = null;
@@ -581,6 +585,11 @@ export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: L
       return { place, label: label === 'balance' && balance && sameValue(balance.text, value, kind) ? 'due' : concept === 'total' && label === 'subtotal' && isLastNet(place) ? 'total' : label };
     });
     let place = places[0]!;
+    const amount = concept === 'total' && kind === 'money' ? flow.valueAt(place) : null;
+    // The arithmetic of a receipt can prove a total that has no clear label, or show that it is another amount.
+    const proof = amount === null ? undefined : checkTotal(ranks ??= rankTotals(outside, mark), amount);
+    if (proof === 'other') return refuse('conflict', 'The other amounts of the document show another total.');
+    const proven = proof === 'proven', best = ranks?.[0];
 
     if (kind === 'party') {
       const other = concept === 'vendor' ? 'customer' : 'vendor';
@@ -619,6 +628,8 @@ export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: L
         const summed = target && labeled.map(item => ({ ...item.place, value: target.value })).find(item => flow.steps.some(from => ['total', 'subtotal'].includes(from.concept ?? '') && !near(from.value, item.value) && flow.leadsTo(from, item)));
         if (summed) chosen = { place: summed, label: 'total' };
       }
+      const unnamed = !chosen;
+      if (!chosen && (proven || proof === 'likely')) chosen = { place: places.findLast(item => !signApart(item, amountsIn(lines[item.index]!.segments[item.segment]!.text).find(other => other.start === item.start)!)) ?? places[0]!, label: 'total' };
       if (!chosen) {
         const wrong = labeled.find(item => item.label);
         // OCR can read "Date:" as "pate:".
@@ -646,13 +657,15 @@ export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: L
         return from <= target.value && at!.index !== spot.index && lines[at!.index]!.segments.length > 1 && spot.segment > 0 && hasWords(lines[spot.index]!.segments[0]!.text) && labelAt(outside, place.index, place.segment, place.start, 'money')?.index === place.index;
       };
       const rival = label ? spotsOf(kind, label).find(spot => !sameValue(spot.text, value, kind) && !(target && cents && /^\d+$/.test(spot.text)) && !isPart(spot)) : undefined;
-      if (rival) return refuse('conflict', `The document also has "${rival.text}" with the same label, on page ${rival.line.page}.`);
+      // "Total 84.50, Total includes GST of 7.68": a small amount with the same label is a part of the total.
+      const explained = rival && proof && best && (proven && (best.change || (flow.valueAt(rival) ?? 0) <= best.value) || (best.larger === 0 && (flow.valueAt(rival) ?? best.value) < best.value / 4));
+      if (rival && !explained) return refuse('conflict', `The document also has "${rival.text}" with the same label, on page ${rival.line.page}.`);
       const better = label !== concept ? own.find(spot => !sameValue(spot.text, value, kind) && !(label === 'due' && isPart(spot) && !flow.between(spot, place).some(item => item.value && ['tip', 'fee', 'shipping', 'discount'].includes(item.concept ?? '')))) : undefined;
-      if (better) return refuse('conflict', `The document has "${better.text}" with the label for this field.`);
+      if (better && !proven) return refuse('conflict', `The document has "${better.text}" with the label for this field.`);
       // "Sales total 40.00" and "Amount Due 45.00": without a payment, the two must agree.
       const due = kind === 'money' && concept === 'total' && label === 'total' && !adjusted ? spotsOf('money', 'due').find(spot => !sameValue(spot.text, value, kind)) : undefined;
-      if (due) return refuse('conflict', `The document has "${due.text}" as the amount due, and no payment explains the difference.`);
-      if (target) {
+      if (due && !proven) return refuse('conflict', `The document has "${due.text}" as the amount due, and no payment explains the difference.`);
+      if (target && !proven) {
         // "Total 20.70, Tip 2.00, Visa 22.70": the total comes after the tip.
         const later = flow.steps.find(item => item.value !== 0 && !near(item.value, target.value) && flow.leadsTo(target, item));
         if (later) return refuse('conflict', `The document adds an amount to this one, and then shows ${later.value}.`);
@@ -663,8 +676,8 @@ export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: L
         // In a table with the header "Rate, Net, Tax, Total", each row has its own total.
         const under = label === 'total' && labelAt(outside, place.index, place.segment, place.start, 'money')?.index !== place.index ? cellsAt(outside, place.index + 1, lines[place.index]!.segments[place.segment]!, lines[place.index]!.page) : [];
         if (under.length === 1 && amountsIn(under[0]!).some(amount => amount.money && !sameValue(amount.text, value, 'money')) && !hasWords(outside[place.index + 1]!.text)) return refuse('ambiguous', `Another amount, ${under[0]!.trim().slice(0, 30)}, is below this one in the same column.`);
-        const unnamed = label === 'total' && !less ? largerBelow(place, target.value) : undefined;
-        if (unnamed) return refuse('conflict', `A larger amount, ${unnamed}, is below this one, and its label is not known.`);
+        const above = (label === 'total' || balance) && !less ? largerBelow(place, target.value) : undefined;
+        if (above) return refuse('conflict', `A larger amount, ${above}, is below this one, and its label is not known.`);
         const next = label === 'total' ? flow.nextOnLine(place) : undefined;
         if (next && next.value > 0 && !near(next.value, target.value)) return refuse('ambiguous', `The line has more than one amount. The next one is ${next.value}.`);
       }
@@ -675,8 +688,10 @@ export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: L
         const clear = fit.find(item => item.label === label && item.place !== place && unclearWords(item.place, item.label, negative) === null);
         if (clear) { place = clear.place; unclear = null; }
       }
-      if (unclear) return refuse('ambiguous', `The word "${unclear.trim().slice(0, 40)}" next to the amount can change its meaning.`);
-      if (adjusted && (label === 'due' || (label === 'total' && /\b(?:due|owing|owed|payable|pay)\b/i.test(`${labelAt(outside, place.index, place.segment, place.start, 'money')?.text ?? ''} ${lines[place.index]!.segments[place.segment]!.text.slice(place.end)}`)))) return refuse('ambiguous', `The amount due comes after "${adjusted.text}", so it can differ from the total.`);
+      // "Credit 9.93" below "Total 9.93" is a payment with a card.
+      const cardPays = proven && best!.card && best!.lines > 1 && /^\W*credit\W*$/i.test(unclear ?? '');
+      if (unclear && !((proven || (unnamed && proof)) && (cardPays || !(creditWord(unclear) ?? qualifier(unclear) ?? CHANGES_TOTAL.exec(unclear))))) return refuse('ambiguous', `The word "${unclear.trim().slice(0, 40)}" next to the amount can change its meaning.`);
+      if (adjusted && !(proven && best!.larger === 0 && (best!.items || best!.sum || best!.change)) && (label === 'due' || (label === 'total' && /\b(?:due|owing|owed|payable|pay)\b/i.test(`${labelAt(outside, place.index, place.segment, place.start, 'money')?.text ?? ''} ${lines[place.index]!.segments[place.segment]!.text.slice(place.end)}`)))) return refuse('ambiguous', `The amount due comes after "${adjusted.text}", so it can differ from the total.`);
       if (kind === 'code' && !complete(place, kind)) return refuse('partial-text', 'The value is only a part of the printed number.');
       if (kind === 'code' && (/[x*#•]{4}/i.test(value) || datesIn(value).some(date => date.text === value))) return refuse('label-mismatch', datesIn(value).length ? 'This is a date and not a number.' : 'This is a hidden number of a card or an account.');
       // "#1421" that stands alone can be a store, a table or a cashier.
@@ -900,7 +915,7 @@ export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: L
   const checks = checkTotals(schema, data, children, review, lines);
   for (const check of checks) if (check.ok === false) add(check.equals, 'total-mismatch', `${check.equals} is ${check.actual}, but ${check.sum.join(' + ')} is ${check.expected}.`, String(check.actual));
 
-  const title = lines.slice(0, 12).some(line => line.segments.some(({ text }) => /^\W*(?:[\p{L}\p{N}.,&-]+\s+){0,4}credit\s+(?:note|memo)\b|^\W*(?:(?:sales|customer|cash|tax)\s+)?refund\b/iu.test(text)));
+  const title = lines.slice(0, 12).some(line => line.segments.some(({ text }) => /^\W*(?:[\p{L}\p{N}.,&-]+\s+){0,4}credit\s+(?:note|memo)\b|^\W*(?:(?:sales|customer|cash|tax)\s+)?refund(?:\s+(?:receipt|slip|note|invoice|voucher|ticket))?\W*$/iu.test(text)));
   const total = schema.columns.find(column => isNumeric(column) && conceptOf([column.name, ...(column.aliases ?? [])], 'money') === 'total');
   if (title && total && typeof data[total.name] === 'number' && (data[total.name] as number) > 0) add(total.name, 'credit-sign', 'This is a credit note, but its total is printed as a positive amount.', String(data[total.name]));
   return { data, children, sources, review, checks };
