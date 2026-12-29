@@ -456,3 +456,123 @@ test('joins the two lines of a record if the code is in the first one and the pr
     ['Ts-PAD-1', 'Tissue sample, a study of one to three pieces', '112.80'], ['Ts-PAD-3', 'Tissue sample, small', '171.00'], ['Pt-Papa', 'Smear', '84.30']
   ]);
 });
+
+test('puts the label of a group before each name, also if the last group has one column', async () => {
+  const xs = [40, 130, 200, 270, 340, 410, 480], names = ['', 'Stone', 'Clay', 'Metal', 'Oak', 'Cotton'], rows = [['Tools', '22.00', '-', '21.00', '148.00', '270.00'], ['Pots', '20.00', '22.50', '21.50', '70.00', '187.00'], ['Covers', '-', '-', '-', '87.00', '195.00']];
+  const [table] = await read([
+    ...[100, 180, 200, 220, 240].map(y => ['l', 40, y, 480, y]), ['l', 130, 125, 480, 125], ...[40, 130, 270, 410, 480].map(x => ['l', x, 100, x, 240]), ...[200, 340].map(x => ['l', x, 125, x, 240]),
+    ['t', 160, 116, 'ONE (95%)', 8, true], ['t', 300, 116, 'MOST (>50%)', 8, true], ['t', 416, 116, 'MOST (>50%)', 8, true], ...line(155, xs.map(x => x + 6), names), ...rows.flatMap((row, index) => line(194 + index * 20, xs.map(x => x + 6), row))
+  ]);
+  assert.deepEqual(table.columns, ['Column 1', 'ONE (95%) Stone', 'ONE (95%) Clay', 'MOST (>50%) Metal', 'MOST (>50%) Oak', 'MOST (>50%) Cotton']);
+  assert.deepEqual(cells(table), rows);
+});
+
+test('starts a new table where other names stand under a title in the middle of a drawn list', async () => {
+  const bar = (y, text) => [['b', 50, y, 450, 20, 0.6], ['t', 230, y + 13, text]];
+  const upper = [['140', '270', 'Sand', '13385', '16999'], ['140', '270', 'White', '12598', '15999'], ['140', '420', 'Sand', '21259', '26999']], lower = [['Sheet clip (6 per set)', '1023', '1299'], ['Hook for a sheet (30 per set)', '3621', '4599'], ['Wire rope with a cord', '26771', '33999']];
+  const xs = [50, 140, 230, 320, 410, 500], wide = [50, 320, 410, 500];
+  const tables = await read([
+    ...bar(100, 'Sheets'), ...ruled(xs, [120, 145, 165, 185, 205]), ...line(136, xs.map(x => x + 6), ['Width', 'Length', 'Color', 'Net / piece', 'Gross / piece']), ...upper.flatMap((row, index) => line(159 + index * 20, xs.map(x => x + 6), row)),
+    ...bar(205, 'Parts'), ...ruled(wide, [225, 250, 270, 290, 310]), ...line(241, [175, 326, 416], ['Name', 'Net / set', 'Gross / set']), ...lower.flatMap((row, index) => line(264 + index * 20, wide.map(x => x + 6), row))
+  ]);
+  assert.deepEqual(tables.map(table => table.columns), [['Width', 'Length', 'Color', 'Net / piece', 'Gross / piece'], ['Name', 'Net / set', 'Gross / set']]);
+  assert.deepEqual(tables.map(cells), [upper, lower]);
+});
+
+test('starts a new table at names with a column more, also if a title stands over the first row', async () => {
+  const xs = [50, 130, 260, 350, 430, 500], bar = (y, text) => [['b', 50, y, 450, 18, 0.5], ['t', 55, y + 12, text, 10]];
+  const shades = (y, at) => at.slice(1).map((x, index) => ['b', at[index], y - 13, x - at[index] - 1, 18, 0.9]);
+  const list = (y, at, names, rows) => [...shades(y, at), ...line(y, at.map(x => x + 5), names), ...rows.flatMap((row, index) => [...shades(y + 18 + index * 18, at), ...line(y + 18 + index * 18, at.map(x => x + 5), row)])];
+  const first = [['FP 100', 'Box 100', '0925920', '38,00'], ['FP 160', 'Box 160', '0925921', '43,70'], ['FP 250', 'Box 250', '0925922', '47,60']], second = [['CP-1M', '-', 'One phase, 15 kW', '0234360', '141,00'], ['CP-1T', '4271700', 'Three phases, 50 kW', '0276230', '400,00'], ['CP-1B', '-', 'Three phases, 90 kW', '0276242', '390,00']];
+  const tables = await read([
+    // The two lists have the same frame.
+    ['l', 50, 100, 50, 318], ['l', 500, 100, 500, 318], ['l', 50, 190, 500, 190],
+    ...bar(100, 'Brackets'), ...list(131, [50, 130, 350, 430, 500], ['Name', 'For the box', 'Code', 'Price'], first),
+    ...bar(210, 'Meters'), ...list(241, xs, ['Name', 'No. IB', 'Supply', 'Code', 'Price'], []), ['l', 50, 264, 500, 264], ['t', 55, 258, 'Direct', 10], ...second.flatMap((row, index) => [...shades(277 + index * 18, xs), ...line(277 + index * 18, xs.map(x => x + 5), row)])
+  ]);
+  const at = tables.at(-1).columns;
+  assert.deepEqual(at.slice(0, 5), ['Name', 'No. IB', 'Supply', 'Code', 'Price']);
+  assert.deepEqual(cells(tables.at(-1)).filter(row => row[3]).map(row => row.slice(0, 5)), second);
+  assert.ok(first.every(row => tables.some(table => cells(table).some(cells => cells.filter(Boolean).slice(0, 4).join() === row.join()))));
+});
+
+test('writes the marks of a font for symbols as signs that can be read', async () => {
+  const xs = [50, 220, 290, 360, 420], rows = [['Tank 80', true, false, '199.00'], ['Tank 100', false, true, '215.00'], ['Tank 125', true, true, '278.00']];
+  const [table] = await read([
+    ...ruled(xs, [100, 120, 160, 200, 240]), ...line(114, xs.map(x => x + 5), ['Name', 'Top', 'Side', 'Price']),
+    ...rows.flatMap(([name, top, side, price], index) => {
+      const y = 134 + index * 40;
+      return [['t', 55, y, name, 8, true], ['t', 55, y + 16, 'W', 6, 3], ['t', 64, y + 16, 'Steel, 2 mm'], ...(top ? [['t', 250, y, 'n', 10, 4]] : []), ...(side ? [['t', 320, y, 'n', 10, 4]] : []), ['t', 365, y, price]];
+    })
+  ]);
+  assert.deepEqual(cells(table), rows.map(([name, top, side, price]) => [`${name} • Steel, 2 mm`, top ? '■' : '', side ? '■' : '', price]));
+});
+
+test('divides the first row beside a merged cell with a value', async () => {
+  const xs = [50, 130, 210, 270, 330, 400, 470], rows = [['Tank 200', '9.020016', 'upper', '24 kW', '670 l/h', '330000'], ['Tank 300', '9.020020', 'upper', '26 kW', '690 l/h', '465000'], ['Tank 500', '9.020008', 'upper', '40 kW', '970 l/h', '682000']];
+  const [table] = await read([
+    ...[100, 130, 160, 190, 220].map(y => ['l', 50, y, 470, y]), ...[145, 175, 205].map(y => ['l', 210, y, 400, y]), ...xs.map(x => ['l', x, 100, x, 220]), ...line(118, xs.map(x => x + 5), ['Name', 'Code', 'Coil', 'Power', 'Flow', 'Price']),
+    ...rows.flatMap(([name, code, coil, power, flow, price], index) => [...line(148 + index * 30, xs.map(x => x + 5), [name, code, '', '', '', price]), ...line(140 + index * 30, xs.map(x => x + 5), ['', '', coil, power, flow]), ...line(155 + index * 30, xs.map(x => x + 5), ['', '', 'lower', '35 kW', '860 l/h'])])
+  ]);
+  assert.deepEqual(cells(table), rows.flatMap(row => [row, [row[0], row[1], 'lower', '35 kW', '860 l/h', row[5]]]));
+});
+
+test('leaves a small note over the last name, and a mark at the side of the table, out of the cells', async () => {
+  const xs = [50, 130, 300, 370, 440], names = ['Code', 'Name', 'Pack', 'Price'], rows = [['CW20', 'Strap, olive', '30', '42.84'], ['CW25', 'Strap, olive', '30', '55.02'], ['CW30', 'Strap, khaki', '20', '33.60'], ['CW35', 'Strap, green', '20', '27.72'], ['CW40', 'Strap, blue', '10', '29.40']];
+  const [first] = await read([
+    ['r', 440, 88, '', 5], ['t', 395, 88, 'Without the tax', 5.5], ...line(101, [50, 130, 300, 370], ['', '', 'Pack', 'Price']), ...line(111, [50, 130, 300, 370], ['Code', 'Name', '(pcs)', '(carton)']),
+    ...[116, 132, 148, 164, 180, 196].map(y => ['l', 50, y, 440, y]), ...rows.flatMap((row, index) => [...line(125 + index * 16, xs, row, 8)]), ['t', 130, 131, '20 mm', 6]
+  ]);
+  assert.deepEqual(first.columns, ['Code', 'Name', 'Pack (pcs)', 'Price (carton)']);
+  const [second] = await read([
+    ...ruled(xs, [100, 120, 140, 160, 180, 200, 220]), ...line(114, xs.map(x => x + 5), names), ...rows.flatMap((row, index) => line(134 + index * 20, xs.map(x => x + 5), row)), ['t', 39, 153, 'NEW', 6, true], ['t', 39, 193, 'NEW', 6, true]
+  ]);
+  assert.deepEqual(cells(second), rows);
+});
+
+test('keeps a raised currency sign in the row over a shaded row', async () => {
+  const xs = [50, 150, 240, 330, 420], names = ['CODE', 'POWER', 'DEALER', 'RETAIL'], shade = y => xs.slice(1).map((x, index) => ['b', xs[index], y, x - xs[index] - 1, 14, 0.9]);
+  const row = (y, [code, power, ...prices]) => [...line(y, [55, 155], [code, power], 7.5), ...prices.flatMap((price, index) => [['t', 245 + index * 90, y - 1.2, '$', 5.5], ['t', 248.4 + index * 90, y, price, 8]])];
+  const [table] = await read([
+    ...xs.slice(1).map((x, index) => ['b', xs[index], 100, x - xs[index] + (index === 3 ? 3 : -1), 20, 0.8]), ...line(114, xs.map(x => x + 5), names, 6), ...row(129, ['LT18', '2 W', '994', '1,093']), ...shade(128.2), ...row(139, ['LT40', '3 W', '1,206', '1,327'])
+  ]);
+  assert.deepEqual(cells(table).map(row => row.slice(0, 4)), [['LT18', '2 W', '$994', '$1,093'], ['LT40', '3 W', '$1,206', '$1,327']]);
+});
+
+test('keeps the first cell of a wide list between two narrow lists', async () => {
+  const list = (y, x0, rows) => rows.flatMap((row, index) => [...line(y + index * 11, [x0, x0 + 90, x0 + 130, x0 + 175, x0 + 270], row), ['l', x0 - 3, y - 8 + index * 11, x0 + 300, y - 8 + index * 11]]);
+  const narrow = ['0.5', '0.75', '1', '1.25', '1.5'].map((size, index) => [size, '10', '60', `8180 M0${index}`, `${index + 6}.93`]), wide = ['1/2 x 3/8', '3/4 x 1/2', '1 x 1/2', '1 x 3/4', '1 1/4 x 1', '1 1/2 x 1', '2 x 1'].map((size, index) => [size, '5', '90', `8240 M0${index}`, `${index + 11}.63`]);
+  const names = ['Size', 'Bag', 'Box', 'Code', 'Each'];
+  const tables = await read([['t', 100, 80, 'Cross', 12, true], ...list(110, 130, [names, ...narrow]), ['t', 100, 280, 'Coupling', 12, true], ...list(310, 100, [names, ...wide.map(([size, ...rest]) => [size.startsWith('2') ? '' : size, ...rest])]), ['t', 100, 376 + 11, '2'], ['t', 108.5, 376 + 11, 'x 1'], ['t', 100, 480, 'Elbow', 12, true], ...list(510, 130, [names, ...narrow])]);
+  const rows = tables.flatMap(cells);
+  for (const row of wide) assert.ok(rows.some(other => other.slice(0, 5).join() === row.join()), row.join());
+});
+
+test('goes on with the borders of shaded names through rows with a line below each of them', async () => {
+  const xs = [30, 90, 300, 370, 460, 490, 545], names = ['Picture', 'Name', 'Code', 'Barcode', 'Unit', 'Price'], shade = (x, y, width, height) => ['b', x, y, width, height, 0.85];
+  const record = (y, [text, more, code, bar, price]) => [...line(y, [32 + 60, 92, 305, 374, 464, 496].slice(1), [text, code, bar, 'PC', price]), ['t', 92, y + 12, more]];
+  const rows = [['Mixer for a sink with a', 'round spout, QU60', '306030032', '5603480064743', '221.00'], ['Mixer for a sink with a long and', 'straight spout, QU61', '306030034', '5603480083188', '216.66'], ['Mixer for a bath,', 'ES40', '306040001', '5603480064750', '342.13'], ['Mixer for a shower,', 'ES30', '306040010', '5603480064767', '322.17']];
+  const pair = [['Mixer for a basin, high spout of', '220 mm, ES50', '306040018', '5603480064798', '354.12'], ['Mixer for a basin, high spout of', '120 mm, ES51', '306040019', '5603480064804', '297.20']];
+  const tables = await read([
+    ...xs.slice(1).map((x, index) => ['b', xs[index], 80, x - xs[index] - 1.5, 24, 0.4]), ...line(95, xs.map(x => x + 6), names),
+    // The cells of the first row are shaded, each down to the end of its own text.
+    shade(90, 106, 208, 26), shade(300, 106, 70, 14), shade(460, 106, 30, 14), shade(490, 106, 55, 14),
+    ...rows.flatMap((row, index) => [...record(115 + index * 62, row), ['b', 30, 156 + index * 62, 515, 2.5, 0.4]]), ...record(115 + 4 * 62, pair[0]), ...record(139 + 4 * 62, pair[1]), ['b', 30, 156 + 4 * 62, 515, 2.5, 0.4]
+  ]);
+  assert.equal(tables.length, 1);
+  assert.deepEqual(tables[0].columns, names);
+  assert.deepEqual(cells(tables[0]), [...rows, ...pair].map(([text, more, code, bar, price]) => ['', `${text} ${more}`, code, bar, 'PC', price]));
+});
+
+test('leaves out names in two rows that come again over the next part of the list', async () => {
+  const xs = [40, 130, 200, 270, 340], names = ['', 'Stone', 'Clay', 'Metal'];
+  const part = (y, rows) => [
+    ...[0, 50, 70, 90].map(at => ['l', 40, y + at, 340, y + at]), ['l', 130, y + 25, 340, y + 25], ...[40, 130, 270, 340].map(x => ['l', x, y, x, y + 90]), ['l', 200, y + 25, 200, y + 90],
+    ['t', 165, y + 16, 'ONE PART', 8, true], ['t', 282, y + 16, 'ONE PART', 8, true], ...line(y + 40, xs.map(x => x + 6), names), ...rows.flatMap((row, index) => line(y + 64 + index * 20, xs.map(x => x + 6), row))
+  ];
+  const upper = [['1 kg', '0.01', '0.03', '0.04'], ['2 kg', '0.02', '0.05', '0.07']], lower = [['1 kg', '0.11', '0.13', '0.14'], ['2 kg', '0.12', '0.15', '0.17']];
+  const tables = await read([...part(100, upper), ['t', 60, 215, 'Pots', 12, true], ...part(230, lower)]);
+  assert.equal(tables.length, 1);
+  assert.deepEqual(tables[0].columns.slice(0, 4), ['Column 1', 'ONE PART Stone', 'ONE PART Clay', 'ONE PART Metal']);
+  assert.deepEqual(cells(tables[0]).map(row => row.slice(0, 4)), [...upper, ['Pots', '', '', ''], ...lower]);
+});
