@@ -274,3 +274,56 @@ test('reads the names at the open side of a table if its outer lines are longer 
   assert.deepEqual(table.columns.slice(1), ['Number', 'Code', 'Price']);
   assert.deepEqual(cells(table), groups);
 });
+
+test('reads the parts of a list if its names come again at other places under a title of two texts', async () => {
+  const names = ['Number', 'Article', 'Size', 'Price'], one = [50, 110, 260, 330], two = [50, 170, 300, 400];
+  const upper = [['1001', 'Pipe fan', '100', '1 010,-'], ['1002', 'Pipe fan', '125', '1 160,-'], ['1003', 'Pipe fan', '160', '1 390,-'], ['1004', 'Pipe fan', '200', '1 980,-']];
+  const lower = [['2001', 'Roof fan with a cover', '250', '4 010,-'], ['2002', 'Roof fan with a cover', '315', '5 160,-'], ['2003', 'Roof fan with a cover', '400', '6 390,-']];
+  const part = (y, title, xs, rows) => [['t', 50, y, title[0], 14, true], ['t', 200, y, title[1], 14, true], ...line(y + 14, xs, names), ...rows.flatMap((row, index) => line(y + 26 + index * 12, xs, row))];
+  const tables = await read([...part(100, ['Fans', 'for pipes'], one, upper), ...part(190, ['Fans', 'for roofs'], two, lower)]);
+  assert.ok(tables.every(table => names.every((name, column) => table.columns[column] === name)));
+  assert.deepEqual(tables.flatMap(table => cells(table)).filter(row => row[3]).map(row => row.slice(0, 4)), [...upper, ...lower]);
+});
+
+test('reads shaded rows and the plain rows between them and below them as one table', async () => {
+  const xs = [50, 130, 330, 420], shade = (y, height) => xs.slice(1).map((x, index) => ['b', xs[index], y, x - xs[index] - 1, height, 0.85]);
+  const rows = [['504.10', 'White gloss', '336.96'], ['504.11', 'Lava', '337.10'], ['504.12', 'Sand', '338.20'], ['504.13', 'Sage green', '339.30'], ['504.14', 'Pearl', '340.40'], ['504.15', 'Hickory', '341.50']];
+  const [table, ...others] = await read([
+    ...shade(100, 16), ...line(111, [54, 134, 334], ['Code', 'Description', 'Price']),
+    // The code and the price stand beside the middle of a description of two lines.
+    ...rows.flatMap(([code, color, price], index) => {
+      const y = 116 + index * 24;
+      return [...(index % 2 ? shade(y, 24) : []), ...line(y + 14.5, [54, 334], [code, price]), ['t', 134, y + 10, 'Low cabinet for a basin,'], ['t', 134, y + 19, `with one door, ${color}`]];
+    })
+  ]);
+  assert.equal(others.length, 0);
+  assert.deepEqual(table.columns, ['Code', 'Description', 'Price']);
+  assert.deepEqual(cells(table), rows.map(([code, color, price]) => [code, `Low cabinet for a basin, with one door, ${color}`, price]));
+});
+
+test('joins drawn parts of a table that stand side by side with their rows in step', async () => {
+  const left = [50, 90, 130, 180], right = [190, 260, 320], ys = Array.from({ length: 9 }, (_, index) => 160 + index * 16);
+  const rows = Array.from({ length: 8 }, (_, index) => [`${index + 1}/4`, String(8 + index * 2), String(15 + index * 3), `wsa-0${15 + index}-20`, `${23 + index},35 €`]);
+  const [table, ...others] = await read([
+    ...ruled(left, ys), ...ruled(right, [110, ...ys]), ['l', 50, 130, 180, 130], ['l', 50, 145, 130, 145], ...[50, 130, 180].map(x => ['l', x, 130, x, 160]), ['l', 90, 145, 90, 160],
+    ['t', 52, 141, 'Nominal size'], ['t', 134, 141, 'Diameter'], ...line(156, [54, 94, 140], ['inch', 'DN', '[mm]']), ...line(141, [194, 264], ['Product', 'Price']),
+    ...rows.flatMap((row, index) => line(171 + index * 16, [54, 94, 134, 194, 264], row))
+  ]);
+  assert.equal(others.length, 0);
+  assert.deepEqual(table.columns, ['Nominal size inch', 'Nominal size DN', 'Diameter [mm]', 'Product', 'Price']);
+  assert.deepEqual(cells(table), rows);
+});
+
+test('reads two lists side by side under the same names if their long names go up to the prices or over them', async () => {
+  const names = ['Number', 'Name', 'Price'], starts = [50, 86, 0], ends = 236;
+  const row = (y, at, [number, name, price]) => [['t', at + starts[0], y, number], ['t', at + starts[1], y, name], ...(price ? [['r', at + ends, y, price]] : [])];
+  // A name without a price can go over the place of the prices.
+  const make = (from, long) => Array.from({ length: 12 }, (_, index) => index % 4 === long ? [String(from + index), `Filter in for unit SR30 with a cover and frame`, ''] : [String(from + index), `Filter in for unit ${index % 3 ? 'SR15 and SR200' : 'SR30 with a cover'}`, `${index % 9 + 1} ${470 + index},-`]);
+  const left = make(2130, 2), right = make(2470, 1);
+  const tables = await read([
+    ...[0, 200].flatMap(at => [['t', at + 50, 100, names[0], 7], ['t', at + 86, 100, names[1], 7], ['r', at + 232, 100, names[2], 7]]),
+    ...left.flatMap((cells, index) => row(114 + index * 11, 0, cells)), ...right.flatMap((cells, index) => row(114 + index * 11, 200, cells))
+  ]);
+  assert.ok(tables.length > 0 && tables.every(({ columns }) => names.every((name, index) => columns[index] === name)));
+  assert.deepEqual(tables.flatMap(table => cells(table)).map(row => row.slice(0, 3)).sort(), [...left, ...right].sort());
+});
