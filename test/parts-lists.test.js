@@ -4,7 +4,7 @@ import { readDocument, suggestMapping } from '@matt-o-matic/schema-adapter';
 import { buildTables } from '../dist/tables.js';
 import { profileTable } from '../dist/profile.js';
 import { readWorksheet } from '../dist/convert/xlsx.js';
-import { table, workbook } from './helpers.js';
+import { table, workbook, zip } from './helpers.js';
 
 const sheet = (rows, merges = []) => buildTables([{ kind: 'sheet', heading: 'Sheet1', sheet: 'Sheet1', rows, merges: merges.map(([rowIndex, from, to]) => ({ rowIndex, from, to })) }]).tables;
 const answer = (target, source) => ({ target, why: 'ok', op: 'number', source, sources: null, part: null, order: null, separator: null, value: null, value_map: null, confidence: 0.95 });
@@ -192,3 +192,22 @@ test('character codes of Excel are read as characters', async () => {
   assert.deepEqual(found.rows.map(row => row.cells[1]), ['two\nlines', 'a _x000D_ code', 'MØLLER']);
 });
 
+
+/** A workbook with one sheet part, and the sheet tags and the zip comment that the test gives. */
+const written = (tags, comment) => ({ fileName: 'list.xlsx', bytes: zip([
+  ['[Content_Types].xml', '<Types/>'], ['xl/workbook.xml', `<workbook><sheets>${tags}</sheets></workbook>`],
+  ['xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>'],
+  ['xl/worksheets/sheet1.xml', '<worksheet><sheetData><row r="1"><c r="A1" t="str"><v>Part</v></c><c r="B1" t="str"><v>Pcs</v></c></row><row r="2"><c r="A2" t="str"><v>Kettle</v></c><c r="B2"><v>5</v></c></row></sheetData></worksheet>']
+], comment) });
+
+test('a workbook with a missing sheet, another prefix or a comment behind the zip file is read', async () => {
+  const good = '<sheet name="Stock" sheetId="1" r:id="rId1"/>', missing = '<sheet name="Old" sheetId="2" r:id="rId2"/>';
+  const read = async (...from) => { const { tables, warnings } = await readDocument(written(...from)); return [tables.map(found => [found.sheet, found.rows[0].cells]), warnings]; };
+  const stock = [['Stock', ['Kettle', 5]]];
+  assert.deepEqual(await read(`${missing}${good}`), [stock, ['The sheet Old is not in the file. The other sheets were read.']]);
+  assert.deepEqual(await read('<sheet xmlns:ns="urn:rel" name="Stock" sheetId="1" ns:id="rId1"/>'), [stock, []]);
+  for (const comment of ['x'.repeat(200), `PK\x05\x06${'x'.repeat(65_531)}`]) assert.deepEqual(await read(good, comment), [stock, []]);
+  const { bytes } = written(good);
+  assert.equal((await readDocument({ fileName: 'list.xlsx', bytes: Buffer.concat([bytes, Buffer.alloc(300, 'x')]) })).tables[0].sheet, 'Stock');
+  await assert.rejects(readDocument(written(missing)), { code: 'INVALID_FILE' });
+});

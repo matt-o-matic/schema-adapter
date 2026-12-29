@@ -1,7 +1,7 @@
 // Runs inside the extraction worker. Spreadsheet, CSV and JSON inputs return their rows
 // directly, so their data never depends on Markdown.
 import { posix as path } from 'node:path';
-import unzipper from 'unzipper';
+import { openArchive } from './archive.js';
 import { wordXmlToMarkdown, markdownTable, stripInertOfficeXml, decodeEntities } from './office-markdown.js';
 import { dropPrefix, parseSharedStrings, parseStyles, readWorksheet } from './xlsx.js';
 import { pageLines, pagePieces, pageToMarkdown } from '../pdf-tables.js';
@@ -30,7 +30,7 @@ function relationships(xml, base) {
 
 async function office(bytes, type, limits, warnings) {
   if (Buffer.from(bytes).readUInt32LE(0) !== 0x04034b50) fail('INVALID_FILE', 'The Office file is not a valid document container.');
-  const directory = await unzipper.Open.buffer(Buffer.from(bytes));
+  const directory = await openArchive(bytes);
   if (directory.files.length > limits.maxArchiveEntries) fail('LIMIT_EXCEEDED', 'The document contains too many archive entries.');
   const entries = new Map();
   let expanded = 0;
@@ -107,9 +107,12 @@ async function office(bytes, type, limits, warnings) {
   const parts = [];
   const tables = [];
   const budget = { cells: 0, rows: 0 };
+  // Some programs use another prefix than r: for the relationship.
+  const partOf = sheet => rels.get(sheet['r:id'] ?? Object.entries(sheet).find(([name]) => /^(?!xmlns:)\w+:id$/.test(name))?.[1]);
+  if (!sheets.some(sheet => entries.has(partOf(sheet)))) fail('INVALID_FILE', 'A workbook sheet relationship is missing.');
   for (const sheet of sheets) {
-    const name = rels.get(sheet['r:id']);
-    if (!name || !entries.has(name)) fail('INVALID_FILE', 'A workbook sheet relationship is missing.');
+    const name = partOf(sheet);
+    if (!name || !entries.has(name)) { warnings.push(`The sheet ${sheet.name} is not in the file. The other sheets were read.`); continue; }
     if (!/^xl\/worksheets\//.test(name)) { warnings.push(`Non-worksheet sheet ignored: ${sheet.name}`); continue; }
     const notes = [];
     const grid = readWorksheet(await read(name), { shared, styles, date1904, limits, budget, fail, notes });

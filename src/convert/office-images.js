@@ -3,7 +3,7 @@
 // encryption and macro checks.
 
 import path from 'node:path';
-import unzipper from 'unzipper';
+import { openArchive } from './archive.js';
 import { imageSize } from './imageSize.js';
 
 const RASTER = /\.(png|jpe?g|gif|bmp|tiff?|webp)$/i;
@@ -77,7 +77,7 @@ async function picturesInOrder(entries, type) {
 
 /** Returns { images: [{ label, bytes }], unread }. `unread` counts vector, small, damaged and extra pictures. */
 export async function officePictures(bytes, format) {
-  const directory = await unzipper.Open.buffer(Buffer.from(bytes));
+  const directory = await openArchive(bytes);
   const entries = new Map(directory.files.map(entry => [entry.path, entry]));
   const images = [];
   let unread = 0;

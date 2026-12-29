@@ -15,7 +15,7 @@ export const table = (columns, rows, extra = {}) => ({
 });
 
 /** Writes a zip file. `declared` sets a false uncompressed size, for hostile files. */
-export function zip(entries) {
+export function zip(entries, comment = '') {
   const locals = [], central = [];
   let offset = 0;
   for (const [name, content, { declared, flags = 0 } = {}] of entries) {
@@ -33,8 +33,8 @@ export function zip(entries) {
   }
   const directory = Buffer.concat(central), end = Buffer.alloc(22);
   end.write('PK\x05\x06', 'latin1'); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
-  end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
-  return new Uint8Array(Buffer.concat([...locals, directory, end]));
+  end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16); end.writeUInt16LE(comment.length, 20);
+  return new Uint8Array(Buffer.concat([...locals, directory, end, Buffer.from(comment, 'latin1')]));
 }
 
 const escape = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
