@@ -168,3 +168,10 @@ test('a row filled to the last column of the sheet keeps one copy, with a note',
   assert.throws(() => read([['Part'], filled(16_384)]), /LIMIT_EXCEEDED/);
   assert.deepEqual(read([filled(500)], []).rows, [filled(500)]);
 });
+
+test('a workbook with a row filled to the last column is read, and the table shows the note', async () => {
+  const filled = Array.from({ length: 16_384 }, (_, index) => ['Lamp', 2, 'oak'][index % 3]);
+  const [found] = (await readDocument({ bytes: workbook({ List: [['Part', 'Pcs', 'Note'], ['Kettle', 5, 'steel'], filled, ['Ladder', 1, 'wood']] }), fileName: 'list.xlsx' })).tables;
+  assert.deepEqual([found.columns, found.rows.map(row => row.cells)], [['Part', 'Pcs', 'Note'], [['Kettle', 5, 'steel'], ['Lamp', 2, 'oak'], ['Ladder', 1, 'wood']]]);
+  assert.ok(found.notes.includes('Row 3 repeats the same 3 cells up to the last column of the sheet. The copies from column D on were left out.'));
+});

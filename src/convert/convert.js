@@ -111,11 +111,11 @@ async function office(bytes, type, limits, warnings) {
     const name = rels.get(sheet['r:id']);
     if (!name || !entries.has(name)) fail('INVALID_FILE', 'A workbook sheet relationship is missing.');
     if (!/^xl\/worksheets\//.test(name)) { warnings.push(`Non-worksheet sheet ignored: ${sheet.name}`); continue; }
-    const grid = readWorksheet(await read(name), { shared, styles, date1904, limits, budget, fail });
+    const notes = [];
+    const grid = readWorksheet(await read(name), { shared, styles, date1904, limits, budget, fail, notes });
     cache.delete(name);
     if (!grid) continue;
     const heading = sheet.name || 'Sheet';
-    const notes = [];
     if (/^(hidden|veryHidden)$/.test(sheet.state ?? '')) notes.push('This sheet is hidden in the workbook.');
     if (grid.unreadable) notes.push(`${grid.unreadable} cells have a formula with no saved result, or are damaged. They show as #VALUE!. Open and save the file in a spreadsheet program.`);
     if (grid.mergedDown) notes.push('Cells that are merged down a column were repeated on each row that they cover.');
