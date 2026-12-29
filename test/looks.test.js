@@ -23,6 +23,9 @@ test('the values of a column show what it holds', () => {
   assert.deepEqual(looks('-K1', '-K1', '-K2', '-X1, -X2', '-F1'), ['reference designators']);
   assert.deepEqual(looks('R0603', 'R0603', 'C0805', 'SOT-23', 'Resistor_SMD:R_0402_1005Metric'), ['package codes']);
   assert.deepEqual(looks('R0603', 'C0805', 'C1206'), ['package codes']);
+  // 0402 and 0603 as numbers.
+  assert.deepEqual(looks(402, 603, 805), ['package codes']);
+  assert.deepEqual(looks(402, 17, 33), []);
   // No package comes twice here, but the names of cases are clear.
   assert.deepEqual(looks('SOIC-8_L5.0', 'SOP-8_L4.9', 'QFN-24_L4.0', 'SOT-23', 'LQFP-48', 'SOD-323', 'DFN-10', 'TSSOP-20', 'BGA-96', 'large size', 'DIP-8'), ['package codes']);
   assert.deepEqual(looks('10k', '100nF', '4k7', 'Crystal'), ['component values']);
@@ -135,6 +138,35 @@ test('a column with errors of the spreadsheet program does not stop each row', a
   // A few errors are a problem of their rows only.
   const few = await suggestMapping({ schema: parts, table: await csv(text(4)) });
   assert.equal(few.fields.unit_price.source, 'Unit price');
+});
+
+test('package codes are no part number, and the package gets them', async () => {
+  const list = await csv('Name,Pattern,Quantity\nCAP_0402,0402,2\nRES_0603,0603,5\nSOT-23,1206,1\n');
+  const schema = { name: 'parts', columns: [parts.columns[2], { name: 'manufacturer_part_number', type: 'string', description: 'Part number of the manufacturer' }, parts.columns[1]] };
+  const mapped = async (text, ...answers) => (await suggestMapping({ schema, table: text, provider: fake([answer('quantity', 'c3'), ...answers]) })).fields;
+  for (const of of ['c1', null]) {
+    const fields = await mapped(list, answer('package', of), answer('manufacturer_part_number', 'c2'));
+    assert.deepEqual([fields.package.source, fields.package.status, fields.manufacturer_part_number.op, fields.manufacturer_part_number.status], ['Pattern', 'review', 'skip', 'review']);
+  }
+  // The name of this column says that it holds part numbers.
+  const named = await mapped(await csv('Name,Part number,Quantity\nA,0402,2\nB,0603,5\nC,1206,1\n'), answer('manufacturer_part_number', 'c2'));
+  assert.equal(named.manufacturer_part_number.source, 'Part number');
+});
+
+test('an empty target for component values gets the one column that holds them', async () => {
+  const list = await csv('Comment,Quantity,Zone\n100nF,2,a\n10k,5,b\n4.7uF,1,a\nHeader,1,c\n');
+  const schema = { name: 'parts', columns: [{ name: 'value', type: 'string', description: 'Component value or short name' }, { name: 'quantity', type: 'number' }] };
+  const { fields } = await suggestMapping({ schema, table: list, provider: fake([answer('quantity', 'c2')]) });
+  assert.deepEqual([fields.value.source, fields.value.status], ['Comment', 'review']);
+  const other = { name: 'orders', columns: [{ name: 'value', type: 'string', description: 'Worth of the order' }, schema.columns[1]] };
+  assert.equal((await suggestMapping({ schema: other, table: list, provider: fake([answer('quantity', 'c2')]) })).fields.value.op, 'skip');
+});
+
+test('a required name prefers a column that names a part to a column with an id', async () => {
+  const list = await csv('ID,part,made of,file\nP02,base-cover,PETG,parts/base-cover.stl\nP30,upper-body,PETG,parts/upper-body.stl\nP06,elbow,TPU,parts/elbow.stl\n');
+  const schema = { name: 'parts', columns: [{ name: 'description', type: 'string', required: true }, { name: 'item', type: 'string' }, { name: 'material', type: 'string' }] };
+  const { fields } = await suggestMapping({ schema, table: list, provider: fake([answer('item', 'c1'), answer('material', 'c3')]) });
+  assert.deepEqual([fields.description.source, fields.description.status], ['part', 'review']);
 });
 
 test('running numbers in a column without a name are not a price', async () => {

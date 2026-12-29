@@ -3,7 +3,7 @@
 import { validateMapping } from './mapping.js';
 import { isBlank, NAME_PARTS, OPERATION_NAMES } from './ops.js';
 import { normalizeName, parseName, similarity } from './names.js';
-import { lookFor, type Look } from './looks.js';
+import { asksForValue, lookFor, type Look } from './looks.js';
 import type { ColumnProfile } from './profile.js';
 import { ask, listOf, maskedHeader, maskedLabel, maskValue, object } from './provider.js';
 import { applyColumnFacts, NAME_TARGETS, operationFor, typeFit } from './suggest.js';
@@ -170,16 +170,23 @@ const UNNAMED = /^Column \d+$/;
 /** Two of these never hold the same kind of value. */
 const APART = new Set<Look>(['reference designators', 'package codes', 'component values', 'web addresses', 'makers of parts', 'shops and distributors', 'order codes of a distributor', 'row numbers', 'units of measure']);
 
+/** "Part", "Item" or "Component name", but not "Part number". */
+const PART_NAME = /^(?:(?:part|item|component|product|article|material) ?)?(?:name|part|item|component|product|article|title|designation|description)s?$/;
+
 /** Without a required target the rows cannot be used. If other targets match, a person gets the column that is most like it. */
 function fillRequired(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
   if (Object.values(fields).filter(field => sourcesOf(field).length).length < 2) return;
   for (const column of schema.columns) {
     if (!column.required || column.type !== 'string' || column.values || fields[column.name]!.op !== 'skip' || lookFor(column)) continue;
     const texts = profiles.filter(item => item.filled * 2 >= table.rows.length && item.distinct > 1 && item.shares.number < 0.5 && item.shares.date < 0.5 && !item.looks.some(look => APART.has(look)));
-    const [best] = texts.sort((a, b) => b.meanWords - a.meanWords || b.distinct - a.distinct);
+    const names = (item: ColumnProfile): number => PART_NAME.test(normalizeName(item.label)) ? 1 : 0;
+    const [best] = texts.sort((a, b) => names(b) - names(a) || b.meanWords - a.meanWords || b.maxLength - a.maxLength);
     if (best) fields[column.name] = applyColumnFacts({ ...operationFor(column, best.label), confidence: 0.3, status: 'review', why: `This target is required, and no name fits it. The column "${best.label}" could hold it.` }, column, table, profiles);
   }
 }
+
+const CODE_NAME = /\b(?:number|no|nr|code|id|sku|pn|mpn|position)\b/;
+const isCode = ({ name, description }: SchemaColumn): boolean => CODE_NAME.test(normalizeName(`${name} ${description ?? ''}`));
 
 /** True if merged cells were repeated and this column has the same number in two rows, one below the other. */
 function repeatsMerged(table: Table, label: string): boolean {
@@ -190,10 +197,17 @@ function repeatsMerged(table: Table, label: string): boolean {
 
 /** Compares the answer with what the values look like. A person checks each field that this changes. */
 function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  for (const column of schema.columns) {
+    const field = fields[column.name]!;
+    if (column.type !== 'string' || !SIMPLE.has(field.op) || !('source' in field) || !isCode(column) || lookFor(column) || CODE_NAME.test(normalizeName(field.source))) continue;
+    const other = profiles.find(item => item.label === field.source)?.looks.find(look => APART.has(look) && look !== 'order codes of a distributor' && look !== 'row numbers');
+    // "Pattern" with 0402 and 0603 is a package, and no part number.
+    if (other && !column.required) fields[column.name] = { op: 'skip', confidence: 0, status: 'review', why: `The values of the column "${field.source}" look like ${other}.` };
+  }
   const used = new Set(Object.values(fields).flatMap(sourcesOf));
   for (const column of schema.columns) {
     const field = fields[column.name]!;
-    const wanted = lookFor(column);
+    const wanted = lookFor(column) ?? (field.op === 'skip' && asksForValue(column) ? 'component values' : null);
     const profile = SIMPLE.has(field.op) && 'source' in field ? profiles.find(item => item.label === field.source) : undefined;
     const doubt = (note: string, limit = 0.6): void => {
       field.confidence = Math.min(field.confidence ?? 0, limit);
@@ -201,13 +215,18 @@ function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[]
       field.why = `${field.why ?? ''} ${note}`.trim();
     };
     const drop = (why: string): void => { fields[column.name] = { op: 'skip', confidence: 0, status: 'review', why }; };
-    const other = profile?.looks.find(look => APART.has(look) && look !== wanted);
-    const fits = wanted && (field.op === 'skip' || (other && !profile!.looks.includes(wanted))) ? profiles.filter(item => item.looks.includes(wanted) && !used.has(item.label)) : [];
-    if (fits.length === 1) {
-      const { label } = fits[0]!;
+    const fill = (label: string): void => {
       if (profile) used.delete(profile.label);
       used.add(label);
       fields[column.name] = applyColumnFacts({ ...operationFor(column, label), confidence: 0.6, why: `The values of the column "${label}" look like ${wanted}.` }, column, table, profiles);
+    };
+    const other = profile?.looks.find(look => APART.has(look) && look !== wanted);
+    // The free columns that look right. One with a general name, such as "Name", counts only if there is no other.
+    const holds = wanted ? profiles.filter(item => item.looks.includes(wanted) && !used.has(item.label)) : [];
+    const clear = holds.filter(item => !GENERAL.test(normalizeName(item.label)));
+    const fits = field.op === 'skip' || (other && !profile!.looks.includes(wanted!)) ? clear.length ? clear : holds : [];
+    if (fits.length === 1) {
+      fill(fits[0]!.label);
       continue;
     }
     if (!profile) continue;
@@ -216,7 +235,11 @@ function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[]
     else if (wanted && GENERAL.test(normalizeName(profile.label))) {
       // "Notes" has no order codes if its values do not look like them. "CAP_0402" in a column with names is a name.
       const speaks = profile.looks.includes(wanted) && (wanted !== 'package codes' || !NAMING.test(normalizeName(profile.label)));
-      if (!speaks && !column.required) { drop(`The column "${profile.label}" does not hold this.`); continue; }
+      if (!speaks && !column.required) {
+        if (clear.length === 1) fill(clear[0]!.label);
+        else drop(`The column "${profile.label}" does not hold this.`);
+        continue;
+      }
       doubt(`Only the values speak for the column "${profile.label}", and its name does not.`);
     }
     if (UNNAMED.test(profile.label)) {
@@ -229,8 +252,6 @@ function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[]
     if (profile.product && PRICE.test(told) && PER_PIECE.test(told)) doubt(`The values are "${profile.product[0]}" times "${profile.product[1]}", so they can be totals.`);
   }
 }
-
-const isCode = ({ name, description }: SchemaColumn): boolean => /\b(?:number|no|nr|code|id|sku|pn|position)\b/.test(normalizeName(`${name} ${description ?? ''}`));
 
 /** One column copied to two targets is right for at most one of them, unless their names say otherwise. */
 function limitShared(schema: TableSchema, profiles: ColumnProfile[], fields: Mapping['fields']): void {

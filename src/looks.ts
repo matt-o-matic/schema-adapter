@@ -21,6 +21,7 @@ const BOARD_MARK = /^[A-Z0-9]{1,8}_(?=[A-Z]{1,5}\d)/i;
 const BOARD_PARTS = new Set(['R', 'C', 'L', 'D', 'Q', 'U', 'IC', 'J', 'JP', 'CN', 'LED', 'SW', 'X', 'Y', 'P', 'F', 'FB', 'K', 'T', 'TP', 'RN', 'CON', 'M', 'S', 'W', 'H', 'BT', 'TR', 'V', 'ZD', 'TVS', 'XTAL']);
 
 const CHIP_SIZE = /(?:^[A-Z]{0,6}|[^A-Z0-9][A-Z]{0,4})(?:01005|0201|0402|0603|0805|1206|1210|1806|1808|1812|2010|2220|2512|3216|3528|6032|7343)[A-Z]?(?:$|[^A-Z0-9])/i;
+const CHIP_NUMBER = /^0?(?:1005|201|402|603|805|1206|1210|1806|1808|1812|2010|2220|2512)$/;
 const CASE_NAME = /(?:^|[^A-Z])(?:[A-Z]{0,2}(?:SOT|SOIC|SSOP|SOP|SON|QFN|DFN|QFP|BGA|DIP|SIP|LGA|DPAK|D2PAK)|WLCSP|SOD|SOJ|PLCC|SM[ABC]|CASE)[-_ ]?\d|(?:^|[^A-Z])(?:SM[ABC]|DPAK|D2PAK|THT|SMD|SMT|PINHEADER|PINHD)(?:$|[^A-Z])/i;
 /** Two letters can be a word, so these must be capitals next to the number. */
 const SHORT_CASE_NAME = /(?:^|[^A-Za-z])(?:DO|TO|SC|HC|SO)[-_]?\d/;
@@ -113,6 +114,8 @@ export function looksOf(distinct: Map<Cell, number>, inOrder: Cell[]): Look[] {
   }
   if (!values.length) return [];
   if (countsUpFromOne(inOrder)) return ['row numbers'];
+  // A spreadsheet program turns 0402 into the number 402.
+  if (values.length >= 2 && share(values, value => CHIP_NUMBER.test(value)) >= 0.8) return ['package codes'];
   if (!values.some(value => /\p{L}/u.test(value))) return [];
   if (holdsDesignators(values, rows)) return ['reference designators'];
   if (share(values, value => WEB_ADDRESS.test(value)) >= 0.5) return ['web addresses'];
@@ -172,6 +175,9 @@ export function productsOf(table: Table, numbers: { index: number; read: (cell: 
   }
   return found;
 }
+
+/** True for the value of a component, such as 10 kΩ. Its column can have any name, so this only helps to fill an empty target. */
+export const asksForValue = (column: SchemaColumn): boolean => /^(?:(?:component|part) )?value$/.test(normalizeName(column.name)) && /\b(?:components?|electrical|resistance|capacitance)\b/.test(normalizeName(column.description ?? ''));
 
 /** The look that a target column asks for by its names or its description, or null. */
 export function lookFor(column: SchemaColumn): Look | null {
