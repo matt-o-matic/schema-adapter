@@ -67,7 +67,7 @@ test('a masked request tells the looks in words from a fixed list, and holds no 
 
 test('a header with one name that is also a value still tells its common words', async () => {
   const seen = [];
-  const ask = async (columns, rows) => { await suggestMapping({ schema: parts, table: table(columns, rows, { headerSuspect: true }), provider: fake([], seen) }); return JSON.parse(seen.at(-1).input).source.columns.map(column => column.name); };
+  const ask = async (columns, rows) => { await suggestMapping({ schema: parts, table: table(columns, rows, { headerSuspect: true }), provider: fake([], seen) }); return JSON.parse(seen.at(-2).input).source.columns.map(column => column.name); };
   assert.deepEqual(await ask(['DNP', 'Designator', 'Qty', 'Supplier 1', 'Kettle Code'], [['DNP', 'R1', '1', 'x', 'y']]), ['AAA', 'Designator', 'Qty', 'Supplier 9', 'Aaaaaa Code']);
   // Half of the words of a name are enough, and names in other languages count too.
   assert.deepEqual(await ask(['Sr No', 'Qty Reqd', 'Price/piece', 'Kettle Price', 'Lantern'], [['x', '1', '2', '3', 'Lantern']]), ['Sr No', 'Qty Reqd', 'Price/piece', 'Aaaaaa Price', 'Aaaaaaa']);
@@ -258,4 +258,40 @@ test('long cells and many columns do not take long', () => {
   profileTable(table(['a', 'b', 'c'], Array.from({ length: 30 }, (_, row) => [`${long}${row}`, `${'-'.repeat(50_000)}${row}`, `${'1'.repeat(50_000)}k`])));
   profileTable(table(Array.from({ length: 100 }, (_, column) => `c${column}`), Array.from({ length: 300 }, (_, row) => Array.from({ length: 100 }, (_, column) => String(row * column)))));
   assert.ok(performance.now() - start < 15_000);
+});
+
+const two = (first, second, seen = []) => ({ name: 'fake', async complete(request) { seen.push(request); return { output: { fields: JSON.parse(request.input).source.columns[0].id === 'c1' ? first : second } }; } });
+const listed = { name: 'parts', columns: [{ name: 'description', type: 'string' }, { name: 'part_number', type: 'string' }, { name: 'supplier', type: 'string' }, { name: 'quantity', type: 'number', required: true }] };
+const list = table(['Item name', 'Specification', 'Order code', 'Second code', 'Pcs'], [['lamp holder', 'E27 white', 'KT-1', 'L-7', '2'], ['ladder step', 'oak', 'KT-2', 'L-8', '5'], ['kettle lid', 'steel', 'KT-3', 'L-9', '9']]);
+const pcs = answer('quantity', 'c5', { op: 'number' });
+
+test('the model answers two times, and the second request has the columns in reverse and no word about the first answer', async () => {
+  const seen = [];
+  await suggestMapping({ schema: listed, table: list, provider: two([pcs], [pcs], seen) });
+  const [first, second] = seen.map(request => JSON.parse(request.input));
+  assert.equal(seen.length, 2);
+  assert.deepEqual(second.source.columns, [...first.source.columns].reverse());
+  assert.deepEqual([second.target, seen[1].instructions], [first.target, seen[0].instructions]);
+});
+
+test('what both answers say stays, with the lower confidence', async () => {
+  const say = confidence => [answer('part_number', 'c3', { confidence }), pcs];
+  const status = async (a, b) => { const { part_number: field } = (await suggestMapping({ schema: listed, table: list, provider: two(say(a), say(b)) })).fields; return [field.source, field.confidence, field.status]; };
+  assert.deepEqual(await status(0.95, 0.9), ['Order code', 0.9, 'ok']);
+  assert.deepEqual(await status(0.95, 0.7), ['Order code', 0.7, 'review']);
+});
+
+test('where two answers differ, the names of the columns decide and a person checks it', async () => {
+  const both = async (first, second) => (await suggestMapping({ schema: listed, table: list, provider: two([...first, pcs], [...second, pcs]) })).fields;
+  for (const [first, second] of [['c2', 'c1'], ['c1', 'c2']]) {
+    const { description, quantity } = await both([answer('description', first)], [answer('description', second)]);
+    assert.deepEqual([description.source, description.status, quantity.status], ['Item name', 'review', 'ok']);
+    assert.match(description.why, /Two answers of the model differ/);
+  }
+  // One column is enough if the other answer only adds a second one to it.
+  const joined = answer('part_number', null, { op: 'join', sources: ['c3', 'c4'], separator: ' ' });
+  assert.deepEqual((({ op, source, status }) => [op, source, status])((await both([joined], [answer('part_number', 'c3')])).part_number), ['text', 'Order code', 'review']);
+  // One answer has a column and the other has none: a free column goes to the person, a used one does not.
+  const { part_number: found, supplier: used } = await both([answer('part_number', 'c3')], [answer('part_number', null), answer('supplier', 'c5')]);
+  assert.deepEqual([found.source, found.status, used.op], ['Order code', 'review', 'skip']);
 });

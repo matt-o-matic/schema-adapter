@@ -255,7 +255,7 @@ test('a masked request shows the name of a section column only if its words are 
     assert.equal(table.sectionColumn, label);
     await suggestMapping({ schema, table, provider, share });
     await proposeSchema(file(label), { provider, share });
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 3); // two for the mapping, one for the schema
     return requests.join('\n');
   };
   const masked = await sent('Avery Jones', 'masked');

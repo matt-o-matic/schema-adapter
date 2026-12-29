@@ -64,7 +64,7 @@ function closestAliases(aliases: string[] | undefined, vocabulary: Set<string>):
 
 const clip = (text: string, length: number): string => text.length > length ? `${text.slice(0, length)}…` : text;
 
-export function mappingRequest(schema: TableSchema, table: Table, profiles: ColumnProfile[], share: Exclude<Share, 'nothing'>) {
+export function mappingRequest(schema: TableSchema, table: Table, profiles: ColumnProfile[], share: Exclude<Share, 'nothing'>, reverse = false) {
   const raw = share === 'raw';
   const hide = raw ? (value: string) => value : maskValue;
   const round = (value: number): number => Math.round(value * 100) / 100;
@@ -92,6 +92,7 @@ export function mappingRequest(schema: TableSchema, table: Table, profiles: Colu
       }))
     }
   };
+  if (reverse) input.source.columns.reverse();
   return {
     task: 'mapping' as const,
     instructions: INSTRUCTIONS + (raw ? RAW : MASKED),
@@ -314,14 +315,20 @@ function limitShared(schema: TableSchema, profiles: ColumnProfile[], fields: Map
   }
 }
 
+/** How well the name of a column fits a target for the name or the description of a part: 3 is the same kind of name, 0 is "Notes". */
+function nameRank(column: SchemaColumn, label: string): number {
+  const [target, name] = [normalizeName(column.name), normalizeName(label)];
+  if ([IS_NAME, IS_DESCRIPTION].some(kind => kind.test(target) && kind.test(name))) return 3;
+  return describes(label) ? 2 : NOTE.test(name) ? 0 : 1;
+}
+
 /** "Notes" is taken for the description and "Component name" is free, or its own use is in doubt: a person tells which one it is. */
 function compareNames(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
   const settled = new Set(Object.values(fields).filter(field => field.status === 'ok').flatMap(sourcesOf));
   for (const column of schema.columns) {
     const field = fields[column.name]!;
     if (field.status !== 'ok' || !('source' in field) || !describes(column.name) || [column.name, ...(column.aliases ?? [])].some(name => similarity(name, field.source) >= 0.95)) continue;
-    const kinds = [IS_NAME, IS_DESCRIPTION].filter(kind => kind.test(normalizeName(column.name)));
-    const fit = (label: string): number => kinds.some(kind => kind.test(normalizeName(label))) ? 3 : describes(label) ? 2 : NOTE.test(normalizeName(label)) ? 0 : 1;
+    const fit = (label: string): number => nameRank(column, label);
     const own = fit(field.source);
     const rival = profiles.find(item => fit(item.label) > own && (describes(item.label) || PART_NAME.test(normalizeName(item.label))) && !settled.has(item.label)
       && item.filled * 2 >= table.rows.length && item.shares.number < 0.5 && !item.looks.some(look => APART.has(look)));
@@ -332,15 +339,14 @@ function compareNames(schema: TableSchema, table: Table, profiles: ColumnProfile
   }
 }
 
-export async function suggestByModel(schema: TableSchema, table: Table, profiles: ColumnProfile[], rules: Mapping, { provider, share, signal }: { provider: ModelProvider; share: Exclude<Share, 'nothing'>; signal?: AbortSignal }): Promise<Mapping> {
-  const { output } = await ask<{ fields: Entry[] }>(provider, { ...mappingRequest(schema, table, profiles, share), signal });
+/** The model's answer as fields. One bad answer does not lose the others. */
+function fieldsOf(entries: Entry[], schema: TableSchema, table: Table, profiles: ColumnProfile[]): Mapping['fields'] {
   const labels = new Map(profiles.map((profile, index) => [`c${index + 1}`, profile.label]));
   const fields: Mapping['fields'] = {};
   for (const column of schema.columns) {
-    const entry = output.fields.find(item => item.target === column.name);
+    const entry = entries.find(item => item.target === column.name);
     let field: SuggestedField = entry ? toField(entry, column, labels) : { op: 'skip', confidence: 0, why: 'The model found no source column for this.' };
     const problems = validateMapping({ fields: { [column.name]: field } }, { ...schema, columns: [column] }, table);
-    // One bad answer does not lose the others.
     if (problems.length) field = { op: 'skip', confidence: 0, why: `The model's answer was refused. ${problems[0]!.message}` };
     if ('source' in field && !sameNumbers(column, field.source)) {
       field.confidence = Math.min(field.confidence ?? 0, 0.6);
@@ -353,6 +359,63 @@ export async function suggestByModel(schema: TableSchema, table: Table, profiles
     }
     fields[column.name] = applyColumnFacts(field, column, table, profiles);
   }
+  return fields;
+}
+
+/** What a field does, without the reason and the confidence. */
+const choiceOf = ({ confidence, status, why, ...choice }: SuggestedField): string => JSON.stringify(Object.entries(choice).sort(([a], [b]) => a < b ? -1 : 1));
+const named = (field: SuggestedField): string => { const sources = sourcesOf(field); return sources.length ? sources.map(source => `"${source}"`).join(' with ') : field.op === 'constant' ? 'a fixed value' : 'no column'; };
+
+/**
+ * Two answers that do not know of each other. What both say stays. Where they differ, the names of the
+ * columns and the columns that other targets use decide, and a person checks the field.
+ */
+function settle(schema: TableSchema, first: Mapping['fields'], second: Mapping['fields']): Mapping['fields'] {
+  const fields: Mapping['fields'] = {};
+  const taken = new Set<string>();
+  const open: SchemaColumn[] = [];
+  for (const column of schema.columns) {
+    const [a, b] = [first[column.name]!, second[column.name]!];
+    if (choiceOf(a) !== choiceOf(b)) { open.push(column); continue; }
+    fields[column.name] = (a.confidence ?? 0) <= (b.confidence ?? 0) ? a : b;
+    for (const source of sourcesOf(a)) taken.add(source);
+  }
+  const free = (field: SuggestedField): number => sourcesOf(field).some(source => taken.has(source)) ? 0 : 1;
+  const take = (column: SchemaColumn, field: SuggestedField): void => {
+    const [a, b] = [first[column.name]!, second[column.name]!];
+    const why = `Two answers of the model differ: ${named(a)} or ${named(b)}. ${field.why ?? ''}`.trim();
+    fields[column.name] = field.op === 'skip' ? { ...field, why } : { ...field, confidence: Math.min(field.confidence ?? 0, 0.6), status: 'review', why };
+    for (const source of sourcesOf(field)) taken.add(source);
+  };
+  const fit = (column: SchemaColumn, field: SuggestedField): number => Math.max(0, ...sourcesOf(field).flatMap(source => [column.name, ...(column.aliases ?? [])].map(name => similarity(name, source))));
+  // The target that fits its column best chooses first.
+  const best = (column: SchemaColumn): number => { const most = Math.max(fit(column, first[column.name]!), fit(column, second[column.name]!)); return most >= 0.6 ? most : 0; };
+  open.sort((a, b) => best(b) - best(a));
+  const isOpen = (column: SchemaColumn): boolean => first[column.name]!.op === 'skip' || second[column.name]!.op === 'skip';
+  for (const column of open.filter(item => !isOpen(item))) {
+    const [a, b] = [first[column.name]!, second[column.name]!];
+    const [from, to] = [sourcesOf(a), sourcesOf(b)];
+    // One column is enough if the other answer only adds more columns to it.
+    if (from.length !== to.length && (from.length < to.length ? from : to).every(source => (from.length < to.length ? to : from).includes(source)) && from.length && to.length) { take(column, from.length < to.length ? a : b); continue; }
+    const rank = (field: SuggestedField): number => describes(column.name) ? Math.max(...sourcesOf(field).map(source => nameRank(column, source))) : 0;
+    const closer = fit(column, b) - fit(column, a);
+    const better = free(b) - free(a) || rank(b) - rank(a) || (Math.abs(closer) >= 0.1 ? closer : 0) || (b.confidence ?? 0) - (a.confidence ?? 0);
+    take(column, better > 0 ? b : a);
+  }
+  // One answer has a column and the other has none: a column that no other target uses goes to the person.
+  for (const column of open.filter(isOpen)) {
+    const [a, b] = [first[column.name]!, second[column.name]!];
+    const [found, none] = a.op === 'skip' ? [b, a] : [a, b];
+    take(column, found.op !== 'constant' && free(found) ? found : none);
+  }
+  return Object.fromEntries(schema.columns.map(({ name }) => [name, fields[name]!]));
+}
+
+export async function suggestByModel(schema: TableSchema, table: Table, profiles: ColumnProfile[], rules: Mapping, { provider, share, signal }: { provider: ModelProvider; share: Exclude<Share, 'nothing'>; signal?: AbortSignal }): Promise<Mapping> {
+  // The second request has the columns in the reverse order, so the place of a column cannot decide both answers.
+  const answers = await Promise.all([false, true].map(reverse => ask<{ fields: Entry[] }>(provider, { ...mappingRequest(schema, table, profiles, share, reverse), signal })));
+  const [first, second] = answers.map(({ output }) => fieldsOf(output.fields, schema, table, profiles));
+  const fields = settle(schema, first!, second!);
   addLeftOut(schema, table, profiles, fields, rules);
   checkLooks(schema, table, profiles, fields);
   fillRequired(schema, table, profiles, fields);
