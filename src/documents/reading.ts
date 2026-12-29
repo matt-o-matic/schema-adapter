@@ -63,7 +63,9 @@ export function segmentsOf(row: Row, height: number): Segment[] {
 /** Corrects what can be nothing else: "Invoice TotalUSD 45.00", where a space is lost, and "Invoice 1D:". */
 const mend = (text: string): string => text
   .replace(/(\p{Ll})([A-Z]{3})(?=\s*\d)/gu, (found, last: string, code: string) => CURRENCIES.has(code) ? `${last} ${code}` : found)
-  .replace(/(^|\p{L}\s)1D(?=\s*[:#])/gu, '$1ID');
+  .replace(/(^|\p{L}\s)1D(?=\s*[:#])/gu, '$1ID')
+  // The title can touch the name of the company: "Alder Partners LLPINVOICE".
+  .replace(/(?<=\p{L}{2})INVOICE$/u, ' INVOICE');
 
 /** The segments of each printed line. */
 export function visualLines(ocrLines: { words: Word[] }[]): Segment[][] {

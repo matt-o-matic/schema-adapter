@@ -18,9 +18,17 @@ const SHAPES: Record<string, string> = { O: '0', o: '0', Q: '0', D: '0', I: '1',
 export const once = (text: string): string => text.replace(/(?:0[Oo]|[Oo]0)(?![\p{L}\p{N}])/gu, 'O').replace(/(?:1[lI|]|[lI|]1)(?![\p{L}\p{N}])/gu, '1');
 export const shape = (text: string): string => [...once(text)].map(sign => SHAPES[sign] ?? sign.toUpperCase()).join('');
 
-/** True if OCR read one letter too many between digits: "A8B69436" for "A869436". */
+/** True if OCR read one letter too many between digits, or beside the digit that looks like it: "A8B69436" for "A869436", "Al1872" for "A1872". */
 export const hasExtraLetter = (model: string, ocr: string): boolean => ocr.length === model.length + 1
-  && [...ocr.matchAll(/(?<=\d)\p{L}(?=\d)/gu)].some(({ index }) => ocr.slice(0, index) + ocr.slice(index + 1) === model);
+  && [...ocr].some((sign, at) => /\p{L}/u.test(sign) && /\d/.test(ocr[at + 1] ?? '') && (/\d/.test(ocr[at - 1] ?? '') || shape(sign) === ocr[at + 1]) && ocr.slice(0, at) + ocr.slice(at + 1) === model);
+
+/** The number with the letters of a form, if its digits look like these letters: "I0016219" for "10016219" and the form "I9999999". */
+export function withLetters(number: string, form: string): string | null {
+  if (number.length !== form.length) return null;
+  const signs = [...number].map((sign, at) => /\p{L}/u.test(form[at]!) && /\d/.test(sign) && shape(form[at]!) === sign ? form[at]! : sign);
+  const found = signs.join('');
+  return found !== number && found.replace(/\d/g, '9') === form ? found : null;
+}
 
 /** True if OCR saw the same signs, and read a letter as the digit that looks like it. Two different digits never match. */
 export function looksSame(model: string, ocr: string): boolean {

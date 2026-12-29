@@ -4,7 +4,7 @@ import { AdapterError } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse } from '../types.js';
 import { amountsIn, codeSpots, CURRENCIES, hasWords, headerOf, isMisreadPage, isSummary, labelIn, pageOf, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
-import { looksSame, shape } from './lookalike.js';
+import { hasExtraLetter, looksSame, shape } from './lookalike.js';
 import type { Line, Page } from './pages.js';
 import type { RecordReview, ReviewReason } from './verify.js';
 
@@ -34,7 +34,7 @@ interface Segment {
   /** The line number and the text of the start do not agree. */
   doubtful: boolean;
 }
-export interface FoundRecord { segments: Segment[]; number: string | null; flags: RecordReview[] }
+export interface FoundRecord { segments: Segment[]; number: string | null; flags: RecordReview[]; /** A scan before this one that has almost the same text. If all values are the same too, it is a copy. */ copyOf?: FoundRecord }
 
 const RESPONSE = object({
   pages: listOf(object({
@@ -143,6 +143,22 @@ const positionIn = (text: string, image: boolean): { n: number; of: number | nul
     return `${lead}${+page > +of && page.endsWith('0') ? page.slice(0, -1) : page} of ${of}`;
   }) : text);
 
+/** Dirt behind a number can look like a bracket: "5)" for "5". Two brackets make an amount negative. */
+const withoutBracket = (word: string): string => /^\(/.test(word) === /\)$/.test(word) ? word : word.replace(/^\(|\)$/g, '');
+/** The words with a digit, without the digits that OCR can misread. An amount keeps its digits, and each word keeps its letters and signs, such as "₩45.00". */
+const numberForms = (lines: Line[]): string => lines.flatMap(line => line.text.toLowerCase().split(/\s+/)).filter(word => /\d/.test(word)).map(withoutBracket)
+  .map(word => /\d[.,]\d{2}\D*$/.test(word) ? word.replace(/[.,]/g, '') : word.replace(/\d/g, '9')).sort().join(' ');
+
+/** True if only misread signs differ, so the documents are copies if the model read the same values in both. */
+function isNearCopy(a: Line[], b: Line[]): boolean {
+  // OCR can read the "1" in a cell as "a". One letter or digit in the same place of the same line is one sign.
+  const other = b.map((line, index) => {
+    const [words, wanted] = [line.text.split(/\s+/), a[index]?.text.split(/\s+/) ?? []];
+    return a.length !== b.length || words.length !== wanted.length ? line : { ...line, text: words.map((word, at) => /^[\p{L}\p{N}]$/u.test(word) && /^[\p{L}\p{N}]$/u.test(wanted[at]!) ? wanted[at]! : word).join('  ') };
+  });
+  return numberForms(a) === numberForms(other) && onlyMisread(a, other);
+}
+
 /** Two copies of one document, or `unsure` if they are almost the same. */
 function sameContent(left: Content, right: Content): boolean | 'unsure' {
   if (!left.words.length || !right.words.length) return false;
@@ -155,7 +171,7 @@ function sameContent(left: Content, right: Content): boolean | 'unsure' {
   const [a, b] = [left.lines, right.lines];
   // OCR reads two copies in slightly different ways, but a digit or a sign can also be the only difference.
   const amounts = (lines: Line[]): string => lines.flatMap(line => line.segments.flatMap(({ text }) => amountsIn(text).map(item => `${item.negative ? '-' : ''}${item.number}`))).sort().join(' ');
-  const digits = (lines: Line[]): string => lines.flatMap(line => line.text.toLowerCase().split(/\s+/)).filter(word => /\d/.test(word)).sort().join(' ');
+  const digits = (lines: Line[]): string => lines.flatMap(line => line.text.toLowerCase().split(/\s+/)).filter(word => /\d/.test(word)).map(withoutBracket).sort().join(' ');
   return a[0]!.fromImage && b[0]!.fromImage && amounts(a) === amounts(b) && digits(a) === digits(b) && onlyMisread(a, b) ? true : 'unsure';
 }
 
@@ -259,7 +275,8 @@ function segmentsOf(page: Page, answer: Answer['pages'][number]): Segment[] {
     const claimed = item.number && normal(item.number);
     const printed = claimed && lines.some(line => normal(line.text).includes(claimed)) ? claimed : null;
     // "1316869" is the reading of OCR for "I316869", and the model sees the shape of the letter.
-    const similar = Boolean(page.images && claimed && own.length === 1 && looksSame(claimed, own[0]!));
+    const read = page.images && claimed && own.length === 1 ? codeSpots(lines, OWN_NUMBER).map(spot => spot.text) : [];
+    const similar = read.some(text => looksSame(claimed!, text) || hasExtraLetter(claimed!, text.replace(/\s+/g, '')));
     const number = printed ?? (own.length === 1 && !similar ? own[0]! : null) ?? (page.images ? claimed : null) ?? null;
     const position = lines.flatMap(line => line.segments).map(segment => positionIn(segment.text, Boolean(page.images))).find(Boolean) ?? null;
     return { page: page.page, lines, role: item.role, number, said: item.number, position, image: Boolean(page.images), sideBySide: item.side_by_side || repeatsOnLine(lines), unclear, doubtful: doubtful[index]! };
@@ -377,6 +394,8 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
     }
     if (record.number) for (const other of kept.filter(item => item.number === record.number)) {
       for (const item of [other, record]) flag(item, 'same-number', `Two different documents in the file have the number ${record.number}.`);
+      const [first, second] = [textOf(other), textOf(record)];
+      if (first[0]?.fromImage && second[0]?.fromImage && alike(other) === 'unsure' && isNearCopy(first, second)) record.copyOf ??= other;
     }
     kept.push(record);
   }
@@ -390,7 +409,9 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       if (missing.length) flag(record, 'page-missing', `The document says that it has ${of} pages, but page ${missing.join(', ')} was not found.`);
     } else if (positions[0] && positions[0].n > 1) flag(record, 'page-missing', `The first page that was found is page ${positions[0].n}.`);
     const image = record.segments.some(segment => segment.image);
-    const labeled = [...new Set(labeledNumbers(textOf(record)).map(number => oneForm(number, image)))];
+    // OCR can read another letter, or one too many: "Al861" is "A1861", and "Al1872" is "A1872".
+    const same = (text: string): boolean => image && Boolean(record.number) && (looksSame(record.number!, text) || hasExtraLetter(record.number!, text.replace(/\s+/g, '')));
+    const labeled = [...new Set(codeSpots(textOf(record), OWN_NUMBER).map(spot => same(spot.text) ? record.number! : oneForm(normal(spot.text), image)))];
     // OCR reads dirt behind the title as "Invoice 3".
     const own = image && record.number && record.number.length > 3 && labeled.includes(record.number) ? labeled.filter(number => number.length > 2) : labeled;
     if (own.length > 1 && !record.segments.some(segment => segment.unclear)) flag(record, 'several-documents', `The record has several document numbers: ${own.slice(0, 5).join(', ')}.`);

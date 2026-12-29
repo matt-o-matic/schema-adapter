@@ -5,6 +5,7 @@ import type { TableSchema } from '../types.js';
 import { conceptOf, readAmounts } from './labels.js';
 import { foldLine, type Line, type Page } from './pages.js';
 import { joinReadings, visualLines, wantedWords } from './reading.js';
+import { looksSame, withLetters } from './lookalike.js';
 import { compact, formOf, repairLines, type Known } from './repair.js';
 import type { FoundRecord } from './split.js';
 import { withoutRowNumbers } from './tidy.js';
@@ -35,13 +36,17 @@ export async function lookAgain(schema: TableSchema, found: (Reading | null)[], 
   for (const item of found) if (item) {
     const vendor = parties.map(({ name }) => item.raw.fields[name]?.[0]?.value).find(Boolean)?.toLowerCase();
     const number = numbered.map(({ name }) => item.raw.fields[name]?.[0]?.value).find(Boolean);
-    if (vendor && number && said(item).has(compact(number))) forms.set(item, { vendor, form: formOf(number) });
+    // Of two answers, "I872" and "1872", the one with the letter shows the form.
+    const letters = (text: string): number => text.replace(/\P{L}/gu, '').length;
+    const [first] = number ? [...said(item).keys()].filter(other => looksSame(other, compact(number))).sort((a, b) => letters(b) - letters(a)) : [];
+    if (vendor && first) forms.set(item, { vendor, form: formOf(first) });
   }
   const formsOf = (item: Reading): Set<string> => {
     const vendor = parties.map(({ name }) => item.raw.fields[name]?.[0]?.value).find(Boolean)?.toLowerCase();
     const others = [...forms].filter(([other, entry]) => other !== item && entry.vendor === vendor).map(([, { form }]) => form);
     return new Set(others.filter((form, index) => others.indexOf(form) !== index));
   };
+  for (const item of found) if (item?.lines.some(line => line.fromImage)) askForLetters(item, numbered.map(({ name }) => name), formsOf(item), assume);
   const open = found.filter((item): item is Reading => Boolean(item?.checked.review.length) && item!.lines.some(line => line.fromImage));
   const attempt = (item: Reading, lines: Line[]): void => {
     if (!item.checked.review.length) return;
@@ -58,6 +63,26 @@ export async function lookAgain(schema: TableSchema, found: (Reading | null)[], 
     const lines = await readAgain(item, pages, signal);
     if (lines) attempt(item, lines);
   }
+}
+
+/** The model and OCR can both read the "I" of "I0016219" as "1". If the other numbers of the vendor have a letter there, a person must look. */
+function askForLetters(item: Reading, columns: string[], forms: Set<string>, assume: Assume): void {
+  const { check } = item;
+  const doubt = (value: unknown): string | undefined => typeof value === 'string' && !forms.has(formOf(value)) ? [...forms].map(form => withLetters(compact(value), form)).find(Boolean) ?? undefined : undefined;
+  if (!columns.some(name => doubt(item.checked.data[name]))) return;
+  item.check = (...options) => {
+    const checked = check(...options);
+    for (const name of columns) {
+      const value = checked.data[name];
+      const other = doubt(value);
+      if (!other) continue;
+      checked.review.push({ path: name, reason: 'ambiguous', message: `The other numbers of this vendor have a letter here, so this number can be "${other}".`, candidate: String(value) });
+      checked.data[name] = null;
+      delete checked.sources[name];
+    }
+    return checked;
+  };
+  item.checked = item.check(assume, item.lines, item.raw, item.number);
 }
 
 /** The pages with a value that needs a review. Null is every page. */

@@ -1,9 +1,10 @@
 // Corrects words that OCR misread, before the checks run. The model reads the image and OCR reads the image, and the two
 // differ in one word. The word is corrected only if something else proves the reading of the model: the arithmetic of the
 // document, the form of the number, or the same value in another place. All labels and columns are checked after that.
-import { amountsIn, conceptOf, datesIn, headerOf, labelIn, plainNumber } from './labels.js';
-import { distance, hasExtraLetter, looksSame, once } from './lookalike.js';
+import { amountsIn, conceptOf, datesIn, labelIn, plainNumber } from './labels.js';
+import { distance, hasExtraLetter, looksSame, once, withLetters } from './lookalike.js';
 import { normalizeName } from '../names.js';
+import { tableHeader } from './table-header.js';
 import type { ChildSchema, SchemaColumn, TableSchema } from '../types.js';
 import type { Line, Segment } from './pages.js';
 import type { CitedRow, RawRecord } from './verify.js';
@@ -119,6 +120,12 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
   }
 
   function repairRow(child: ChildSchema, row: CitedRow, index: number): void {
+    // First the words of the description, because the "1" in "5 1b" is not a quantity. The digits must agree, and the letters can differ a little.
+    for (const column of child.columns.filter(item => !isNumeric(item))) {
+      const value = row.cells[column.name];
+      if (!value || out[index]!.segments.some(({ text }) => text.toLowerCase().includes(squash(value).toLowerCase()))) continue;
+      repairText(value, [index]);
+    }
     const read = () => child.columns.filter(isNumeric).flatMap(column => {
       const text = row.cells[column.name];
       const value = number(text);
@@ -144,18 +151,14 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     // Quantity times price is the amount, and OCR read two of the three in the same way. The digits of a number without its separators count too.
     const unread = missing.filter(cell => digitsOf(cell.text).length < 3 || !tokens(index).some(({ text }) => digitsOf(text) === digitsOf(cell.text)));
     const proven = multiplies() && unread.length <= 1 && missing.length <= 2;
+    // The "5" of "Welding rod, 5 lb" belongs to the name.
+    const named = new Set(child.columns.filter(item => !isNumeric(item)).flatMap(column => (row.cells[column.name] ?? '').toLowerCase().split(/\s+/)));
     for (const cell of missing) {
-      const free = tokens(index).filter(token => !cells.some(other => other !== cell && amountsIn(token.text)[0]?.number === amountsIn(other.text)[0]?.number));
+      const free = tokens(index).filter(token => (!named.has(token.text.toLowerCase()) || token.text === out[index]!.segments[token.segment]!.text.trim()) && !cells.some(other => other !== cell && amountsIn(token.text)[0]?.number === amountsIn(other.text)[0]?.number));
       const same = free.filter(token => sameDigits(cell.text, token.text));
       const place = (cell.concept === 'amount' ? same.at(-1) : same[0]) ?? (proven ? misreadCell(cell.text, free, cell.concept, index) : undefined);
       if (!place) continue;
       if (same.includes(place) && printedForm(cell.text, place.text)) { row.cells[cell.name] = place.text; changed = true; } else change(index, place.segment, place.start, place.end, cell.text);
-    }
-    // The words of the description: the digits must agree, and the letters can differ a little.
-    for (const column of child.columns.filter(item => !isNumeric(item))) {
-      const value = row.cells[column.name];
-      if (!value || out[index]!.segments.some(({ text }) => text.toLowerCase().includes(squash(value).toLowerCase()))) continue;
-      repairText(value, [index]);
     }
   }
 
@@ -163,11 +166,11 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
   function misreadCell(wanted: string, free: Token[], concept: string | null, index: number): Token | undefined {
     const close = nearest(wanted, free);
     if (close) return close;
-    // A quantity of one digit is often read as a letter or a sign.
-    if (concept !== 'quantity') return undefined;
-    const header = lines.slice(Math.max(0, index - 60), index).map(headerOf).findLast(Boolean);
-    const column = header?.find(cell => cell.concept === 'quantity');
-    return column && free.find(token => { const own = out[index]!.segments[token.segment]!; return token.text === own.text.trim() && token.text.length <= 3 && own.x0 < column.x1 + 12 && own.x1 > column.x0 - 12; });
+    // A quantity of one digit is often read as a letter or a sign, and dirt can make a word of a price.
+    if (concept !== 'quantity' && concept !== 'price') return undefined;
+    const header = lines.slice(Math.max(0, index - 60), index).map(tableHeader).findLast(Boolean);
+    const column = header?.find(cell => cell.concept === concept);
+    return column && free.find(token => { const own = out[index]!.segments[token.segment]!; return token.text === own.text.trim() && token.text.length <= Math.max(3, wanted.length + 1) && own.x0 < column.x1 + 12 && own.x1 > column.x0 - 12; });
   }
 
   /** Puts the text of the model in the place of the words that OCR read a little differently. */
@@ -182,6 +185,18 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
 
   // --- The fields. ---
   const cellLines = new Set([...rowIndexes]);
+  /** OCR can join the currency with the label in front of it, and misread a letter: "Total to paysSD 45.00" for "Total to pay USD 45.00". */
+  function repairCurrency(code: string): void {
+    for (const [index, line] of out.entries()) for (const [segment, { text }] of line.segments.entries()) {
+      const amount = amountsIn(text).find(item => item.money);
+      const word = amount && /\p{L}{4,}\s*$/u.exec(text.slice(0, amount.start))?.[0].trimEnd();
+      if (!word) continue;
+      const end = text.slice(0, amount.start).trimEnd().length;
+      const cut = [2, 3].find(size => distance(word.slice(-size).toUpperCase(), code, 2) <= 1 && labelIn(text.slice(0, end - size), 'money')?.end === end - size);
+      if (cut) { change(index, segment, end - cut, end, ` ${code}`); return; }
+    }
+  }
+
   /** The model can misread a name too. OCR read a similar name here, and both read that name on another document. */
   function printedName(text: string): string | null {
     const similar = new Map<string, string>();
@@ -251,18 +266,22 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
       const own = ['invoice', 'quote', 'receipt', 'document'].includes(code);
       const wanted = compact(text);
       const printed = own && out.some(line => codeWords(line).some(word => looksSame(wanted, compact(word))));
+      // The other numbers of the vendor have a letter here, and the model read a letter here once: "J0016219" and then "10016219".
+      const lettered = own ? [...known.forms].map(form => known.forms.has(formOf(text!)) ? null : withLetters(wanted, form)).find(number => number && [...known.numbers.keys()].some(said => said.length === number.length
+        && [...number].every((sign, at) => sign === said[at] || (sign !== wanted[at] && /\p{L}/u.test(said[at]!))))) : undefined;
       // OCR and the first answer of the model read the same number, and the second answer differs in a sign or two.
-      const other = !own || printed ? undefined : [...known.numbers].find(([number]) => distance(number, wanted, 2) <= 2 && out.some(line => codeWords(line).some(word => looksSame(number, compact(word)))))?.[1];
+      const other = lettered ? lettered : !own || printed ? undefined : [...known.numbers].find(([number]) => distance(number, wanted, 2) <= 2 && out.some(line => codeWords(line).some(word => looksSame(number, compact(word)))))?.[1];
       if (other) { text = other; raw.fields[column.name] = raw.fields[column.name]!.map(item => item.value === null ? item : { ...item, value: other }); changed = true; }
       if (!/\d/.test(text)) continue;
       // Two calls of the model read the same number, and a letter in it stands where letters are.
-      const agreed = !own || known.numbers.has(compact(text)) || known.forms.has(formOf(text));
+      const agreed = !own || Boolean(lettered) || known.numbers.has(compact(text)) || known.forms.has(formOf(text));
       const tight = text.replace(/^#\s*/, '').replace(/\s+/g, '');
+      const elsewhere = own && lines.some(line => codeWords(line).includes(tight));
       for (const [index, line] of out.entries()) for (const [segment, { text: cell }] of line.segments.entries()) for (const match of cell.matchAll(/\S+/g)) {
         const lead = /^[#:(]*/.exec(match[0])![0].length;
         const word = match[0].slice(lead).replace(/[,;:)]+$/, '');
         // The model wrote a space into a number that is printed as one word.
-        const extra = known.numbers.has(compact(text)) && known.forms.has(formOf(text)) && hasExtraLetter(tight, word);
+        const extra = hasExtraLetter(tight, word) && known.numbers.has(compact(text)) && (known.forms.has(formOf(text)) || elsewhere);
         if (word === tight || extra || (agreed && looksSame(tight, word) && orderly(tight) && (!orderly(word) || /^\p{L}/u.test(tight)))) {
           if (word !== tight) change(index, segment, match.index + lead, match.index + lead + word.length, tight);
           if (own && word !== tight) found = tight;
@@ -272,6 +291,11 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
       }
       continue;
     }
+    // "N.14" for the printed "N14".
+    const signs = (word: string): string => word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const short = signs(text).length < 4 && /\d/.test(text) ? out.flatMap(line => line.segments.flatMap(segment => segment.text.split(/\s+/))).find(word => signs(word) === signs(text!)) : undefined;
+    if (short) { raw.fields[column.name] = raw.fields[column.name]!.map(item => item.value === null ? item : { ...item, value: short }); changed = true; continue; }
+    if (/^[A-Z]{3}$/.test(text) && /\bcurrency\b/.test(normalizeName(column.name))) { repairCurrency(text); continue; }
     // A name that OCR read correctly on another document of the file, or that stands in another place of this one.
     if (!conceptOf(names, 'party')) continue;
     if (!known.names.has(text.toLowerCase())) { const name = printedName(text); if (name) { raw.fields[column.name] = raw.fields[column.name]!.map(item => item.value === null ? item : { ...item, value: name }); changed = true; } continue; }
@@ -305,6 +329,8 @@ export function similarPart(wanted: string, text: string): { start: number; end:
   for (let size = Math.max(1, count - 2); size <= Math.min(have.length, count + 2); size++) for (let from = 0; from + size <= have.length; from++) {
     const [start, end] = [have[from]!.index, have[from + size - 1]!.index + have[from + size - 1]![0].length];
     const part = letters(text.slice(start, end));
+    // "5 1b" and "51b" for "5 lb": OCR read a letter as the digit that looks like it.
+    if (looksSame(goal, part)) return { start, end };
     if (Math.abs(part.length - goal.length) * 5 > goal.length || digitsOf(once(part)) !== digitsOf(goal)) continue;
     const far = distance(goal, part, Math.ceil(goal.length / 5));
     if (far * 6 <= goal.length && (!best || far < best.far)) best = { start, end, far };

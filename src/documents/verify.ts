@@ -70,6 +70,8 @@ const TOTALS = new Set(['subtotal', 'total', 'tax', 'tax-included', 'due', 'bala
 const ZONE = /^(?:UTC|UT|GMT|MSK|MSD|WIB|WITA|WIT|THA|[ECMP]T|(?:[ECMPAHIJKYNB]|AK|HA|MS|NZ|AE|AC|AW|SA|WA|CH|PK|HK|SG|IR|ND)[SD]T|(?:C|W|E)E?S?T|(?:[WCE]A|SG|HK|PK|PH|IC|MY|BR|CL|CO|PE|VE|AR|NP)T)$/;
 
 /** The first word of a phrase that makes another amount out of a total, such as "per month" and "excl. tax". */
+/** "Tax Invoice No" has no amount of tax. */
+const TAX_DOCUMENT = /\btax\s+(?:invoice|receipt|bill|no|number|id|reg\w*|point|date|code)\b/i;
 /** Words of a sentence such as "Please pay this invoice within 10 days". */
 const PAYING = new Set(['please', 'kindly', 'pay', 'payment', 'payments', 'payable', 'due', 'is', 'are', 'this', 'the', 'your', 'invoice', 'bill', 'account', 'amount', 'balance', 'total', 'in', 'full', 'settle']);
 const CHANGES_TOTAL = /^\W*(?:[-+]|(?:per|each|every|excl?\w*|before|without|not|un\w+|past|overdue|plus|less|minus|part\w*|deposit|month\w*|week\w*|year\w*|annual\w*|[ymq]td)\b)/i;
@@ -655,7 +657,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     const own = spotsOf(kind, concept);
     if (!answers.length) {
       // OCR can lose the amount and keep its label, such as "Tax".
-      const bare = kind !== 'money' || !concept || own.length ? undefined : outside.find(line => (line.fromImage && MISSED[concept] !== undefined && !line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)) && line.segments.some(({ text }) => labelIn(withoutNames(text), 'money')?.concept === concept && normalizeName(text).split(' ').length <= 4)));
+      const bare = kind !== 'money' || !concept || own.length ? undefined : outside.find(line => (line.fromImage && MISSED[concept] !== undefined && !line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)) && line.segments.some(({ text }) => labelIn(withoutNames(text), 'money')?.concept === concept && !TAX_DOCUMENT.test(text) && normalizeName(text).split(' ').length <= 4)));
       own.push(...(MISSED[concept ?? ''] ?? []).flatMap(other => spotsOf(kind, other)));
       if (bare) add(path, 'maybe-missed', 'The document has this label, but its amount could not be read.', squash(bare.text));
       else if (own.length) add(path, 'maybe-missed', 'The document has a value with this label, but the model did not return it.', own[0]!.text);

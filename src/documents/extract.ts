@@ -3,10 +3,12 @@
 import { AdapterError, throwIfAborted } from '../errors.js';
 import { requireConsent } from '../image-tables.js';
 import { resolveLimits } from '../limits.js';
+import { normalizeName, similarity } from '../names.js';
 import { ask, listOf, object } from '../provider.js';
 import { loadFile, type FileInput } from '../read.js';
 import { requireSchema } from '../schema.js';
 import type { JsonSchema, Limits, ModelProvider, ModelResponse, OutputRow, TableSchema } from '../types.js';
+import { conceptOf } from './labels.js';
 import { readPages, type Line, type Page } from './pages.js';
 import { lookAgain, type Reading } from './second-look.js';
 import { clearTerms, dateOrders } from './settle.js';
@@ -145,6 +147,34 @@ function partsOf(record: FoundRecord, pages: Map<number, Page>): Part[] {
   return parts;
 }
 
+/** Two scans of one document can differ in a digit that OCR misread. They are copies if the model read the same values in both. Returns the first page of the other copy. */
+function dropCopies(records: FoundRecord[], found: (Reading | null)[]): Map<number, number> {
+  const values = ({ raw }: Reading): string => JSON.stringify([Object.entries(raw.fields).map(([name, items]) => [name, items.map(item => item.value)]), Object.entries(raw.children).map(([name, rows]) => [name, rows.map(row => row.cells)])]).replace(/\s+/g, '');
+  const copies = new Map<number, number>();
+  records.forEach((record, index) => {
+    const other = record.copyOf ? records.indexOf(record.copyOf) : -1;
+    if (other < 0 || copies.has(other) || !found[index] || !found[other] || values(found[index]!) !== values(found[other]!)) return;
+    copies.set(index, records[other]!.segments[0]!.page);
+    found[index] = null;
+  });
+  for (const index of copies.keys()) for (const record of records) {
+    const others = records.filter((item, at) => item !== record && item.number === record.number && !copies.has(at));
+    if (record.number === records[index]!.number && !others.length) record.flags = record.flags.filter(flag => flag.reason !== 'same-number');
+  }
+  return copies;
+}
+
+/** Two companies can use the same number. Only documents of one company, or of an unknown one, need a person. */
+function sameNumbers(schema: TableSchema, records: FoundRecord[], found: (Reading | null)[]): void {
+  const vendor = schema.columns.find(column => conceptOf([column.name, ...(column.aliases ?? [])], 'party') === 'vendor');
+  if (!vendor) return;
+  const nameOf = (index: number): string => { const name = found[index]?.checked.data[vendor.name]; return typeof name === 'string' ? normalizeName(name) : ''; };
+  for (const [index, record] of records.entries()) if (nameOf(index) && record.flags.some(flag => flag.reason === 'same-number')) {
+    const others = records.flatMap((other, at) => other !== record && other.number === record.number && found[at] ? [at] : []);
+    if (others.length && others.every(at => nameOf(at) && similarity(nameOf(at), nameOf(index)) < 0.5)) record.flags = record.flags.filter(flag => flag.reason !== 'same-number');
+  }
+}
+
 /** Reads receipts, quotes and invoices. One file can hold many. */
 export async function extractRecords(input: FileInput, { schema, provider, sendDocument, assume = {}, concurrency = 4, pages: wanted, limits: overrides, onProgress, signal }: ExtractOptions): Promise<ExtractResult> {
   requireSchema(schema);
@@ -217,6 +247,8 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
   await lookAgain(schema, found, byNumber, assume, signal);
   // Other documents of the same vendor can show the order of the day and the month.
   if (!assume.dateOrder) dateOrders(schema, found).forEach((dateOrder, index) => { if (dateOrder) found[index]!.checked = found[index]!.check({ ...assume, dateOrder }, found[index]!.lines, found[index]!.raw, found[index]!.number); });
+  const copies = dropCopies(split.records, found);
+  sameNumbers(schema, split.records, found);
   const results = found.map((item, index): ExtractedRecord | null => {
     if (!item) return null;
     const review = [...split.records[index]!.flags, ...item.checked.review];
@@ -228,6 +260,8 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
   const records = results.filter((record): record is ExtractedRecord => record !== null);
   const uses = split.pages.map(use => {
     const kept = use.records.filter(index => position.has(index)).map(index => position.get(index)!);
+    const copy = use.records.length === 1 ? copies.get(use.records[0]!) : undefined;
+    if (copy !== undefined) return { page: use.page, role: 'duplicate' as const, records: [], note: `The same document as on page ${copy}.` };
     return use.role === 'record' && kept.length < use.records.length ? { ...use, role: 'failed' as const, records: kept } : { ...use, records: kept };
   });
   return {

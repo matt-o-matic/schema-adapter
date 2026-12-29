@@ -81,7 +81,7 @@ export function clearTerms(schema: TableSchema, checked: CheckedRecord, lines: L
   for (const column of schema.columns) {
     if (column.type !== 'string' || !/\bterms\b/.test(normalizeName(column.name))) continue;
     const review = checked.review.find(entry => entry.path === column.name);
-    const value = checked.data[column.name] ?? (review?.reason === 'partial-text' ? review.candidate : null);
+    const value = checked.data[column.name] ?? (review && ['partial-text', 'not-found'].includes(review.reason) ? review.candidate : null);
     if (typeof value !== 'string') continue;
     const clear = (): void => {
       checked.data[column.name] = null;
@@ -91,7 +91,8 @@ export function clearTerms(schema: TableSchema, checked: CheckedRecord, lines: L
     const printed = lines.flatMap(line => line.segments).find(({ text }) => text.toLowerCase().includes(value.toLowerCase()))?.text ?? value;
     if (LATE_CHARGE.test(printed) && !PAY_TIME.test(printed) && !/\bterms\b/i.test(printed)) { clear(); continue; }
     const [date, ...others] = datesIn(value);
-    if (!due || !date || others.length || review) continue;
+    // "Please pay by: | March 31, 2026" stands in two cells, so it is not printed as one text.
+    if (!due || !date || others.length || (review && (review.reason !== 'not-found' || checked.data[due.name] === null))) continue;
     const before = value.slice(0, date.start);
     if (OTHER_TERMS.test(`${before} ${value.slice(date.end)}`) || (/\p{L}/u.test(before) && labelIn(before, 'date')?.concept !== 'due' && !/\bby\W*$/i.test(before))) continue;
     clear();
