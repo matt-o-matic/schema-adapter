@@ -1,0 +1,81 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startDemo } from '../dist/demo.js';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const sample = name => path.join(root, 'samples', name);
+const run = (args, cwd, env = {}) => new Promise(resolve => {
+  execFile(process.execPath, [path.join(root, 'bin', 'schema-adapter.js'), ...args], { cwd, env: { ...process.env, OPENAI_API_KEY: '', ...env } }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
+});
+
+test('the command line goes from a workbook to rows', async t => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'schema-adapter-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const at = args => run(args, folder);
+  const proposed = await at(['propose', sample('orders.csv'), '--name', 'orders', '--out', 'proposal.json']);
+  assert.equal(proposed.code, 2, proposed.stderr);
+  assert.match((await at(['accept', 'proposal.json'])).stderr, /^OPEN_QUESTIONS/);
+  assert.equal((await at(['accept', 'proposal.json', '--accept-questions', '--out', 'schemas'])).code, 0);
+  assert.equal((await at(['map', sample('orders.csv'), '--schema', 'schemas/orders.json', '--out', 'draft.json'])).code, 0);
+  assert.match((await at(['approve', 'draft.json', '--file', sample('orders.csv'), '--schema', 'schemas/orders.json'])).stderr, /--reviewed/);
+  assert.equal((await at(['approve', 'draft.json', '--file', sample('orders.csv'), '--schema', 'schemas/orders.json', '--reviewed', 'all', '--out', 'mapping.json'])).code, 0);
+  const converted = await at(['convert', sample('orders.csv'), '--schema', 'schemas/orders.json', '--mapping', 'mapping.json']);
+  assert.deepEqual([converted.code, JSON.parse(converted.stdout).stats.converted], [0, 4]);
+  // A draft is not an approved mapping.
+  assert.match((await at(['convert', sample('orders.csv'), '--schema', 'schemas/orders.json', '--mapping', 'draft.json'])).stderr, /^INVALID_MAPPING/);
+  assert.equal((await at(['convert', sample('orders.csv'), '--schema', 'schemas/orders.json', '--mapping', 'draft.json', '--draft'])).code, 2);
+});
+
+test('the command line explains a wrong call and keeps the key and the document private', async () => {
+  const errors = await Promise.all([['tables'], ['tables', 'missing.csv'], ['toString', 'x'], ['tables', sample('orders.csv'), '--ai', 'openai'], ['tables', sample('orders.csv'), '--ai', 'other'], ['extract', sample('invoices.pdf'), '--schema', sample('schemas/invoices.json')]].map(args => run(args)));
+  assert.deepEqual(errors.map(({ code }) => code), [1, 1, 1, 1, 1, 1]);
+  assert.match(errors[3].stderr, /OPENAI_API_KEY/);
+  assert.match(errors[5].stderr, /^PROVIDER_REQUIRED/);
+  const extract = await run(['extract', sample('invoices.pdf'), '--schema', path.join(root, 'examples/schemas/invoice.json'), '--ai', 'openai'], root, { OPENAI_API_KEY: 'sk-secret' });
+  assert.match(extract.stderr, /^CONSENT_REQUIRED/);
+  assert.doesNotMatch(extract.stderr, /sk-secret/);
+  assert.equal((await run(['--version'])).stdout.trim(), JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version);
+  assert.match((await run(['--help'])).stdout, /Usage/);
+});
+
+const post = (url, path_, body, headers = {}) => new Promise((resolve, reject) => {
+  const call = request(url + path_, { method: 'POST', headers: { 'x-schema-adapter': '1', ...headers } }, async response => {
+    let text = '';
+    for await (const chunk of response) text += chunk;
+    resolve({ status: response.statusCode, headers: response.headers, body: text.startsWith('{') || text.startsWith('[') ? JSON.parse(text) : text });
+  });
+  call.on('error', reject);
+  call.end(body);
+});
+
+test('the review page converts a file and refuses other sites', async t => {
+  const stop = new AbortController();
+  const { url, closed } = await startDemo({ port: 0, signal: stop.signal });
+  t.after(async () => { stop.abort(); await closed; });
+  assert.match(url, /^http:\/\/127\.0\.0\.1:/);
+  const page = await fetch(url);
+  assert.match(page.headers.get('content-security-policy'), /default-src 'none'/);
+  assert.equal((await post(url, '/api/state', '{}', { host: 'evil.example' })).status, 403);
+  assert.equal((await post(url, '/api/state', '{}', { 'x-schema-adapter': '' })).status, 403);
+  assert.equal((await fetch(`${url}/..%2fpackage.json`)).status, 404);
+  const bytes = await readFile(sample('orders.csv'));
+  const schema = JSON.parse(await readFile(sample('schemas/orders.json'), 'utf8'));
+  const { body: { opened, tables } } = await post(url, '/api/open?name=orders.csv', bytes);
+  const table = tables[0].id;
+  const { body: mapping } = await post(url, '/api/suggest', JSON.stringify({ opened, schema, table }));
+  const { body: done } = await post(url, '/api/convert', JSON.stringify({ opened, schema, table, mapping, reviewed: schema.columns.map(column => column.name) }));
+  assert.equal(done.result.stats.total, 4);
+  const refused = await post(url, '/api/convert', JSON.stringify({ opened, schema, table, mapping, reviewed: [] }));
+  assert.deepEqual([refused.status, refused.body.code], [400, 'REVIEW_REQUIRED']);
+  assert.equal((await post(url, '/api/extract', JSON.stringify({ opened, schema }))).body.code, 'PROVIDER_REQUIRED');
+  // A second tab opens another file. The first tab must not get the rows of that file.
+  await post(url, '/api/open?name=members.xlsx', await readFile(sample('members.xlsx')));
+  const other = await post(url, '/api/convert', JSON.stringify({ opened, schema, table, mapping, reviewed: [] }));
+  assert.match(other.body.message, /Another file was opened/);
+});

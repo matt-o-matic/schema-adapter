@@ -1,0 +1,7 @@
+{
+  "name": "buyers",
+  "columns": [
+    { "name": "order_id", "type": "integer", "required": true },
+    { "name": "customer_name", "type": "string", "required": true, "aliases": ["Customer"] }
+  ]
+}

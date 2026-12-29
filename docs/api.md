@@ -1,0 +1,238 @@
+# API reference
+
+Import everything from `@matt-o-matic/schema-adapter`, except the OpenAI provider, which is in `@matt-o-matic/schema-adapter/openai`.
+The package has TypeScript types for every function, option and result.
+
+A file is a path, or `{ bytes, fileName, contentType? }` with `bytes` as a `Uint8Array`. The name gives the file type, and the content must agree with it.
+
+## Schema
+
+```json
+{
+  "name": "invoices",
+  "columns": [
+    { "name": "invoice_number", "type": "string", "required": true },
+    { "name": "status", "type": "enum", "values": ["Open", "Paid"] },
+    { "name": "total", "type": "number", "required": true, "aliases": ["Amount due"], "description": "With tax." }
+  ],
+  "requireOneOf": [["invoice_number", "status"]],
+  "children": [{ "name": "lines", "link": { "column": "invoice_number", "references": "invoice_number" }, "columns": [{ "name": "amount", "type": "number" }] }],
+  "checks": [{ "equals": "total", "sum": ["lines.amount"] }]
+}
+```
+
+| Property | Meaning |
+|---|---|
+| `type` | `string`, `integer`, `number`, `boolean`, `date` (`2026-03-04`), `datetime` (`2026-03-04T10:30:00`) or `enum` |
+| `required` | A row without a value is set aside |
+| `values` | For an `enum`, the only values allowed. For a `string`, known values that are not enforced. |
+| `maxLength` | The longest text, in characters. A longer value is set aside and never cut. |
+| `aliases`, `description` | They help the suggestion. They do not change the result of an approved mapping. `extractRecords` also uses the aliases to find the meaning of a field. |
+| `requireOneOf` | Groups of columns. A row needs a value in at least one column of each group. |
+| `children` | The line items of a document. Only `extractRecords` uses them. |
+| `checks` | Totals that must agree. `-discount` reduces the sum. Without `checks`, the library uses the usual names: `subtotal`, `tax`, `shipping`, `discount`, `total`. Only `extractRecords` uses them. |
+
+`validateSchema(value)` returns a list of problems, `{ path, message }[]`. `COLUMN_TYPES` lists the types.
+
+## Propose a schema
+
+### `proposeSchema(source, options?)`
+
+`source` is a file (a workbook, a data file, `.sql`, or a `.json` schema), `{ sql }` or `{ definition }`.
+
+| Option | Meaning |
+|---|---|
+| `name` | The table name if the source has none |
+| `provider`, `share` | Lets a model improve names, types and descriptions. See [Providers](#providers). |
+| `readImages`, `headerRows`, `limits`, `signal` | As in `readDocument` |
+
+The result is plain JSON, so you can store it and show it to a person:
+
+- `tables`: schemas with `evidence` and `confidence` (0 to 1) for each column. A lines table can be a child of its parent.
+- `questions`: `{ id, table, column?, text }[]`. A person settles each one and removes it.
+- `leftOut`: columns that are not in the proposal, with the reason, such as a column that the database generates.
+- `source`, `engine`, `warnings`.
+
+### `acceptProposal(proposal, { acceptOpenQuestions? })`
+
+Returns the schemas without the evidence. It throws `OPEN_QUESTIONS` if `questions` is not empty, unless `acceptOpenQuestions` is true.
+
+## Read a file
+
+### `readDocument(file, options?)`
+
+| Option | Meaning |
+|---|---|
+| `headerRows` | Corrects a header: `{ Members: 3, Notes: 'none' }`, by table label or id |
+| `readImages` | `{ provider, sendDocument: true, concurrency? }` reads tables from images and scanned pages |
+| `ocr` | Reads the text of images and scanned pages on this computer. It gives text and not tables. |
+| `limits`, `signal` | See [Limits](#limits) |
+
+The result has `tables`, `skipped` (tables that were left out, with the reason), `markdown` (the text), `warnings`, `fileName`, `format`, and `noRecordsReason`, which says why `tables` is empty.
+
+A table has `id`, `label`, `columns`, `rows` (`{ row, page, cells, problem? }`), `titles`, `notes`, and:
+
+- `headerSuspect`: true if the first row can be data. Ask a person, and correct it with `headerRows`.
+- `review`: set if a person must compare the values with the original (`read-from-image` or `read-from-list`).
+
+Cells keep the value of the file. Blank cells are `null`. Excel dates are ISO text.
+
+### `rankTables(schema, tables, options?)`
+
+Returns `{ table, score }[]`, with the best match first.
+
+## Map a table
+
+### `suggestMapping({ schema, table, provider?, share?, ... })`
+
+Returns a draft: `fields` has one operation for each target column, with `confidence`, `status` (`ok` or `review`) and `why`. `unusedColumns` lists source columns with data that no field uses.
+
+| Operation | Properties |
+|---|---|
+| `text`, `number`, `integer`, `boolean` | `source`, `fillDown?` |
+| `date`, `datetime` | `source`, `order?` (`MDY` or `DMY`), `fillDown?` |
+| `name` | `source`, `part` (`given`, `first`, `middle`, `last`, `prefix`, `suffix`), `fillDown?` |
+| `join` | `sources` (a list), `separator?` |
+| `map` | `source`, `values` (an object from each code to its value), `default?`, `fillDown?` |
+| `constant` | `value` |
+| `skip` | |
+
+`fillDown` repeats the value above in a blank cell. It is never on unless a person sets it.
+`validateMapping(mapping, schema, table)` returns problems as `{ path, message }[]`.
+
+### `previewMapping({ schema, table, mapping, ... })`
+
+Runs a draft. The result has the form of `applyMapping`, but `ready` is always false.
+
+### `approveMapping({ schema, table, mapping, reviewed })`
+
+`reviewed` lists every schema column that a person checked. Returns an approved mapping, which is plain JSON to store and use again. It holds no source rows.
+
+### `applyMapping({ schema, table, approved, valuesReviewed?, ... })`
+
+Returns `rows`, `rowSources` (`{ row, page }` for each row), `quarantine` (`{ row, page, errors: { column, value, reason }[] }[]`), `stats`, and `ready`. `ready` is true if no row was set aside.
+
+It refuses a mapping if the source columns, the types or the rules of the schema changed after approval.
+If `table.review` is set, it needs `valuesReviewed: true`: a person compared the values of this file with the original.
+
+These cases are set aside: an impossible date, a two-digit year, a day and month in either order without `order`, a number in a different format, a number with more digits than JavaScript holds, an Excel error value, and a row that does not line up with the header.
+
+### `moveColumns({ schema, table, approved, valuesReviewed?, ... })`
+
+For an application with its own parser. It moves the original cells to the target columns and converts nothing. Returns `columns`, `records` (`{ row, page, values, cells, problem?, errors }[]`), `sourceColumns`, `sheet` and `headerRow`.
+See `examples/your-own-rules.mjs`.
+
+These functions also take `timeoutMs`, `maxMemoryMb` and `signal`, except `approveMapping`.
+
+## Receipts, quotes and invoices
+
+### `extractRecords(file, options)`
+
+| Option | Meaning |
+|---|---|
+| `schema` | The parent table, with the line items in `children` |
+| `provider` | Required |
+| `sendDocument` | Must be `true`. The text and the page images go to the provider. |
+| `assume` | `dateOrder` (`MDY` or `DMY`), `century` (such as `2000`, for two-digit years) and `dollar` (the currency of `$`, such as `USD`). Without them, values that can have two meanings go to review. |
+| `pages` | Reads only these pages |
+| `concurrency` | Provider calls at the same time. The default is 4. |
+| `onProgress` | Gets `{ stage: 'read' \| 'split' \| 'extract', done, total }` |
+| `limits`, `signal` | See [Limits](#limits) |
+
+| Result | Meaning |
+|---|---|
+| `records[].data` | One value for each schema column. A value that did not pass the checks is null. |
+| `records[].children` | The line items, by child name |
+| `records[].sources` | Where each value is printed: `{ page, line, text }` by path, such as `lines[0].amount` |
+| `records[].review` | What a person must check: `{ path, reason, message, candidate? }`. `path` is null for the complete record. |
+| `records[].checks` | The totals: `{ equals, sum, expected, actual, ok }` |
+| `records[].pages`, `records[].ready` | The pages of the record, and true if nothing needs a review |
+| `pages` | The use of each page: `record`, `blank`, `cover`, `terms`, `other`, `duplicate`, `unassigned` or `failed` |
+| `failed` | Parts that gave no result: `{ pages, stage, code, message }` |
+| `ready`, `usage`, `warnings` | True if every page and record is ready, the calls and tokens, and notes |
+
+A value in `data` can still have an entry in `review`, for example if a total does not agree with its lines.
+Use a record without a person only if `ready` is true.
+
+| Review reason | Meaning |
+|---|---|
+| `missing`, `maybe-missed` | A required value is not there, or the document seems to have a value that the model did not return |
+| `not-found`, `not-readable`, `partial-text` | The value is not printed like this, its line cannot be read, or it is only a part of the text |
+| `label-mismatch`, `no-label`, `same-source` | The label names a different field, there is no label, or two fields use the same printed value |
+| `ambiguous`, `invalid-value`, `conflict` | The value has two meanings, does not fit its type, or the document shows it with different values |
+| `uncited-amount`, `line-math`, `total-mismatch`, `too-few-rows` | An amount that no line uses, a line or a total that does not add up, or missing lines |
+| `credit-sign`, `currency`, `number-differs` | A positive total on a credit note, a currency to check, or a different document number |
+| `uncertain-boundary`, `page-out-of-order`, `page-missing`, `same-number`, `several-documents`, `side-by-side`, `next-to-failed-page` | The pages of the record need a check |
+
+## Providers
+
+```ts
+interface ModelProvider {
+  name: string;
+  complete(request: ModelRequest): Promise<{ output: unknown; usage?: { inputTokens: number; outputTokens: number } }>;
+}
+```
+
+A request has `task`, `instructions`, `input`, `images?` (`{ mediaType: 'image/png', data }[]`), `responseSchema` (JSON Schema) and `signal?`. `output` is the parsed JSON. The library validates it.
+The library does not retry. Put retries, logs and spending limits in your provider.
+
+### `openai({ apiKey, model?, baseUrl?, timeoutMs?, reasoningEffort?, fetch? })`
+
+From `@matt-o-matic/schema-adapter/openai`. It uses the Responses API with `store: false`. It never reads a key from the environment.
+
+`share` is `'nothing'`, `'masked'` (the default) or `'raw'`. It applies to `suggestMapping` and `proposeSchema`.
+
+## Limits
+
+Pass `limits` to `readDocument`, `proposeSchema` and `extractRecords`. `DEFAULT_LIMITS` has the defaults.
+
+| Limit | Default |
+|---|---|
+| `maxInputBytes` | 26,214,400 (25 MB) |
+| `maxMarkdownBytes` | 4,194,304 (4 MB of text) |
+| `maxPages` | 200 pages or slides |
+| `maxCells` | 5,000,000 |
+| `maxRows` | 200,000 |
+| `maxColumns` | 512 |
+| `maxArchiveEntries` | 4,096 files in an Office file |
+| `maxExpandedBytes` | 536,870,912 (512 MB) after decompression |
+| `maxXmlBytes` | 419,430,400 (400 MB) |
+| `maxMemoryMb` | 2,048 for each worker |
+| `timeoutMs` | 60,000 for each worker task. Provider calls have their own time limit. |
+
+## Error codes
+
+Every error is an `AdapterError` with `code`, `message` and `problems` (`{ path, message }[]`). `ERROR_CODES` has the same list. Codes are stable. Messages can change.
+
+| Code | Meaning |
+|---|---|
+| `INVALID_INPUT` | An argument is missing or has the wrong type. |
+| `INVALID_LIMIT` | A limit is unknown or is not a positive whole number. |
+| `EMPTY_FILE` | The file has no bytes. |
+| `FILE_TOO_LARGE` | The file is over limits.maxInputBytes. |
+| `UNSUPPORTED_FILE` | The file type is not supported. |
+| `SIGNATURE_MISMATCH` | The content does not match the file extension. |
+| `INVALID_FILE` | The file is malformed. |
+| `ENCRYPTED_FILE` | The file is encrypted. |
+| `ACTIVE_CONTENT` | The file has macros in a type that does not allow them. |
+| `LIMIT_EXCEEDED` | The file is over a limit. Raise the limit or split the file. |
+| `TIMEOUT` | The work did not finish within limits.timeoutMs. |
+| `NO_READABLE_TEXT` | The file has no text. Use OCR or a provider that reads images. |
+| `OCR_NOT_INSTALLED` | OCR needs the optional packages tesseract.js and @tesseract.js-data/eng. |
+| `OCR_FAILED` | OCR could not read the image. |
+| `WORKER_FAILED` | A worker stopped before it returned a result. |
+| `ABORTED` | The caller canceled the work. |
+| `INVALID_SCHEMA` | The target schema has errors. |
+| `INVALID_TABLE` | The table does not have the expected shape. |
+| `INVALID_MAPPING` | The mapping has errors. |
+| `REVIEW_REQUIRED` | A person has not reviewed every column. |
+| `REQUIRED_NOT_MAPPED` | A required column is skipped. |
+| `MAPPING_CHANGED` | The approved mapping was edited after approval. |
+| `SCHEMA_CHANGED` | The schema changed after approval. |
+| `SOURCE_CHANGED` | The source columns changed after approval. |
+| `INVALID_DEFINITION` | The table definition cannot be read. |
+| `OPEN_QUESTIONS` | The proposal still has open questions. |
+| `PROVIDER_REQUIRED` | This function needs a provider. |
+| `CONSENT_REQUIRED` | The caller must agree to send the document to the provider. |
+| `PROVIDER_FAILED` | The provider call failed. |
+| `PROVIDER_INVALID_RESPONSE` | The provider returned something that does not match the request. |

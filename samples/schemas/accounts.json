@@ -1,0 +1,13 @@
+{
+  "name": "accounts",
+  "columns": [
+    { "name": "account_number", "type": "string", "required": true, "description": "Keep leading zeros." },
+    { "name": "first_name", "type": "string", "required": true },
+    { "name": "last_name", "type": "string" },
+    { "name": "region", "type": "enum", "values": ["East", "West"] },
+    { "name": "balance_due", "type": "number", "required": true },
+    { "name": "member_since", "type": "date" },
+    { "name": "active", "type": "boolean" },
+    { "name": "phone", "type": "string" }
+  ]
+}

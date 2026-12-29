@@ -1,0 +1,506 @@
+// What the words next to a printed value mean, and where values are printed. All rules are
+// strict: a value that they do not understand goes to review.
+import { normalizeName } from '../names.js';
+import type { Line } from './pages.js';
+
+export type Kind = 'money' | 'date' | 'code' | 'party' | 'cell';
+
+// In each list, a specific label comes before a general one that it contains.
+const LEXICON: Record<Kind, [string, RegExp][]> = {
+  money: [
+    ['subtotal', /(?:sub[\s-]?totals?|(?:total\w*|amount|gesamt\w*)(?:\s+amount)?)[\s(,]+(?:before|ex(?:cl\w*)?|ohne|zzgl)\.?\s*(?:[\d.,]+\s*%\s*)?(?:sales\s+)?(?:tax(?:es)?|vat|gst|hst|mwst|ust|iva|tva)|sub[\s-]?totals?(?:[\s(,]+(?:before|after|ex(?:cl\w*)?|net)\.?(?:\s+(?:of\s+)?(?:discounts?|shipping))?)?|net\s+(?:amount|total)|(?:goods|merchandise)\s+(?:sub[\s-]?)?total|zwischensumme|sous[\s-]total|nettobetrag/],
+    ['total', /(?:total\w*|gesamt\w*|summe)[\s(,]+(?:amount\s+)?(?:(?:incl?\w*|inkl\w*|with|after)\.?\s*(?:all\s+)?(?:[\d.,]+\s*%\s*)?(?:sales\s+)?(?:tax(?:es)?|vat|gst|hst|mwst|ust|iva|tva)|incl?\w*\.?\s*(?:shipping|postage|freight|delivery)|(?:sales\s+)?(?:tax(?:es)?|vat|gst|hst|mwst|ust|iva|tva)\s+incl?\w*)/],
+    ['tax-included', /(?:incl\w*|includes|contains|enth\w+|davon|inkl)\.?\b.*?(?:tax(?:es)?|vat|gst|hst|mwst|ust|iva|tva)/],
+    ['tax', /(?:total\s+)?(?:sales\s+)?(?:tax(?:es)?|vat|gst|hst|pst|qst|mwst|ust|iva|tva)(?:\s+(?:total|amount))?/],
+    ['count', /lines?\s+total|total\s+(?:number\s+of\s+)?(?:items?|lines?|qty|quantity|units|hours|pieces)|(?:items?|pieces)\s+(?:total|sold|count)/],
+    ['savings', /(?:total\s+)?(?:savings|you\s+saved)/],
+    ['discount', /(?:total\s+)?(?:discounts?|coupon|rabatt|remise|descuento)(?:\s+(?:total|amount))?/],
+    ['shipping', /shipping(?:\s*(?:&|and)\s*handling)?|freight|delivery|postage|carriage|versand/],
+    ['previous', /(?:previous|prior|opening|last)\s+balance|balance\s+(?:forward|brought\s+forward)/],
+    ['carry', /(?:carried|brought)\s+(?:forward|over)|page\s+(?:sub)?total|continued/],
+    ['paid', /(?:(?:amount|total|already)\s+)?paid|payments?(?:\s+(?:received|made))?|deposit(?:\s+(?:paid|received))?|prepaid/],
+    ['balance', /balance(?:\s+(?:due|owing|remaining|outstanding))?|remaining(?:\s+balance)?/],
+    ['due', /(?:total|amount|net)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:please|you)\s+pay|to\s+pay|payable/],
+    ['tip', /tips?|gratuity|service\s+charge/],
+    ['change', /change(?:\s+due)?|cash\s+back|r[uü]ckgeld/],
+    ['tendered', /cash|tender(?:ed)?|visa|master\s?card|amex|american\s+express|discover|debit|credit\s+card|card|auth\w*/],
+    ['fee', /(?:handling|late|service|processing|convenience|rush)?\s*(?:fees?|surcharge)/],
+    ['total', /(?:grand|invoice|order|quote|receipt|credit|estimated?|bill)?\s*total(?:\s+(?:amount|cost|price))?|summe|gesamt\w*|importe\s+total/]
+  ],
+  date: [
+    ['due', /(?:payment\s+|date\s+)?due(?:\s+(?:date|by|on))?|pay(?:able)?\s+(?:by|before)|f[aä]llig\w*/],
+    ['valid', /valid(?:\s+(?:until|through|till|to|thru))?|expir\w+(?:\s+(?:date|on))?|good\s+(?:until|through)|offer\s+ends/],
+    ['ship', /(?:ship(?:ped|ping|ment)?|deliver(?:y|ed)|dispatch(?:ed)?)(?:\s+(?:date|on|by))?/],
+    ['order', /(?:order(?:ed)?|p\.?o\.?)\s+(?:date|on)/],
+    ['period', /service\s+dates?|(?:billing|statement)\s+dates|(?:service|billing|statement)\s+(?:period|from|to)|period|through|from/],
+    ['paid', /(?:paid|payment)\s+(?:on|date|received)|date\s+paid/],
+    ['birth', /birth\s*date|date\s+of\s+birth|dob/],
+    ['issue', /(?:issued?|invoice|bill(?:ing)?|quote|quotation|estimate|receipt|transaction|purchase|sale|document|credit(?:\s+(?:note|memo))?|statement)\s+date|date\s+(?:of\s+(?:issue|invoice)|issued)|issued(?:\s+on)?|dated|rechnungsdatum/],
+    ['date', /date|datum|fecha/]
+  ],
+  code: [
+    ['order', /(?:purchase\s+order|p\.?\s?o\.?\b|sales\s+order|order|work\s+order|job)(?:\s*(?:number|num|no|nbr|#|id|ref))?/],
+    ['customer', /(?:customer|client|account|acct|cust|member)(?:\s*(?:number|num|no|nbr|#|id))?/],
+    ['tax-id', /(?:tax|vat|gst|ein|abn|federal)\s*(?:id|reg\w*|number|no|#)|ein\b/],
+    ['phone', /phone|tel\b|fax|mobile/],
+    ['terminal', /(?:reg(?:ister)?|terminal|table|store|cashier|server|auth\w*|approval|card|visa|check)(?:\s*(?:number|no|#|id))?/],
+    ['original', /(?:original|related|applies\s+to|against|for|(?:correction|amendment|adjustment|revision|cancell?ation|reversal|refund|replacement|credit|return|payment|reminder|response|addendum|supplement)\s+(?:of|to|on|against|from)|amends|adjusts|reverses|refunds|ref(?:erence)?(?:\s+to)?|credited|previous|prior|last|next|old|parent|master|see|replac(?:es|ed|ing)|supersed\w*|cancel\w*|corrects|correcting|void\w*)\s+(?:tax\s+)?invoice(?:\s*(?:number|num|no|#))?/],
+    ['reference', /(?:your\s+|our\s+)?ref(?:erence)?(?:\s*(?:number|no|#))?/],
+    ['quote', /(?:quote|quotation|estimate|proposal|bid|offer)(?:\s*(?:number|num|no|nbr|#|id|ref))?/],
+    ['receipt', /(?:receipt|transaction|trans|ticket)(?:\s*(?:number|num|no|nbr|#|id))?/],
+    ['invoice', /(?:tax\s+)?(?:invoice|inv\.?|bill|credit\s+(?:note|memo)|rechnungs?)(?:\s*(?:number|num|no|nbr|nr|#|id|nummer|ref(?:erence)?))?/],
+    // "Suite # 400" and "Locker # 12" are not document numbers.
+    ['place', /(?:suite|ste|unit|apt|apartment|box|building|bldg|floor|room|lot|dock|tracking|routing)\.?\s*(?:number|no|nr|#)?/],
+    ['document', /document(?:\s*(?:number|no|#))?|(?<!\p{L}[\s.]*)(?:number|no|nr|#)/u]
+  ],
+  party: [
+    ['ship-to', /(?:ship(?:ped|ping)?|deliver(?:ed|y)?)\s*(?:to|address)|consignee/],
+    ['customer', /(?:bill(?:ed|ing)?|sold|invoiced?|charge)\s*(?:to|address)|(?:quote|quotation|estimate|proposal|prepared|invoice|credit(?:\s+(?:note|memo))?|statement|receipt|bill)\s+(?:for|to)|customer|client|buyer|purchaser|attn|attention|accounts\s+payable|^to\s*:|^to$/],
+    ['vendor', /remit(?:tance)?(?:\s+(?:payment\s+)?to|\s+address)?|(?:pay(?:able)?|checks?\s+payable|make\s+(?:all\s+)?checks?(?:\s+payable)?)\s+to|(?:bill|invoice|quote|prepared|sold|issued)\s*(?:from|by)|vendor|seller|supplier|merchant|^from\s*:|^from$/]
+  ],
+  // Column headers of line items.
+  cell: [
+    ['price', /(?:unit|each|per)\s*(?:price|cost|rate|amount)|price\s+(?:each|per\s+unit)|(?:unit\s+)?price|rate|cost|each/],
+    ['quantity', /qty|quantity|units?|hours?|hrs|count|pieces|pcs|shipped|ordered/],
+    ['tax', /tax|vat|gst/],
+    ['discount', /disc(?:ount)?/],
+    ['code', /sku|(?:part|item|product|catalog)\s*(?:number|no|#|code|id)|part|code|model/],
+    ['date', /date/],
+    ['amount', /(?:line\s+|ext(?:ended)?\s+|net\s+)?(?:amount|total)|ext(?:ended|ension)?(?:\s+price)?|sum/],
+    ['description', /description|items?|service|details?|product|particulars|activity|work|material/]
+  ]
+};
+const COMPILED = Object.fromEntries(Object.entries(LEXICON).map(([kind, list]) => [kind, list.map(([concept, pattern]) => [concept, new RegExp(`(?<![\\p{L}])(?:${pattern.source})(?![\\p{L}])`, 'giu')])])) as Record<Kind, [string, RegExp][]>;
+
+export interface Header { concept: string; x0: number; x1: number }
+/** The columns of a line such as "Description, Qty, Price, Total", or null if the line is not the header of a table. */
+export function headerOf(line: Line): Header[] | null {
+  if (line.segments.length < 2) return null;
+  const cells = line.segments.flatMap(({ text, x0, x1 }) => { const label = labelIn(text, 'cell'); return label && !/\d/.test(text) ? [{ concept: label.concept, x0, x1 }] : []; });
+  // "Qty, Unit, Amount": here the unit is the price of one.
+  if (cells.filter(cell => cell.concept === 'quantity').length === 2) line.segments.forEach(({ text }, at) => { if (/^\W*unit\W*$/i.test(text) && cells[at]) cells[at]!.concept = 'price'; });
+  if (cells.length !== line.segments.length || new Set(cells.map(cell => cell.concept)).size < 2) return null;
+  // "Tax, Total" and "Invoice Date, Invoice Total" are the header of a summary and not of items.
+  const summary = !cells.some(cell => ['description', 'quantity', 'price', 'code'].includes(cell.concept)) && (!cells.some(cell => cell.concept === 'date') || line.segments.some(({ text }) => /\b(?:total|due)\b/i.test(text)));
+  return summary ? null : cells;
+}
+
+/** True for "Items, Tax, Total" above "3 items, 5.00, 45.00". It looks like the header of a table, but it is the summary of a document. */
+export function isSummary(lines: Line[], index: number): boolean {
+  const [head, row, next] = [lines[index]!, lines[index + 1], lines[index + 2]];
+  if (!row || head.segments.some(({ text }) => !/^\W*(?:(?:no\.?\s+of\s+|total\s+)?items?|qty|quantity|units?|hours?|pieces|pcs)\W*$/i.test(text) && !/\b(?:tax|vat|gst|hst|total|amount|due)\b/i.test(text))) return false;
+  const counted = (line: Line | undefined): boolean => /^\W*\d+(?:[.,]\d+)?\s*(?:items?|pcs|pieces|units?|hours?|hrs?|ea)?\W*$/i.test(line?.segments[0]?.text ?? '');
+  return counted(row) && !row.segments.slice(1).some(({ text }) => hasWords(text)) && !(counted(next) && next!.segments.length === row.segments.length);
+}
+
+export interface Label { concept: string; start: number; end: number }
+
+/** The label nearest to the end of the text, or null. */
+export function labelIn(text: string, kind: Kind): Label | null {
+  if (text.length > 400) text = text.slice(-400);
+  let best: Label | null = null;
+  for (const [concept, pattern] of COMPILED[kind]) {
+    for (const match of text.matchAll(pattern)) {
+      const found = { concept, start: match.index, end: match.index + match[0].length };
+      // A label that holds the other one is the more specific one.
+      if (!best || (found.end > best.end && found.start > best.start) || (found.start <= best.start && found.end >= best.end && found.end - found.start > best.end - best.start)) best = found;
+    }
+  }
+  return best;
+}
+
+/** What a target column is for, from its name and aliases. */
+export function conceptOf(names: string[], kind: Kind): string | null {
+  for (const name of names) {
+    const label = labelIn(normalizeName(name), kind);
+    if (label) return label.concept;
+  }
+  return null;
+}
+
+const NUMBER = String.raw`\d{1,3}(?:[ '’\u00a0]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)*`;
+// Every currency sign of Unicode, and "R$" and "zł", so that a sign in front of them is found.
+const SYMBOL = String.raw`(?<![A-Z])[A-Z]{1,3}\$|\p{Sc}|zł|Kč|(?:USD|CAD|AUD|NZD|EUR|GBP|CHF|JPY|CNY|INR|MXN|SEK|NOK|DKK|PLN|SGD|HKD|TWD|KRW|THB|MYR|IDR|PHP|VND|ILS|AED|SAR|CZK|HUF|RON|BRL|ZAR|CLP)\b`;
+// Codes such as ALL, TOP and PEN are words too, so they count only where a currency is expected.
+export const CURRENCIES = new Set(Intl.supportedValuesOf('currency'));
+// Each optional part takes the spaces after it, so that a long run of spaces has one reading only.
+const AMOUNT = new RegExp(`(?<![\\p{L}\\p{N}.,/#-])(?:(?<open>\\()\\s*)?(?:(?<minus>[-−–])\\s*)?(?:(?<symbol>${SYMBOL})\\s*)?(?:(?<minus2>[-−–])\\s*)?(?<number>${NUMBER})\\s?(?<after>${SYMBOL})?(?<close>\\)|-(?![\\p{L}\\p{N}]))?(?!\\s*%|[\\p{N}/]|[.,:]\\d|-\\p{N}|-\\p{L})`, 'gu');
+// A minus directly in front of a number is part of it, also after a word and a space.
+const DATE = /(?<![\p{N}])(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-](?:\d{4}|\d{2})|\d{1,2}(?:st|nd|rd|th)?[\s-]+\p{L}{3,9}\.?,?[\s-]+\d{4}|\p{L}{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})(?![\p{N}])/gu;
+const MONTH = /jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec/i;
+
+export const withoutCurrency = (text: string): string => text.replace(new RegExp(SYMBOL, 'gu'), ' ').replace(/\b[A-Z]{3}\b/g, word => CURRENCIES.has(word) ? ' ' : word);
+/** True if the text has a word. A currency such as "USD" is not a word. */
+export const hasWords = (text: string): boolean => /\p{L}{2,}/u.test(withoutCurrency(text));
+
+const ONLY_SYMBOL = new RegExp(`^(?:${SYMBOL})$`, 'u');
+/** True for a common currency that stands alone, such as "$" or "USD". */
+export const isCurrency = (text: string | undefined): boolean => ONLY_SYMBOL.test(text?.trim() ?? '');
+/** A percent sign or a currency in its own segment belongs to the number next to it. */
+export function joinMarks(line: Line): Line {
+  if (!line.segments.some(({ text }) => /^%/.test(text) || isCurrency(text))) return line;
+  const segments: Line['segments'] = [];
+  let waiting: Line['segments'][number] | null = null;
+  for (const [at, segment] of line.segments.entries()) {
+    const before = segments.at(-1);
+    if (waiting) { segments.push({ ...segment, text: `${waiting.text.trim()} ${segment.text}`, x0: Math.min(waiting.x0, segment.x0) }); waiting = null; }
+    else if (isCurrency(segment.text) && /^\s*[-−–(]?\s*\d/.test(line.segments[at + 1]?.text ?? '')) waiting = segment;
+    else if (before && (/^%/.test(segment.text) || isCurrency(segment.text)) && /\d\s*$/.test(before.text) && amountsIn(before.text).length) segments[segments.length - 1] = { ...before, text: `${before.text} ${segment.text}`, x1: segment.x1 };
+    else segments.push(segment);
+  }
+  return { ...line, segments };
+}
+
+const TENDER = COMPILED.money.find(([concept]) => concept === 'tendered')![1];
+/** Words that can turn an amount around. A credit card does not. */
+const CREDIT = /\b(?:cr|credit(?:s|ed|or)?(?!\s*cards?\b)|refund\w*|revers\w*|void\w*|cancel\w*|overpa\w*|minus|negative)\b/i;
+export const creditWord = (text: string): string | null => CREDIT.exec(text)?.[0] ?? null;
+/** Words around the label of a total that do not change what the amount is. "Page", "to date" and "plus" are not here. */
+const HARMLESS = /\b(?:grand|invoiced?|orders?|quot(?:e|ed|ation)|receipt|bill(?:ed)?|estimated?|proposal|document|purchase|project|products?|final|new|overall|gross|current|combined|full|charges?|charged|sales?|price|cost|value|amounts?|sum|total|the|this|these|your|our|you|we|is|are|of|for|in|to|and|on|by|at|all|please|pay|payable|due|owing|owed|outstanding|now|today|immediately|upon|items?|pieces|incl\w*|with|tax(?:es)?|vat|gst|hst|mwst|dollars?|currency|rounded|thank|thanks|only)\b/giu;
+/** Words that make another amount out of a tax, a discount or another amount, such as "Tax exempt". "Tax 3.60 on 45.00" is a tax, so fewer words count behind the amount. */
+const OTHER_BEHIND = String.raw`exempt\w*|basis|base|free|not|exclud\w*|deduct\w*|relief|adjust\w*|withh\w*|rebates?|savings?|reclaim\w*|recover\w*|taxable|purchases`;
+const OTHER = new RegExp(String.raw`\b(?:${OTHER_BEHIND}|rate|weight|before|after|excl|without|non|pre|net|on|eligible|available|if|subject|appli\w*)\b`, 'i');
+const BEHIND = new RegExp(String.raw`\b(?:${OTHER_BEHIND})\b`, 'i');
+export const otherAmount = (text: string, behind = false): string | null => (behind ? BEHIND : OTHER).exec(text.replace(/\brate\b[\s:]*[\d.,]+\s*%/gi, ' '))?.[0] ?? null;
+/** A short cell beside, above or below a total that changes what it is: "YTD", "per month", "in thousands" or "excl. VAT". */
+const QUALIFIER = /^\W*(?:estimated\s+)?(?:[+]|\b(?:[ymq]td|per\s+\d+|carried|brought|continued|page\s+total|sub-?\s?total|net|deposit|(?:year\s+)?to\s+date|(?:this|for|per|each|every|a)\s+(?:the\s+|this\s+)?(?:page|section|month|year|week|day|night|hour|unit|item|person|period|quarter|option)|month(?:ly)?|week(?:ly)?|annual(?:ly)?|yearly|quarterly|daily|hourly|previous|prior|last|next|contract(?:ed)?|deferred|running|cumulative|partial|minimum|maximum|past\s+due|overdue|unpaid|option(?:al)?|section|taxable|non[\s-]?taxable|ex|exc|excl\w*|before|after|without|not|plus|less|minus|(?:tax|vat|gst|shipping)\s+(?:extra|excl\w*|not)|(?:in\s+)?(?:[a-z]{3}\s+)?(?:thousands?|millions?|billions?|hundreds?|cents|dozens?|000s?)|refund\w*|credit(?!\s*cards?\b)\w*|void\w*|cancel\w*)(?!\p{L}))/iu;
+export function qualifier(text: string): string | null {
+  // A cell with its own amount or a longer sentence is about something else.
+  if (text.trim().split(/\s+/).length > 5 || amountsIn(text).some(amount => amount.money && !/^\W*[+]/.test(text))) return null;
+  return QUALIFIER.exec(text.replace(/\bnet\s+\d+(?:\s+days?)?\b/gi, ' '))?.[0].trim() ?? null; // "Net 30" is a payment term
+}
+/** A short cell beside or above a date label that makes it another date, such as "Printed:" or "Coverage starts". */
+const DATE_CELL = /^\W*(?:(?:re)?print(?:ed)?|effective|due|(?:\w+\s+)?(?:starts?|started|begins?|ends?|ended)|expir\w+|valid\s+(?:from|until)|paid(?:\s+in\s+full)?|deliver(?:y|ed)|ship(?:ping|ped|ment)|pick-?\s?up|check-?\s?(?:in|out)|dob|birth|renew\w*|tax\s+point|fulfilled|install\w*|(?:last\s+)?payment(?:\s+received)?|(?:work\s+)?completed|return(?:\s+by)?|scheduled|requested|order(?:ed|\s+placed)|date\s+of\s+service|(?:service|invoice|billing)\s+period|previous|next|last|prior|revised|updated|received|(?:final\s+(?:installment|payment)|(?:first|second|third|initial|early|minimum|partial|down|past)(?:\s+(?:installments?|payments?))?)|installments?|deposit|discount)\W*$/i;
+
+/** The words behind an amount, without the label of the next amount. "Paid" and "Visa" behind a total are harmless. */
+export function wordsBehind(text: string): string {
+  const next = amountsIn(text)[0];
+  const words = next ? text.slice(0, next.start) : text;
+  const label = next ? labelIn(words, 'money') : null;
+  return (label ? words.slice(0, label.start) : words).replace(TENDER, ' ').replace(/\bpaid(?:\s+in\s+full)?\b/gi, ' ');
+}
+/** The first word that is not a currency or a harmless word. A total next to it goes to review. */
+export function unknownWord(text: string): string | null {
+  let rest = withoutCurrency(text);
+  for (const date of datesIn(rest).reverse()) rest = `${rest.slice(0, date.start)} ${rest.slice(date.end)}`;
+  for (const [concept, pattern] of COMPILED.money) if (['total', 'due', 'tax-included'].includes(concept)) rest = rest.replace(pattern, ' ');
+  rest = rest.replace(/\bnet\s+\d+(?:\s+days?)?\b/gi, ' ');
+  // "45.00 + tax" and "45.00 + 10%" are not the complete total.
+  return (/[+](?:\s*[\d.,]+\s*%?)?(?:\s*\p{L}+)?/u.exec(text) ?? /\p{L}+/u.exec(rest.replace(HARMLESS, ' ')))?.[0] ?? null;
+}
+
+const ANY_SYMBOL = new RegExp(`(?<!\\p{L})(?:${SYMBOL})`, 'gu');
+const CURRENCY_NAME = /\b(?:(?:us|u\.s\.|american|canadian|australian|new\s+zealand|hong\s+kong|singapore|taiwan)\s+dollars?|euros?|(?:british\s+)?pounds?(?:\s+sterling)?|(?:swiss\s+)?francs?|(?:japanese\s+)?yen|yuan|renminbi|(?:indian\s+)?rupees?|(?:mexican\s+)?pesos?|kron(?:a|e|er|or)|korun[ay]|zloty|reais|rand|won|baht|(?:turkish\s+)?lira|(?:peruvian\s+)?soles|(?:uae\s+)?dirhams?|riyals?|rials?|dinars?|ringgit|shekels?|forint|hryvnia|naira|rupiah|tenge|cedis?|shillings?|rubles?|roubles?)\b/i;
+const NAMED: [RegExp, string][] = [
+  [/^(?:us|u\.s\.|american)\s/, 'USD'], [/^canadian/, 'CAD'], [/^australian/, 'AUD'], [/^new\s+zealand/, 'NZD'], [/^hong/, 'HKD'], [/^singapore/, 'SGD'], [/^taiwan/, 'TWD'], [/^euro/, 'EUR'], [/^british|sterling$/, 'GBP'],
+  [/^swiss/, 'CHF'], [/yen$/, 'JPY'], [/^(?:yuan|renminbi)$/, 'CNY'], [/^indian/, 'INR'], [/^mexican/, 'MXN'], [/^zloty$/, 'PLN'], [/^reais$/, 'BRL'], [/^rand$/, 'ZAR'], [/^won$/, 'KRW'], [/^baht$/, 'THB'],
+  [/^turkish/, 'TRY'], [/soles$/, 'PEN'], [/^uae/, 'AED'], [/^ringgit$/, 'MYR'], [/^shekel/, 'ILS'], [/^forint$/, 'HUF'], [/^hryvnia$/, 'UAH'], [/^naira$/, 'NGN'], [/^rupiah$/, 'IDR'], [/^tenge$/, 'KZT']
+];
+/** "Euro" is EUR. "Pesos" stays as it is, because several countries have them. */
+const codeOfName = (name: string): string => NAMED.find(([pattern]) => pattern.test(name.toLowerCase()))?.[1] ?? name.toUpperCase();
+const CURRENCY_HEADER = /^\W*(?:currency|curr?|ccy)(?:\s+code)?\W*$/i;
+const AMOUNT_WORD = String.raw`\b(?:amounts?|payable|payments?|prices?|priced|totals?|invoiced|billed|quoted|charged|values?|figures|currency)\b`;
+
+/** Every currency that a line declares, such as "Currency: eur (Euro)", "Prices in CHF" or "Total (EUR) 45.00". */
+export function declaredCurrencies(lines: Line[], index: number): string[] {
+  const found = new Set<string>();
+  const line = lines[index]!;
+  const { text, segments } = line;
+  const labeled = labelIn(text, 'money') !== null;
+  for (const { text: cell } of segments) {
+    if (cell.replace(/[\d.,]+/g, ' ').trim().split(/\s+/).length > 5) continue;
+    // "EUR", "Total (EUR)" or "Amount EUR" as a header or a label. "CAD drawings" is not one.
+    const header = isCurrency(cell) || labelIn(cell, 'money') || new RegExp(AMOUNT_WORD, 'i').test(cell) || (!/\d/.test(cell) && ['amount', 'price'].includes(labelIn(cell, 'cell')?.concept ?? ''));
+    if (header) for (const [symbol] of cell.matchAll(ANY_SYMBOL)) found.add(symbol);
+    for (const [, symbol] of cell.matchAll(new RegExp(`\\(\\s*(${SYMBOL})\\s*\\)`, 'gu'))) found.add(symbol!);
+    // Codes such as PEN are words too, so they count only in brackets, alone, or at the number of a labeled amount.
+    if (labeled) for (const [, code] of cell.matchAll(/(?:^|(?<=[\s(\d]))([A-Z]{3})(?=[\s)]*$|\)|\s*[-−–(]?\s*\d)/gu)) if (code !== 'ALL' && CURRENCIES.has(code!) && (/^\W*[A-Z]{3}\W*$/.test(cell) || /[\d(]/.test(cell))) found.add(code!);
+  }
+  /** Adds the code or the name at the start of the text. */
+  const code = (rest: string, after: boolean): boolean => {
+    const match = /^\W*([a-z]{3})\b/i.exec(rest);
+    if (!match) return false;
+    const [word, upper] = [match[1]!, match[1]!.toUpperCase()];
+    const words = /^[ \t]\p{L}/u.test(rest.slice(match[0].length));
+    // In "Currency: All prices in EUR" the first word is not the Albanian lek, and "prices in all shops" has no currency.
+    const good = CURRENCIES.has(upper) && (isCurrency(word) || (after ? isCurrency(upper) || !words || (word === upper && word !== 'ALL') : !words && (word === upper || isCurrency(upper))));
+    if (good) found.add(upper);
+    return good;
+  };
+  segments.forEach((segment, at) => {
+    for (const match of segment.text.matchAll(/\bcurrency\b(?:\s+code)?\s*[:=]?\s*/gi)) {
+      let value = segment.text.slice(match.index + match[0].length).trim();
+      if (!/[\p{L}\p{Sc}]/u.test(value)) {
+        // The currency is in the next cell, or below the header "Currency".
+        const next = segments[at + 1]?.text ?? '';
+        const header = next && (['money', 'date', 'code', 'party', 'cell'] as const).some(kind => labelIn(next, kind));
+        value = next && !header ? next : cellsAt(lines, index + 1, segment, line.page)[0] ?? '';
+        if (value.split(/\s+/).length > 6 || (value && !header && !next && !code(value, true) && !CURRENCY_NAME.test(value) && !ONLY_SYMBOL.test(value))) continue;
+      } else if (!/[:=]\s*$/.test(match[0]) && !code(value, true) && !CURRENCY_NAME.test(value)) continue;
+      const name = code(value, true) ? null : CURRENCY_NAME.exec(value)?.[0];
+      if (name) found.add(codeOfName(name));
+      // "Currency: Peruvian soles" is a currency too, but nobody can convert it without a person.
+      else if (/\p{L}/u.test(value) && ![...value.matchAll(/\p{L}+/gu)].some(([item]) => isCurrency(item) || found.has(item.toUpperCase())) && !ONLY_SYMBOL.test(value)) found.add(/^\W*dollars?\b/i.test(value) ? '$' : value.slice(0, 30).toUpperCase());
+    }
+  });
+  for (const match of text.matchAll(/\b(?:in|as)\s*:?\s+/gi)) if (new RegExp(AMOUNT_WORD, 'i').test(text.slice(0, match.index))) {
+    const rest = text.slice(match.index + match[0].length);
+    const name = CURRENCY_NAME.exec(rest);
+    if (!code(rest, false) && name && name.index < 12) found.add(codeOfName(name[0]));
+  }
+  // "Prices in USD / EUR" and "Currency: US dollars or euros" declare two.
+  const from = found.size ? text.search(/\bcurrency\b|\b(?:in|as)\b/i) : -1;
+  const rest = from < 0 ? '' : text.slice(from);
+  if (rest && rest.split(/\s+/).length <= 9) {
+    for (const [symbol] of rest.matchAll(ANY_SYMBOL)) found.add(symbol);
+    for (const [item] of rest.matchAll(new RegExp(CURRENCY_NAME.source, 'gi'))) found.add(codeOfName(item));
+  }
+  return [...found].map(item => item.toUpperCase());
+}
+
+export interface Printed { start: number; end: number; text: string }
+export interface Amount extends Printed { number: string; negative: boolean; symbol: string | null; /** It has cents or a currency, so it is money and not a count. */ money: boolean }
+
+export function datesIn(text: string): Printed[] {
+  return [...text.matchAll(DATE)].filter(([value]) => !/\p{L}/u.test(value) || MONTH.test(value)).map(match => ({ start: match.index, end: match.index + match[0].length, text: match[0] }));
+}
+
+export function amountsIn(text: string): Amount[] {
+  const dates = datesIn(text);
+  return [...text.matchAll(AMOUNT)].filter(match => !dates.some(date => match.index < date.end && match.index + match[0].length > date.start)).map(match => {
+    const { open, close, minus, minus2, number, symbol, after } = match.groups!;
+    const lead = match[0].length - match[0].trimStart().length;
+    const sign = Boolean(minus ?? minus2) || (Boolean(open) && close === ')') || close === '-';
+    return {
+      start: match.index + lead, end: match.index + match[0].length, text: match[0].trim(), number: number!, negative: sign,
+      symbol: symbol ?? after ?? null, money: Boolean(symbol ?? after) || /[.,]\d{2}$/.test(number!)
+    };
+  });
+}
+
+const POINT = /^\d+\.\d{1,2}$|,\d{3}\.\d|^\d+\.\d{4,}$/, COMMA = /^\d+,\d{1,2}$|\.\d{3},\d|^\d+,\d{4,}$/;
+
+/** The decimal mark that the amounts of a document use, or null if nothing shows it. */
+export function decimalMark(lines: Line[]): '.' | ',' | 'mixed' | null {
+  let point = false, comma = false;
+  for (const line of lines) for (const { text } of line.segments) for (const { number, money } of amountsIn(text)) {
+    if (!money) continue;
+    if (POINT.test(number)) point = true;
+    if (COMMA.test(number)) comma = true;
+  }
+  return point && comma ? 'mixed' : point ? '.' : comma ? ',' : null;
+}
+
+/** The number as JavaScript writes it, or null if the marks can have two meanings. */
+export function plainNumber(number: string, mark: '.' | ',' | 'mixed' | null): string | null {
+  const text = number.replace(/[ '’\u00a0]/g, '');
+  if (/^\d+$/.test(text)) return text;
+  const own = POINT.test(text) ? '.' : COMMA.test(text) ? ',' : mark;
+  if (own !== '.' && own !== ',') return null;
+  if (mark && mark !== 'mixed' && own !== mark) return null;
+  const shape = own === '.' ? /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/ : /^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d+)?$/;
+  if (!shape.test(text)) return null;
+  return own === '.' ? text.replace(/,/g, '') : text.replace(/\./g, '').replace(',', '.');
+}
+
+/** Words that a date label can have. "Next invoice date", "Print date" and "Deposit due" are other dates. */
+const WEEKDAY = 'mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?';
+const ISSUE_WORDS = `inv|vat|gst|hst|proforma|final|page|date|dated|datum|fecha|de|la|du|der|factura|facturation|rechnung|rechnungsdatum|of|on|the|this|our|your|is|and|time|issued?|issue|invoiced?|bill(?:ed|ing)?|quot(?:e|ed|ation)|estimated?|proposal|receipt|transaction|trans|purchase|sales?|commercial|document|doc|credit|note|memo|statement|tax|prepared|created|no|number|utc|gmt|[ecmp][sd]t|local|supply|pro|forma|${WEEKDAY}`;
+const DUE_WORDS = `due|date|by|on|before|until|payments?|pay|payable|please|kindly|invoice|bill|total|amount|balance|net|in|full|is|are|the|this|your|no|later|than|or|latest|must|be|terms?|upon|receipt|days?|${WEEKDAY}`;
+const VALID_WORDS = `valid|until|through|till|to|thru|by|on|date|expir\\w+|good|quot(?:e|ation)|estimate|offer|ends?|proposal|prices?|pricing|is|are|this|the|our|your|for|days?|${WEEKDAY}`;
+const DATE_WORDS: Record<string, RegExp> = Object.fromEntries(([['issue', ISSUE_WORDS], ['date', ISSUE_WORDS], ['due', DUE_WORDS], ['valid', VALID_WORDS]] as const).map(([concept, words]) => [concept, new RegExp(`(?<!\\p{L})(?:${words})(?!\\p{L})`, 'giu')]));
+/** "(YYYY-MM-DD)" says how the date is written, not which date it is. */
+const FORMAT_HINT = /[([]?\b(?:y{2,4}|m{1,3}|d{1,2})(?:[-/. ](?:y{2,4}|m{1,3}|d{1,2})){1,2}\b[)\]]?/gi;
+/** The concept of a date label, or `another` if the label has a word that makes it a different date. */
+export function dateLabel(text: string, label: Label): string {
+  const known = DATE_WORDS[label.concept];
+  if (!known) return label.concept;
+  // The words in front of the label, back to the last mark. "Invoice no. A-1 Date" is the date of the invoice, and "Check #12 date" is not.
+  const lead = /[^,;:|()]*$/.exec(text.slice(0, label.start))![0].split(/\s{2,}/).at(-1)!.trim().split(/\s+/).filter(word => !/\d/.test(word)).slice(-3).join(' ');
+  return /\p{L}{2,}/u.test(`${lead} ${text.slice(label.end)}`.replace(FORMAT_HINT, ' ').replace(known, ' ')) ? 'another' : label.concept;
+}
+/** Words of other dates in the cell beside or above a date. A name can stand there too, so only these words count. */
+const OTHER_DATE = /\b(?:print\w*|report\w*|run|start\w*|begin\w*|end\w*|effective|receiv\w*|requir\w*|renew\w*|install\w*|clos\w*|open\w*|updat\w*|modif\w*|scan\w*|fax\w*|sent|return\w*|check\s?-?(?:in|out)|arriv\w*|depart\w*|travel\w*|visit\w*|read|signed|approv\w*|revis\w*|last|next|previous|prior|until|since|paid|payment|orders?|ordered|service|deposit|pick-?\s?up|tax\s+point|re-?print\w*|fulfil\w*|complet\w*|schedul\w*|request\w*|deliver\w*|ship\w*)\b/i;
+/** True for "Printed:" or "Start" directly in front of a date that has no label, or in the cell `beside` it. */
+export const strangeDate = (before: string, beside: string[] = []): boolean => /\p{L}{2,}/u.test(/[^.,;:|()\d]*$/.exec(before.replace(/[\s:.,#–-]+$/, ''))![0].replace(DATE_WORDS.issue!, ' ')) || beside.some(text => OTHER_DATE.test(text) && !/\d/.test(text) && text.trim().split(/\s+/).length <= 2);
+
+/** Words in front of "Invoice # 1001" that make it the number of another invoice. */
+const REFERENCE = /\b(?:orig|prev|re|regarding|per|replac\w*|supersed\w*|cancel\w*|correct\w*|amend\w*|adjust\w*|revers\w*|refund\w*|void\w*|credit\w*|appl(?:y|ies|ied)|relat\w*|refer\w*|original|previous|prior|last|next|old|parent|master|see|(?:payment|paid|pays)\s+(?:for|against|on|to))(?:\s+(?:of|to|for|by|on|against|with|from))?[\s.:–-]*(?:(?:the|your|our|tax|sales|commercial|proforma)\s+)*$/i;
+const REFERENCE_ABOVE = /^\W*(?:replac\w*|supersed\w*|cancels|corrects|correction|amends|amendment|adjusts|adjustment|reverses|reversal|refund|applies|credit|voids|see|last|next|previous|prior|related|payment\s+for|paid\s+against)(?:\s+(?:of|to|for|by|against))?\W*$/i;
+/** True if the words in front of a document label, in its cell, beside it or above it, refer to another document. */
+function isReference(lines: Line[], index: number, segment: number, start: number, valueLine = index): boolean {
+  const { segments, page } = lines[index]!;
+  const own = segments[segment]!;
+  const front = own.text.slice(0, start);
+  if (/[\p{L}\p{N}]/u.test(front)) return REFERENCE.test(front);
+  const beside = segments[segment - 1]?.text ?? '';
+  // "Reference | Invoice #" above "Job 12 | 1001" are the headers of two columns.
+  const column = valueLine !== index && segment > 0 && cellsAt(lines, valueLine, segments[segment - 1]!, page).length > 0;
+  if (!column && (REFERENCE.test(beside) || labelIn(beside, 'code')?.concept === 'original')) return true;
+  const above = lines[index - 1];
+  return Boolean(above?.page === page && above.segments.some(({ text, x0, x1 }) => x0 < own.x1 && x1 > own.x0 && REFERENCE_ABOVE.test(text)));
+}
+
+/** The cells of a line that stand above or below a cell. */
+export const cellsAt = (lines: Line[], index: number, { x0, x1 }: { x0: number; x1: number }, page: number): string[] => lines[index]?.page === page ? lines[index]!.segments.filter(item => item.x0 < x1 && item.x1 > x0).map(item => item.text) : [];
+
+export interface LabelAt {
+  concept: string;
+  /** The line and the cell of the label. */
+  index: number;
+  segment: number;
+  /** All words that belong to the value: the cell of the label, and what stands between the label and the value. */
+  text: string;
+  /** The words in front of the label, and the words between the label and the value. */
+  lead: string;
+  rest: string;
+}
+const DISCOUNT_DATE = /\d\s*%|\bdiscounts?\b|\bsave\b|\boff\b/i;
+
+/** Finds the meaning of a value from the words before it, beside it, or above it. With `nameOnly`, a party label must stand directly at the value. */
+export function labelAt(lines: Line[], index: number, segment: number, start: number, kind: Kind, nameOnly = false): LabelAt | null {
+  const { segments, page } = lines[index]!;
+  const own = segments[segment]!;
+  const before = own.text.slice(0, start);
+  const found = (at: number, cell: number, text: string, label: Label, between: string): LabelAt => {
+    let concept = label.concept;
+    if (kind === 'code' && ['invoice', 'document', 'quote', 'receipt'].includes(concept) && isReference(lines, at, cell, label.start, index)) concept = 'original';
+    if (kind === 'date') {
+      concept = dateLabel(`${text} ${between}`, label);
+      // "Printed: Date: 2026-02-03", also with "Printed:" in the cell beside or above it.
+      const front = text.slice(0, label.start);
+      const near = /\p{L}/u.test(front) ? [front] : [lines[at]!.segments[cell - 1]?.text ?? '', ...(at === index || lines[at]!.segments.length === 1 ? cellsAt(lines, at - 1, lines[at]!.segments[cell]!, page) : [])];
+      if (['date', 'issue', 'due'].includes(concept) && near.some(item => DATE_CELL.test(item))) concept = 'another';
+      // "Pay by 2026-02-03 for a discount" is not the date when the invoice is due. A tax rate on the line is no discount.
+      const later = segments.slice(segment + 1).map(item => item.text).join('  ').replace(/\b(?:tax|vat|gst|hst)\b[^%]{0,12}%/gi, ' ');
+      if (concept === 'due' && (DISCOUNT_DATE.test(own.text.slice(start)) || /\d\s*%|\bsave\b|\boff\b|\b(?:for|with|to|and|get|less|if)\b.*\bdiscounts?\b/i.test(later) || cellsAt(lines, index + 1, own, page).some(item => /^\W*(?:for|with|to|and|get|less|if)\b.*(?:\bdiscounts?\b|\bsave\b|\d\s*%)/i.test(item)))) concept = 'another';
+    }
+    return { concept, index: at, segment: cell, text: `${text}  ${between}`, lead: text.slice(0, label.start), rest: `${text.slice(label.end)}  ${between}` };
+  };
+  const inside = labelIn(before, kind);
+  if (inside) return found(index, segment, before, inside, '');
+  let skipped = before;
+  for (let i = segment - 1; i >= 0; i--) {
+    const { text } = segments[i]!;
+    // A value of the same kind between them takes the label.
+    if ((kind === 'date' && datesIn(text).length) || (kind === 'money' && amountsIn(text).some(amount => amount.money))) break;
+    const label = labelIn(text, kind);
+    if (label && (kind !== 'code' || !/\p{N}/u.test(text.slice(label.end))) && kind !== 'party') {
+      const at = found(index, i, text, label, skipped);
+      // "Bill of lading no." is not the label of a bill.
+      return kind === 'code' && /\p{L}/u.test(text.slice(label.end)) ? { ...at, concept: 'another' } : at;
+    }
+    skipped = `${text}  ${skipped}`;
+    if (kind === 'party' && label && /^[\s:]*$/.test(text.slice(label.end))) return found(index, i, text, label, '');
+  }
+  if (/\p{L}/u.test(before) && kind !== 'party') return null;
+  const reach = kind === 'party' ? 7 : 2;
+  for (let up = index - 1; up >= 0 && up >= index - reach; up--) {
+    const line = lines[up]!;
+    if (line.page !== page) break;
+    let above = line.segments.filter(item => item.x0 < own.x1 && item.x1 > own.x0);
+    // "USD | 45.00" under "Currency | Total" is one amount under two headers.
+    if (kind === 'money' && above.length > 1) above = above.filter(item => !CURRENCY_HEADER.test(item.text));
+    if (above.length !== 1) { if (above.length > 1) break; continue; }
+    if (kind === 'money' && isCurrency(above[0]!.text)) continue; // "Total", "EUR" and "45.00" on three lines
+    const label = labelIn(above[0]!.text, kind);
+    const rest = label ? withoutCurrency(above[0]!.text.slice(label.end)).replace(kind === 'date' ? FORMAT_HINT : /$^/, ' ') : '';
+    if (label && !/[\p{L}\p{N}]/u.test(rest)) return found(up, line.segments.indexOf(above[0]!), above[0]!.text, label, before);
+    // "Date acquired" above a date is the label of another date.
+    if (label && kind === 'date' && !/\p{N}/u.test(rest) && above[0]!.text.trim().split(/\s+/).length <= 5) return found(up, line.segments.indexOf(above[0]!), above[0]!.text, label, before);
+    // "Bill to: Acme" is followed by the address of Acme, which is not a name.
+    if (nameOnly) return null;
+    if (label && kind === 'party') return found(up, line.segments.indexOf(above[0]!), above[0]!.text, label, '');
+    if (kind === 'party' ? (['money', 'date', 'code'] as const).some(other => labelIn(above[0]!.text, other) && /:|#/.test(above[0]!.text)) : true) break;
+  }
+  return null;
+}
+export const labelFor = (...args: Parameters<typeof labelAt>): string | null => labelAt(...args)?.concept ?? null;
+
+export interface Spot { line: Line; index: number; segment: number; start: number; concept: string; text: string }
+
+/** A whole number such as "Total 100" is money if a label stands directly next to it and nothing follows it. */
+function wholeAmount(lines: Line[], index: number, segment: number, { start, end }: Printed): boolean {
+  const { segments, page } = lines[index]!;
+  const own = segments[segment]!;
+  if (/[\p{L}\p{N}]/u.test(own.text.slice(end))) return false;
+  const clean = (text: string): boolean => { const label = labelIn(text, 'money'); return Boolean(label && label.concept !== 'count' && !/[\p{L}\p{N}]/u.test(text.slice(label.end))); };
+  const before = own.text.slice(0, start);
+  // "Payment method: Visa 4242" has the number of a card.
+  if (/\b(?:method|type|ending)\b/i.test(before)) return false;
+  if (/\p{L}/u.test(before)) return clean(before);
+  if (segment > 0) return clean(segments[segment - 1]!.text);
+  const above = index > 0 && lines[index - 1]!.page === page ? lines[index - 1]!.segments.filter(item => item.x0 < own.x1 && item.x1 > own.x0) : [];
+  return segments.length === 1 && above.length === 1 && lines[index - 1]!.segments.length === 1 && clean(above[0]!.text);
+}
+
+/** Every labeled value of a kind in the lines. */
+export function spots(lines: Line[], kind: 'money' | 'date'): Spot[] {
+  const found: Spot[] = [];
+  lines.forEach((line, index) => line.segments.forEach(({ text }, segment) => {
+    const values = kind === 'date' ? datesIn(text) : amountsIn(text).filter(amount => amount.money || wholeAmount(lines, index, segment, amount));
+    for (const value of values) {
+      const concept = labelFor(lines, index, segment, value.start, kind);
+      if (concept) found.push({ line, index, segment, start: value.start, concept, text: value.text });
+    }
+  }));
+  return found;
+}
+
+/** More groups of digits after a number: "2026 0781" is one number, and "2026 9" is too if nothing follows it. */
+const moreDigits = (rest: string): string => (/^(?: \d+)+(?=\s*$)/.exec(rest) ?? /^(?: \d{2,}(?![\p{L}\p{N}.,:/-]))+/u.exec(rest))?.[0] ?? '';
+const EXPLICIT = /[#]|\b(?:number|num|no|nbr|nr|id|nummer)$/i;
+const CODE = /^[\s:#.\-]*(?:(?:number|num|no|nbr|nr|id)\b[\s:#.]*)?([\p{L}\p{N}][\p{L}\p{N}\-/._]*)/iu;
+
+/** Labeled document numbers: "Invoice No: 1001", or the label above or beside the number. */
+export function codeSpots(lines: Line[], concepts: string[]): Spot[] {
+  const found: Spot[] = [];
+  lines.forEach((line, index) => line.segments.forEach((own, segment) => {
+    for (const [concept, pattern] of COMPILED.code) {
+      if (!concepts.includes(concept)) continue;
+      for (const match of own.text.matchAll(pattern)) {
+        // In "PO-4086" and "INV2210" the letters are a part of the number.
+        if (/^[-/_]?\d/.test(own.text.slice(match.index + match[0].length))) continue;
+        const label = labelIn(own.text.slice(0, match.index + match[0].length), 'code');
+        if (label?.concept !== concept || isReference(lines, index, segment, match.index)) continue;
+        const from = match.index + match[0].length;
+        const value = CODE.exec(own.text.slice(from));
+        // In "Invoice No: INV 1001" the letters are a part of the number too.
+        // The label can stand in the segment before it or on the line above it.
+        const above = index > 0 && lines[index - 1]!.page === line.page ? lines[index - 1]!.segments.filter(item => item.x0 < own.x1 && item.x1 > own.x0) : [];
+        const lead = own.text.slice(0, match.index).trim() ? own.text.slice(0, match.index) : [line.segments[segment - 1]?.text ?? '', above.length === 1 ? above[0]!.text : ''].find(text => labelIn(text, 'code')) ?? '';
+        const outer = labelIn(lead, 'code');
+        const between = outer ? lead.slice(outer.end) : '';
+        if (outer && value && /^\s+\d/.test(own.text.slice(from)) && [concept, 'document'].includes(outer.concept) && (/^\s*[:#]\s*$/.test(between) || (/^\.?\s*[:#]?\s*$/.test(between) && (/^inv$/i.test(match[0]) || EXPLICIT.test(lead.slice(outer.start, outer.end)))))) {
+          found.push({ line, index, segment, start: match.index, concept, text: `${match[0]} ${value[1]!.replace(/[._/-]+$/, '')}${moreDigits(own.text.slice(from + value[0].length))}` });
+          continue;
+        }
+        const explicit = EXPLICIT.test(match[0]) || /^\s*[:#]/.test(own.text.slice(from));
+        // In "Total for this invoice 45.00" the number is an amount.
+        if (value && !explicit && /^\d[\d.,]*[.,]\d{2}$/.test(value[1]!)) continue;
+        if (value && /\d/.test(value[1]!) && !datesIn(value[1]!).length) {
+          const more = moreDigits(own.text.slice(from + value[0].length));
+          found.push({ line, index, segment, start: from + value[0].length - value[1]!.length, concept, text: value[1]!.replace(/[._/-]+$/, '') + more });
+        } else if (explicit && !/[\p{L}\p{N}]/u.test(own.text.slice(from))) {
+          const below = lines[index + 1]?.page === line.page ? lines[index + 1]!.segments.filter(item => item.x0 < own.x1 && item.x1 > own.x0) : [];
+          for (const [other, item] of [[segment + 1, line.segments[segment + 1]], [-1, below[0]]] as const) {
+            const next = item && /^#?\s*([\p{L}\p{N}][\p{L}\p{N}\-/._]*)$/u.exec(item.text);
+            if (!next || !/\d/.test(next[1]!) || datesIn(next[1]!).length) continue;
+            const at = other === -1 ? index + 1 : index;
+            found.push({ line: lines[at]!, index: at, segment: lines[at]!.segments.indexOf(item), start: item.text.indexOf(next[1]!), concept, text: next[1]! });
+            break;
+          }
+        }
+      }
+    }
+  }));
+  return found;
+}
+
+/** "Page 2 of 3", "2/3" after the word page, or "Page 2". */
+export function pageOf(text: string): { n: number; of: number | null } | null {
+  const match = /\bpage\s*:?\s*(\d{1,3})(?:\s*(?:of|\/)\s*(\d{1,3}))?(?![\d.,])/i.exec(text) ?? /^\s*(\d{1,3})\s+of\s+(\d{1,3})\s*$/i.exec(text);
+  if (!match) return null;
+  const [n, of] = [Number(match[1]), match[2] ? Number(match[2]) : null];
+  return n < 1 || (of !== null && n > of) ? null : { n, of };
+}

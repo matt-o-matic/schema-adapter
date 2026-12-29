@@ -1,0 +1,30 @@
+{
+  "name": "invoices",
+  "columns": [
+    { "name": "invoice_number", "type": "string", "required": true },
+    { "name": "vendor", "type": "string", "required": true, "description": "Who sent the invoice, not who pays it." },
+    { "name": "customer", "type": "string", "description": "Who receives the invoice." },
+    { "name": "issue_date", "type": "date", "required": true },
+    { "name": "due_date", "type": "date" },
+    { "name": "po_number", "type": "string" },
+    { "name": "payment_terms", "type": "string" },
+    { "name": "currency", "type": "string" },
+    { "name": "subtotal", "type": "number" },
+    { "name": "discount", "type": "number" },
+    { "name": "tax", "type": "number" },
+    { "name": "shipping", "type": "number" },
+    { "name": "total", "type": "number", "required": true },
+    { "name": "amount_paid", "type": "number" },
+    { "name": "balance_due", "type": "number" }
+  ],
+  "children": [{
+    "name": "lines",
+    "link": { "column": "invoice_number", "references": "invoice_number" },
+    "columns": [
+      { "name": "description", "type": "string", "required": true },
+      { "name": "quantity", "type": "number" },
+      { "name": "unit_price", "type": "number" },
+      { "name": "amount", "type": "number" }
+    ]
+  }]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "invoices",
+  "columns": [
+    { "name": "invoice_number", "type": "string", "required": true, "aliases": ["Invoice"] },
+    { "name": "customer", "type": "string", "required": true },
+    { "name": "units", "type": "integer", "aliases": ["Q1 Units"] },
+    { "name": "revenue", "type": "number", "required": true },
+    { "name": "notes", "type": "string" }
+  ]
+}

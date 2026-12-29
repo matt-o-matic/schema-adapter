@@ -1,0 +1,11 @@
+{
+  "name": "orders",
+  "columns": [
+    { "name": "order_id", "type": "integer", "required": true },
+    { "name": "customer_name", "type": "string", "required": true, "aliases": ["Customer"] },
+    { "name": "ordered_on", "type": "date", "required": true, "aliases": ["Order Date"] },
+    { "name": "quantity", "type": "integer", "required": true, "aliases": ["Qty"] },
+    { "name": "unit_price", "type": "number" },
+    { "name": "paid", "type": "boolean" }
+  ]
+}

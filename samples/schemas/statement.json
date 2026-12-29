@@ -1,0 +1,10 @@
+{
+  "name": "statement_lines",
+  "columns": [
+    { "name": "posted_on", "type": "date", "required": true, "aliases": ["Date"] },
+    { "name": "description", "type": "string", "required": true },
+    { "name": "debit", "type": "number" },
+    { "name": "credit", "type": "number" },
+    { "name": "balance", "type": "number", "required": true }
+  ]
+}

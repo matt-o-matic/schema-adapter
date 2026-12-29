@@ -1,0 +1,20 @@
+{
+  "name": "expenses",
+  "columns": [
+    { "name": "vendor", "type": "string", "required": true },
+    { "name": "date", "type": "date", "required": true },
+    { "name": "currency", "type": "string" },
+    { "name": "subtotal", "type": "number" },
+    { "name": "discount", "type": "number" },
+    { "name": "tax", "type": "number" },
+    { "name": "tip", "type": "number" },
+    { "name": "total", "type": "number", "required": true }
+  ],
+  "children": [{
+    "name": "lines",
+    "columns": [
+      { "name": "description", "type": "string", "required": true },
+      { "name": "amount", "type": "number" }
+    ]
+  }]
+}

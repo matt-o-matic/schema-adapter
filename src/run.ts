@@ -1,0 +1,93 @@
+// Applies a mapping to every row. Rows are independent, so one bad cell sets aside one row.
+import { coerce, ConversionError, isBlank, runOperation, toText } from './ops.js';
+import type { Cell, MappingResult, OutputRow, OutputValue, SuggestedField, Table, TableSchema } from './types.js';
+
+export interface MovedRecord {
+  row: number;
+  page: number | null;
+  /** One value for each mapped target, as the source holds it. */
+  values: Record<string, Cell>;
+  /** The complete source row, aligned with `sourceColumns`. */
+  cells: Cell[];
+  problem?: string;
+  /** Targets that an operation could not fill, such as a value with no entry in a `map`. */
+  errors: { column: string; value: string; reason: string }[];
+}
+
+type Fields = Record<string, SuggestedField>;
+
+function reader(table: Table, fields: Fields) {
+  const positions = new Map(table.columns.map((label, index) => [label, index]));
+  const lastSeen = new Map<string, Cell>();
+  const filled = new Set(Object.values(fields).filter(field => 'fillDown' in field && field.fillDown && 'source' in field).map(field => (field as { source: string }).source));
+  return {
+    // Every row updates the last value seen, even if an earlier column of the row fails.
+    note(cells: Cell[]) {
+      for (const source of filled) {
+        const value = cells[positions.get(source)!];
+        if (!isBlank(value)) lastSeen.set(source, value!);
+      }
+    },
+    read(cells: Cell[], field: SuggestedField, source: string): Cell {
+      const value = cells[positions.get(source)!] ?? null;
+      return isBlank(value) && 'fillDown' in field && field.fillDown ? lastSeen.get(source) ?? null : value;
+    }
+  };
+}
+
+export function executeMapping(schema: TableSchema, table: Table, fields: Fields): Omit<MappingResult, 'ready'> {
+  const { note, read } = reader(table, fields);
+  const rows: OutputRow[] = [];
+  const rowSources: MappingResult['rowSources'] = [];
+  const quarantine: MappingResult['quarantine'] = [];
+  for (const { row, page, cells, problem } of table.rows) {
+    const errors: { column: string; value: string; reason: string }[] = [];
+    if (problem) errors.push({ column: '', value: cells.map(toText).join(' | ').slice(0, 200), reason: problem });
+    else {
+      note(cells);
+      const output: OutputRow = {};
+      const failed = new Set<string>();
+      for (const column of schema.columns) {
+        const field = fields[column.name]!;
+        try {
+          const value: OutputValue = runOperation(field, source => read(cells, field, source));
+          output[column.name] = coerce(value, column, 'order' in field ? { order: field.order } : {});
+          if (column.required && output[column.name] === null) throw new ConversionError('Required value is missing', '');
+        } catch (error) {
+          if (!(error instanceof ConversionError)) throw error;
+          failed.add(column.name);
+          errors.push({ column: column.name, value: toText(error.value), reason: error.message });
+        }
+      }
+      for (const group of schema.requireOneOf ?? []) {
+        if (group.every(name => output[name] === null || failed.has(name))) errors.push({ column: group.join(', '), value: '', reason: 'At least one of these columns needs a value' });
+      }
+      if (!errors.length) { rows.push(output); rowSources.push({ row, page }); }
+    }
+    if (errors.length) quarantine.push({ row, page, errors });
+  }
+  return { rows, rowSources, quarantine, stats: { total: table.rows.length, converted: rows.length, quarantined: quarantine.length } };
+}
+
+const MOVES = new Set(['text', 'number', 'integer', 'boolean', 'date', 'datetime']);
+
+export function moveCells(schema: TableSchema, table: Table, fields: Fields): MovedRecord[] {
+  const { note, read } = reader(table, fields);
+  const targets = schema.columns.map(column => column.name).filter(name => fields[name]!.op !== 'skip');
+  return table.rows.map(({ row, page, cells, problem }) => {
+    if (!problem) note(cells);
+    const values: Record<string, Cell> = {};
+    const errors: MovedRecord['errors'] = [];
+    for (const name of targets) {
+      const field = fields[name]!;
+      try {
+        values[name] = MOVES.has(field.op) ? read(cells, field, (field as { source: string }).source) : runOperation(field, source => read(cells, field, source));
+      } catch (error) {
+        if (!(error instanceof ConversionError)) throw error;
+        values[name] = null;
+        errors.push({ column: name, value: toText(error.value), reason: error.message });
+      }
+    }
+    return { row, page, values, cells, errors, ...(problem ? { problem } : {}) };
+  });
+}

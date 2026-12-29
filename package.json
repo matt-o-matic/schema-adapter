@@ -1,0 +1,88 @@
+{
+  "name": "@matt-o-matic/schema-adapter",
+  "version": "0.1.0",
+  "description": "Turn spreadsheets, documents and scans into JSON rows that match your table schema. Propose the schema from a workbook or table definitions, review the mapping once, and set aside every row that does not convert safely.",
+  "license": "Apache-2.0",
+  "author": "Matt Bradford",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/matt-o-matic/schema-adapter.git"
+  },
+  "homepage": "https://github.com/matt-o-matic/schema-adapter#readme",
+  "bugs": "https://github.com/matt-o-matic/schema-adapter/issues",
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./openai": {
+      "types": "./dist/providers/openai.d.ts",
+      "default": "./dist/providers/openai.js"
+    },
+    "./examples/*": "./examples/*",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "schema-adapter": "bin/schema-adapter.js"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "demo",
+    "examples",
+    "docs/api.md",
+    "README.md",
+    "CHANGELOG.md",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "build": "node scripts/clean.mjs && tsc -p tsconfig.json",
+    "test": "npm run build && node --test --test-timeout=60000 \"test/*.test.js\"",
+    "check": "node scripts/check-private.mjs && node scripts/check-licenses.mjs && npm test && npm run check:package",
+    "check:package": "node scripts/check-package.mjs",
+    "prepublishOnly": "npm run check"
+  },
+  "keywords": [
+    "csv",
+    "excel",
+    "xlsx",
+    "pdf",
+    "docx",
+    "import",
+    "schema",
+    "mapping",
+    "etl",
+    "data-import"
+  ],
+  "dependencies": {
+    "@thednp/dommatrix": "3.1.2",
+    "pdfjs-dist": "6.2.108",
+    "sharp": "^0.35.5",
+    "unzipper": "0.12.5"
+  },
+  "peerDependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
+    "tesseract.js": "^7.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@tesseract.js-data/eng": {
+      "optional": true
+    },
+    "tesseract.js": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
+    "@types/node": "^22.13.0",
+    "tesseract.js": "7.0.0",
+    "typescript": "^7.1.2"
+  }
+}

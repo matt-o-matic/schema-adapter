@@ -1,0 +1,20 @@
+{
+  "contacts": [
+    {
+      "id": 1,
+      "person": {
+        "name": "Avery Jones",
+        "email": "AVERY@EXAMPLE.COM"
+      },
+      "active": true
+    },
+    {
+      "id": 2,
+      "person": {
+        "name": "Morgan Lee",
+        "email": "morgan@example.com"
+      },
+      "active": false
+    }
+  ]
+}

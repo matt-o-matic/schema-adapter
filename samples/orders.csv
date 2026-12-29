@@ -1,0 +1,5 @@
+Order ID,Customer,Order Date,Qty,Unit Price,Paid
+1001,Avery Jones,2026-03-01,3,$12.50,yes
+1002,Morgan Lee,2026-03-02,1,"$1,200.00",no
+1003,Riley Chen,2026-13-40,two,$8.00,yes
+1004,Sam Ortiz,2026-03-05,7,,maybe

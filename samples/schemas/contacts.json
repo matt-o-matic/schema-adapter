@@ -1,0 +1,10 @@
+{
+  "name": "contacts",
+  "columns": [
+    { "name": "contact_id", "type": "integer", "required": true, "aliases": ["id"] },
+    { "name": "first_name", "type": "string", "required": true },
+    { "name": "last_name", "type": "string" },
+    { "name": "email", "type": "string", "aliases": ["person.email"] },
+    { "name": "active", "type": "boolean" }
+  ]
+}

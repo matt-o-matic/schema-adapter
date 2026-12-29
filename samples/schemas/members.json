@@ -1,0 +1,12 @@
+{
+  "name": "members",
+  "columns": [
+    { "name": "member_id", "type": "string", "required": true, "description": "Stable member identifier. Keep leading zeros." },
+    { "name": "first_name", "type": "string", "required": true },
+    { "name": "last_name", "type": "string" },
+    { "name": "region", "type": "enum", "values": ["East", "West"] },
+    { "name": "join_date", "type": "date" },
+    { "name": "active", "type": "boolean", "aliases": ["Status"] },
+    { "name": "balance", "type": "number", "required": true }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "name": "quotes",
+  "columns": [
+    { "name": "quote_number", "type": "string", "required": true },
+    { "name": "vendor", "type": "string", "required": true },
+    { "name": "customer", "type": "string" },
+    { "name": "quote_date", "type": "date", "required": true },
+    { "name": "valid_until", "type": "date" },
+    { "name": "subtotal", "type": "number" },
+    { "name": "discount", "type": "number" },
+    { "name": "tax", "type": "number" },
+    { "name": "total", "type": "number", "required": true }
+  ],
+  "children": [{
+    "name": "items",
+    "link": { "column": "quote_number", "references": "quote_number" },
+    "columns": [
+      { "name": "sku", "type": "string" },
+      { "name": "description", "type": "string", "required": true },
+      { "name": "quantity", "type": "number" },
+      { "name": "unit_price", "type": "number" },
+      { "name": "amount", "type": "number" }
+    ]
+  }]
+}

@@ -1,0 +1,177 @@
+/** A value as the source file holds it. Excel dates are ISO text. A blank cell is null. */
+export type Cell = string | number | boolean | null;
+
+export interface Row {
+  /** The row number in the source: the sheet row, or the record number in a CSV file. */
+  row: number;
+  page: number | null;
+  /** One value for each entry in `Table.columns`. */
+  cells: Cell[];
+  /** Why the row cannot be used: it does not line up with the header, or it is a section label or a total. Such a row always goes to quarantine. */
+  problem?: string;
+}
+
+export interface Table {
+  id: string;
+  label: string;
+  kind: 'sheet' | 'delimited' | 'json' | 'document' | 'image' | 'list';
+  sheet: string | null;
+  headerRow: number | null;
+  /** True if the header row could be data. Column names are then masked in a masked request. */
+  headerSuspect: boolean;
+  /** Lines above the header, such as a report title. */
+  titles: string[];
+  columns: string[];
+  /** The position of each column in the source, from zero. */
+  columnIndexes: number[];
+  rows: Row[];
+  notes: string[];
+  /** Set if the values need a person's review before use. */
+  review: ValueReview | null;
+}
+
+export interface ValueReview { reason: 'read-from-image' | 'read-from-list'; message: string }
+
+export type ColumnType = 'string' | 'integer' | 'number' | 'boolean' | 'date' | 'datetime' | 'enum';
+
+export interface SchemaColumn {
+  name: string;
+  type: ColumnType;
+  required?: boolean;
+  description?: string;
+  /** Other names that this column has in source files. */
+  aliases?: string[];
+  /** For an enum, the only values allowed. For a string, known values that are not enforced. */
+  values?: string[];
+  /** The longest text allowed. */
+  maxLength?: number;
+}
+
+export interface TableSchema {
+  name: string;
+  description?: string;
+  columns: SchemaColumn[];
+  /** Each group needs a value in at least one of its columns. */
+  requireOneOf?: string[][];
+  /** Repeating line items of a document. Only `extractRecords` uses these. */
+  children?: ChildSchema[];
+  /** Totals that must agree. Only `extractRecords` uses these. */
+  checks?: TotalCheck[];
+}
+
+export interface ChildSchema extends Omit<TableSchema, 'children' | 'checks'> {
+  /** The foreign key to the parent. */
+  link?: { column: string; references: string };
+}
+
+export interface TotalCheck {
+  equals: string;
+  /** Parent columns, or `child.column` for the sum over the lines. A leading `-` reduces the sum. */
+  sum: string[];
+}
+
+export type NamePart = 'given' | 'first' | 'middle' | 'last' | 'prefix' | 'suffix';
+export type DateOrder = 'MDY' | 'DMY';
+
+export type Operation =
+  | { op: 'text' | 'number' | 'integer' | 'boolean'; source: string; fillDown?: boolean }
+  | { op: 'date' | 'datetime'; source: string; order?: DateOrder; fillDown?: boolean }
+  | { op: 'name'; source: string; part: NamePart; fillDown?: boolean }
+  | { op: 'join'; sources: string[]; separator?: string }
+  | { op: 'map'; source: string; values: Record<string, string>; default?: string; fillDown?: boolean }
+  | { op: 'constant'; value: string | number | boolean }
+  | { op: 'skip' };
+
+export type OperationName = Operation['op'];
+
+export type SuggestedField = Operation & {
+  confidence?: number;
+  status?: 'ok' | 'review';
+  why?: string;
+};
+
+export interface Mapping {
+  version: 1;
+  schema: string;
+  /** `rules`, or the name of the provider. */
+  engine: string;
+  fields: Record<string, SuggestedField>;
+  /** Source columns that hold data and that no field used at the time of the suggestion. Show them to the reviewer. */
+  unusedColumns?: string[];
+}
+
+export interface ApprovedMapping {
+  format: 'approved-mapping';
+  version: 1;
+  schemaFingerprint: string;
+  sourceColumns: string[];
+  fields: Record<string, Operation>;
+  digest: string;
+}
+
+export type OutputValue = string | number | boolean | null;
+export type OutputRow = Record<string, OutputValue>;
+
+export interface CellError { column: string; value: string; reason: string }
+export interface QuarantinedRow { row: number; page: number | null; errors: CellError[] }
+
+export interface MappingResult {
+  rows: OutputRow[];
+  /** Where each entry in `rows` came from. */
+  rowSources: { row: number; page: number | null }[];
+  quarantine: QuarantinedRow[];
+  stats: { total: number; converted: number; quarantined: number };
+  /** True if every row was converted with an approved mapping. */
+  ready: boolean;
+}
+
+export interface Limits {
+  maxInputBytes: number;
+  /** Bytes of Markdown. Files that give rows directly are not affected. */
+  maxMarkdownBytes: number;
+  /** PDF pages or slides. */
+  maxPages: number;
+  maxCells: number;
+  maxRows: number;
+  maxColumns: number;
+  maxArchiveEntries: number;
+  /** Total size of an Office file after decompression. */
+  maxExpandedBytes: number;
+  /** Total XML that is read from an Office file. */
+  maxXmlBytes: number;
+  /** Heap of the worker that reads the file. */
+  maxMemoryMb: number;
+  timeoutMs: number;
+}
+
+export type JsonSchema = Record<string, unknown>;
+
+export interface ModelRequest {
+  task: 'mapping' | 'schema' | 'read-table' | 'split' | 'extract';
+  instructions: string;
+  input: string;
+  images?: { mediaType: 'image/png'; data: Uint8Array }[];
+  /** The JSON Schema that the output must match. */
+  responseSchema: JsonSchema;
+  signal?: AbortSignal;
+}
+
+export interface ModelResponse {
+  /** The parsed JSON. The package validates it. */
+  output: unknown;
+  usage?: { inputTokens: number; outputTokens: number };
+}
+
+/** The only way this package reaches a model. Wrap it to log, limit or block requests. */
+export interface ModelProvider {
+  name: string;
+  complete(request: ModelRequest): Promise<ModelResponse>;
+}
+
+/**
+ * What a provider can see of a table.
+ * - `nothing`: the provider is not called.
+ * - `masked`: the schema, column names, statistics, and samples with letters and digits replaced.
+ * - `raw`: the same with real sample values.
+ */
+export type Share = 'nothing' | 'masked' | 'raw';

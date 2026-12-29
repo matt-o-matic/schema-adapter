@@ -1,0 +1,14 @@
+export { AdapterError, ERROR_CODES, type ErrorCode, type Problem } from './errors.js';
+export { DEFAULT_LIMITS } from './limits.js';
+export { validateSchema, COLUMN_TYPES } from './schema.js';
+export { readDocument, type DocumentResult, type FileInput, type ReadOptions } from './read.js';
+export { suggestMapping, rankTables, type SuggestOptions } from './engine.js';
+export { validateMapping, approveMapping, previewMapping, applyMapping, moveColumns, type MovedTable, type RunOptions } from './mapping.js';
+export type { MovedRecord } from './run.js';
+export type { HeaderRows } from './tables.js';
+export type * from './types.js';
+export type { ReadImages } from './image-tables.js';
+export { extractRecords, type ExtractOptions, type ExtractProgress, type ExtractResult, type ExtractedRecord } from './documents/extract.js';
+export type { FailedPart, PageRole, PageUse } from './documents/split.js';
+export type { Assume, RecordReview, ReviewReason, TotalResult, ValueSource } from './documents/verify.js';
+export { proposeSchema, acceptProposal, type ProposalQuestion, type ProposedColumn, type ProposedTable, type ProposeOptions, type SchemaProposal } from './propose.js';

@@ -1,0 +1,1135 @@
+[
+ {
+  "file": "receipt-scan.png",
+  "schema": "receipt",
+  "answers": [
+   {
+    "data": {
+     "vendor": "CORNER CAFE",
+     "date": "2026-03-14",
+     "currency": "USD",
+     "subtotal": 19.2,
+     "tax": 1.54,
+     "total": 20.74
+    },
+    "lines": [
+     [
+      "Drip Coffee",
+      7.0
+     ],
+     [
+      "Blueberry Muffin",
+      3.95
+     ],
+     [
+      "Egg Sandwich",
+      8.25
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "file": "receipt-photo.jpg",
+  "schema": "receipt",
+  "answers": [
+   {
+    "data": {
+     "vendor": "GREENLEAF GARDEN SUPPLY",
+     "date": "2026-04-22",
+     "subtotal": 27.23,
+     "discount": -2.0,
+     "tax": 1.63,
+     "total": 28.86
+    },
+    "lines": [
+     [
+      "Potting Soil 40L",
+      12.99
+     ],
+     [
+      "Hand Trowel",
+      9.49
+     ],
+     [
+      "Seed Mix Wildflower",
+      6.75
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "file": "receipt-tip-ambiguous-date.png",
+  "schema": "receipt",
+  "answers": [
+   {
+    "data": {
+     "vendor": "Trattoria Bellini",
+     "date": null,
+     "subtotal": 37.0,
+     "tax": 3.33,
+     "tip": 7.4,
+     "total": 47.73
+    },
+    "lines": [
+     [
+      "Margherita",
+      14.5
+     ],
+     [
+      "Tagliatelle",
+      18.0
+     ],
+     [
+      "Sparkling Water",
+      4.5
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "file": "receipt-missing-total.png",
+  "schema": "receipt",
+  "answers": [
+   {
+    "data": {
+     "vendor": "QUICK STOP FUEL",
+     "date": "2026-02-03",
+     "subtotal": 43.93,
+     "tax": 0.42,
+     "total": null
+    },
+    "lines": [
+     [
+      "Unleaded 11.2 gal",
+      38.64
+     ],
+     [
+      "Washer Fluid",
+      5.29
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "file": "receipt-euro.pdf",
+  "schema": "receipt",
+  "answers": [
+   {
+    "data": {
+     "vendor": "Bäckerei Sonnenschein",
+     "date": "2026-01-27",
+     "currency": "EUR",
+     "subtotal": 10.1,
+     "tax": 0.66,
+     "total": 10.1
+    },
+    "lines": [
+     [
+      "Roggenbrot",
+      4.8
+     ],
+     [
+      "Butterbrezel",
+      2.1
+     ],
+     [
+      "Kaffee",
+      3.2
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "file": "two-receipts-one-page.pdf",
+  "schema": "receipt",
+  "answers": [
+   {
+    "data": {
+     "vendor": "CITY PARKING",
+     "date": "2026-05-11",
+     "total": 9.0
+    },
+    "lines": [
+     [
+      "Parking 3h",
+      9.0
+     ]
+    ]
+   },
+   {
+    "data": {
+     "vendor": "HILLTOP BOOKS",
+     "date": "2026-05-12",
+     "tax": 2.0,
+     "total": 26.95
+    },
+    "lines": [
+     [
+      "Road Atlas",
+      24.95
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "file": "invoice-standard.pdf",
+  "schema": "invoice",
+  "answers": [
+   {
+    "data": {
+     "invoice_number": "RT-20418",
+     "vendor": "Ridgeline Tools Inc.",
+     "customer": "Lakeside Builders LLC",
+     "issue_date": "2026-02-17",
+     "due_date": "2026-03-19",
+     "po_number": "LB-5531",
+     "payment_terms": "Net 30",
+     "currency": "USD",
+     "subtotal": 596.5,
+     "shipping": 24.0,
+     "tax": 35.79,
+     "total": 656.29,
+     "amount_paid": 200.0,
+     "balance_due": 456.29
+    },
+    "lines": [
+     [
+      "Torque wrench, 1/2 in",
+      4,
+      89.5,
+      358.0
+     ],
+     [
+      "Impact socket set",
+      2,
+      64.25,
+      128.5
+     ],
+     [
+      "Shop towels, case",
+      10,
+      11.0,
+      110.0
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "file": "invoice-customer-first.png",
+  "schema": "invoice",
+  "answers": [
+   {
+    "data": {
+     "invoice_number": "88213",
+     "vendor": "Pemberton Paper Co.",
+     "customer": "Northgate School District",
+     "issue_date": "2026-01-20",
+     "due_date": "2026-02-19",
+     "subtotal": 1645.0,
+     "tax": 0,
+     "total": 1645.0
+    },
+    "lines": [
+     [
+      "Copy paper, letter, carton",
+      40,
+      38.2,
+      1528.0
+     ],
+     [
+      "Card stock, white, ream",
+      12,
+      9.75,
+      117.0
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "file": "credit-note.pdf",
+  "schema": "invoice",
+  "answers": [
+   {
+    "data": {
+     "invoice_number": "CN-0092",
+     "vendor": "Harbor Linen Service",
+     "customer": "Seaview Inn",
+     "issue_date": "2026-03-02",
+     "subtotal": -97.0,
+     "tax": -7.76,
+     "total": -104.76
+    },
+    "lines": [
+     [
+      "Bath towels returned",
+      30,
+      -2.4,
+      -72.0
+     ],
+     [
+      "Late delivery credit",
+      1,
+      -25.0,
+      -25.0
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "file": "invoice-two-pages-bad-total.pdf",
+  "schema": "invoice",
+  "answers": [
+   {
+    "data": {
+     "invoice_number": "CPW-3307",
+     "vendor": "Cascade Print Works",
+     "customer": "Juniper Theater Group",
+     "issue_date": "2026-06-01",
+     "due_date": "2026-06-15",
+     "subtotal": 2750.0,
+     "shipping": 45.0,
+     "total": 2805.0
+    },
+    "lines": [
+     [
+      "Season brochure, 16 pp",
+      2500,
+      0.62,
+      1550.0
+     ],
+     [
+      "Poster 24 x 36",
+      80,
+      7.1,
+      568.0
+     ],
+     [
+      "Ticket stock, roll",
+      6,
+      41.0,
+      246.0
+     ],
+     [
+      "Vinyl banner, 3 x 10 ft",
+      2,
+      118.0,
+      236.0
+     ],
+     [
+      "Rush fee",
+      1,
+      150.0,
+      150.0
+     ]
+    ],
+    "review": [
+     "total"
+    ]
+   }
+  ]
+ },
+ {
+  "file": "three-invoices.pdf",
+  "schema": "invoice",
+  "answers": [
+   {
+    "data": {
+     "invoice_number": "AE-101",
+     "vendor": "Alder Electric",
+     "customer": "Fern Dental",
+     "issue_date": "2026-01-15",
+     "total": 190.0
+    },
+    "lines": [
+     [
+      "Panel inspection",
+      2,
+      95.0,
+      190.0
+     ]
+    ]
+   },
+   {
+    "data": {
+     "invoice_number": "AE-102",
+     "vendor": "Alder Electric",
+     "customer": "Birch Bakery",
+     "issue_date": "2026-01-16",
+     "total": 374.5
+    },
+    "lines": [
+     [
+      "Oven circuit repair",
+      3.5,
+      95.0,
+      332.5
+     ],
+     [
+      "30A breaker",
+      1,
+      42.0,
+      42.0
+     ]
+    ]
+   },
+   {
+    "data": {
+     "invoice_number": "5509",
+     "vendor": "Moss & Sons Plumbing",
+     "customer": "Birch Bakery",
+     "issue_date": "2026-01-18",
+     "total": 160.0
+    },
+    "lines": [
+     [
+      "Drain cleaning",
+      1,
+      160.0,
+      160.0
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "file": "quote-multi-page.pdf",
+  "schema": "quote",
+  "answers": [
+   {
+    "data": {
+     "quote_number": "Q-7741",
+     "vendor": "Summit Office Interiors",
+     "customer": "Elmwood Clinic",
+     "quote_date": "2026-07-08",
+     "valid_until": "2026-08-07",
+     "subtotal": 8822.0,
+     "discount": -441.1,
+     "tax": 754.28,
+     "total": 9135.18
+    },
+    "lines": [
+     [
+      "DSK-60",
+      "Sit-stand desk, 60 in, walnut",
+      8,
+      612.0,
+      4896.0
+     ],
+     [
+      "CHR-ERG",
+      "Ergonomic task chair with adjustable lumbar support",
+      8,
+      289.0,
+      2312.0
+     ],
+     [
+      "LMP-02",
+      "LED desk lamp",
+      8,
+      46.5,
+      372.0
+     ],
+     [
+      "CAB-3D",
+      "Mobile file cabinet, 3 drawer",
+      4,
+      198.0,
+      792.0
+     ],
+     [
+      "INS-01",
+      "Delivery and installation",
+      1,
+      450.0,
+      450.0
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "file": "quote-word.docx",
+  "schema": "quote",
+  "answers": [
+   {
+    "data": {
+     "quote_number": "BW-218",
+     "vendor": "Brightwater Pools",
+     "customer": "Dana Whitlock",
+     "quote_date": "2026-03-09",
+     "subtotal": 1705.0,
+     "total": 1705.0
+    },
+    "lines": [
+     [
+      "P-10",
+      "Variable speed pump",
+      1,
+      780.0,
+      780.0
+     ],
+     [
+      "F-22",
+      "Sand filter, 24 in",
+      1,
+      415.0,
+      415.0
+     ],
+     [
+      "L-05",
+      "Labor, per hour",
+      6,
+      85.0,
+      510.0
+     ]
+    ]
+   }
+  ]
+ },
+ {
+  "file": "table-scan.png",
+  "schema": null,
+  "answers": {
+   "columns": [
+    "SKU",
+    "Location",
+    "On hand",
+    "Damaged",
+    "Value"
+   ],
+   "rows": [
+    [
+     "00417",
+     "Aisle 4",
+     "120",
+     "3",
+     "1,440.00"
+    ],
+    [
+     "00982",
+     "Aisle 9",
+     "8",
+     null,
+     "96.40"
+    ],
+    [
+     "01233",
+     "Dock",
+     "1,050",
+     "12",
+     "5,250.00"
+    ],
+    [
+     "10077",
+     "Aisle 4",
+     "64",
+     "0",
+     "830.72"
+    ],
+    [
+     "10078",
+     null,
+     "7",
+     "1",
+     "91.00"
+    ]
+   ]
+  }
+ },
+ {
+  "file": "table-photo.jpg",
+  "schema": null,
+  "answers": {
+   "columns": [
+    "Name",
+    "Shift",
+    "Phone"
+   ],
+   "rows": [
+    [
+     "Avery Jones",
+     "Morning",
+     "555-0100"
+    ],
+    [
+     "Morgan Lee",
+     "Evening",
+     "555-0101"
+    ],
+    [
+     "Riley Chen",
+     "Morning",
+     "555-0102"
+    ],
+    [
+     "Sam Ortiz",
+     "Night",
+     "555-0103"
+    ]
+   ]
+  }
+ },
+ {
+  "file": "table-scan-three-pages.pdf",
+  "schema": null,
+  "answers": {
+   "columns": [
+    "Part",
+    "Name",
+    "Stock",
+    "Cost"
+   ],
+   "rows": [
+    [
+     "1000",
+     "Bolt M3",
+     "1",
+     "0.00"
+    ],
+    [
+     "1001",
+     "Nut M4",
+     "38",
+     "13.05"
+    ],
+    [
+     "1002",
+     "Washer M5",
+     "75",
+     "26.10"
+    ],
+    [
+     "1003",
+     "Rivet M6",
+     "112",
+     "39.15"
+    ],
+    [
+     "1004",
+     "Bolt M7",
+     "149",
+     "52.20"
+    ],
+    [
+     "1005",
+     "Nut M8",
+     "186",
+     "65.25"
+    ],
+    [
+     "1006",
+     "Washer M9",
+     "223",
+     "78.30"
+    ],
+    [
+     "1007",
+     "Rivet M3",
+     "260",
+     "1.35"
+    ],
+    [
+     "1008",
+     "Bolt M4",
+     "297",
+     "14.40"
+    ],
+    [
+     "1009",
+     "Nut M5",
+     "334",
+     "27.45"
+    ],
+    [
+     "1010",
+     "Washer M6",
+     "371",
+     "40.50"
+    ],
+    [
+     "1011",
+     "Rivet M7",
+     "408",
+     "53.55"
+    ],
+    [
+     "1012",
+     "Bolt M8",
+     "445",
+     "66.60"
+    ],
+    [
+     "1013",
+     "Nut M9",
+     "482",
+     "79.65"
+    ],
+    [
+     "1014",
+     "Washer M3",
+     "519",
+     "2.70"
+    ],
+    [
+     "1015",
+     "Rivet M4",
+     "556",
+     "15.75"
+    ],
+    [
+     "1016",
+     "Bolt M5",
+     "593",
+     "28.80"
+    ],
+    [
+     "1017",
+     "Nut M6",
+     "630",
+     "41.85"
+    ],
+    [
+     "1018",
+     "Washer M7",
+     "667",
+     "54.90"
+    ],
+    [
+     "1019",
+     "Rivet M8",
+     "704",
+     "67.95"
+    ],
+    [
+     "1020",
+     "Bolt M9",
+     "741",
+     "80.00"
+    ],
+    [
+     "1021",
+     "Nut M3",
+     "778",
+     "3.05"
+    ],
+    [
+     "1022",
+     "Washer M4",
+     "815",
+     "16.10"
+    ],
+    [
+     "1023",
+     "Rivet M5",
+     "852",
+     "29.15"
+    ],
+    [
+     "1024",
+     "Bolt M6",
+     "889",
+     "42.20"
+    ],
+    [
+     "1025",
+     "Nut M7",
+     "26",
+     "55.25"
+    ],
+    [
+     "1026",
+     "Washer M8",
+     "63",
+     "68.30"
+    ],
+    [
+     "1027",
+     "Rivet M9",
+     "100",
+     "81.35"
+    ],
+    [
+     "1028",
+     "Bolt M3",
+     "137",
+     "4.40"
+    ],
+    [
+     "1029",
+     "Nut M4",
+     "174",
+     "17.45"
+    ],
+    [
+     "1030",
+     "Washer M5",
+     "211",
+     "30.50"
+    ],
+    [
+     "1031",
+     "Rivet M6",
+     "248",
+     "43.55"
+    ],
+    [
+     "1032",
+     "Bolt M7",
+     "285",
+     "56.60"
+    ],
+    [
+     "1033",
+     "Nut M8",
+     "322",
+     "69.65"
+    ],
+    [
+     "1034",
+     "Washer M9",
+     "359",
+     "82.70"
+    ],
+    [
+     "1035",
+     "Rivet M3",
+     "396",
+     "5.75"
+    ],
+    [
+     "1036",
+     "Bolt M4",
+     "433",
+     "18.80"
+    ],
+    [
+     "1037",
+     "Nut M5",
+     "470",
+     "31.85"
+    ],
+    [
+     "1038",
+     "Washer M6",
+     "507",
+     "44.90"
+    ],
+    [
+     "1039",
+     "Rivet M7",
+     "544",
+     "57.95"
+    ],
+    [
+     "1040",
+     "Bolt M8",
+     "581",
+     "70.00"
+    ],
+    [
+     "1041",
+     "Nut M9",
+     "618",
+     "83.05"
+    ],
+    [
+     "1042",
+     "Washer M3",
+     "655",
+     "6.10"
+    ],
+    [
+     "1043",
+     "Rivet M4",
+     "692",
+     "19.15"
+    ],
+    [
+     "1044",
+     "Bolt M5",
+     "729",
+     "32.20"
+    ],
+    [
+     "1045",
+     "Nut M6",
+     "766",
+     "45.25"
+    ],
+    [
+     "1046",
+     "Washer M7",
+     "803",
+     "58.30"
+    ],
+    [
+     "1047",
+     "Rivet M8",
+     "840",
+     "71.35"
+    ],
+    [
+     "1048",
+     "Bolt M9",
+     "877",
+     "84.40"
+    ],
+    [
+     "1049",
+     "Nut M3",
+     "14",
+     "7.45"
+    ],
+    [
+     "1050",
+     "Washer M4",
+     "51",
+     "20.50"
+    ],
+    [
+     "1051",
+     "Rivet M5",
+     "88",
+     "33.55"
+    ],
+    [
+     "1052",
+     "Bolt M6",
+     "125",
+     "46.60"
+    ],
+    [
+     "1053",
+     "Nut M7",
+     "162",
+     "59.65"
+    ],
+    [
+     "1054",
+     "Washer M8",
+     "199",
+     "72.70"
+    ],
+    [
+     "1055",
+     "Rivet M9",
+     "236",
+     "85.75"
+    ],
+    [
+     "1056",
+     "Bolt M3",
+     "273",
+     "8.80"
+    ],
+    [
+     "1057",
+     "Nut M4",
+     "310",
+     "21.85"
+    ],
+    [
+     "1058",
+     "Washer M5",
+     "347",
+     "34.90"
+    ],
+    [
+     "1059",
+     "Rivet M6",
+     "384",
+     "47.95"
+    ],
+    [
+     "1060",
+     "Bolt M7",
+     "421",
+     "60.00"
+    ],
+    [
+     "1061",
+     "Nut M8",
+     "458",
+     "73.05"
+    ],
+    [
+     "1062",
+     "Washer M9",
+     "495",
+     "86.10"
+    ],
+    [
+     "1063",
+     "Rivet M3",
+     "532",
+     "9.15"
+    ],
+    [
+     "1064",
+     "Bolt M4",
+     "569",
+     "22.20"
+    ],
+    [
+     "1065",
+     "Nut M5",
+     "606",
+     "35.25"
+    ],
+    [
+     "1066",
+     "Washer M6",
+     "643",
+     "48.30"
+    ],
+    [
+     "1067",
+     "Rivet M7",
+     "680",
+     "61.35"
+    ],
+    [
+     "1068",
+     "Bolt M8",
+     "717",
+     "74.40"
+    ],
+    [
+     "1069",
+     "Nut M9",
+     "754",
+     "87.45"
+    ],
+    [
+     "1070",
+     "Washer M3",
+     "791",
+     "10.50"
+    ],
+    [
+     "1071",
+     "Rivet M4",
+     "828",
+     "23.55"
+    ],
+    [
+     "1072",
+     "Bolt M5",
+     "865",
+     "36.60"
+    ],
+    [
+     "1073",
+     "Nut M6",
+     "2",
+     "49.65"
+    ],
+    [
+     "1074",
+     "Washer M7",
+     "39",
+     "62.70"
+    ],
+    [
+     "1075",
+     "Rivet M8",
+     "76",
+     "75.75"
+    ],
+    [
+     "1076",
+     "Bolt M9",
+     "113",
+     "88.80"
+    ],
+    [
+     "1077",
+     "Nut M3",
+     "150",
+     "11.85"
+    ],
+    [
+     "1078",
+     "Washer M4",
+     "187",
+     "24.90"
+    ],
+    [
+     "1079",
+     "Rivet M5",
+     "224",
+     "37.95"
+    ],
+    [
+     "1080",
+     "Bolt M6",
+     "261",
+     "50.00"
+    ],
+    [
+     "1081",
+     "Nut M7",
+     "298",
+     "63.05"
+    ],
+    [
+     "1082",
+     "Washer M8",
+     "335",
+     "76.10"
+    ],
+    [
+     "1083",
+     "Rivet M9",
+     "372",
+     "89.15"
+    ],
+    [
+     "1084",
+     "Bolt M3",
+     "409",
+     "12.20"
+    ],
+    [
+     "1085",
+     "Nut M4",
+     "446",
+     "25.25"
+    ],
+    [
+     "1086",
+     "Washer M5",
+     "483",
+     "38.30"
+    ],
+    [
+     "1087",
+     "Rivet M6",
+     "520",
+     "51.35"
+    ],
+    [
+     "1088",
+     "Bolt M7",
+     "557",
+     "64.40"
+    ],
+    [
+     "1089",
+     "Nut M8",
+     "594",
+     "77.45"
+    ]
+   ]
+  }
+ }
+]
