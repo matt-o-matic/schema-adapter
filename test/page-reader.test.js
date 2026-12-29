@@ -144,7 +144,7 @@ test('a page gets more readings if the first one differs from the rules, and wha
   const nameless = at => ({ input }) => { const all = right({ input }); [all.tables[0].leftOut, all.tables[0].columns[at]] = [all.tables[0].columns[at], '']; return all; };
   const names = await readDocument(simple(), { readPages: readPages(model(nameless(1), nameless(2), nameless(3))) });
   assert.deepEqual(names.tables[0].rows.map(row => row.problem ?? null), [null, null, null, null]);
-  assert.match(names.warnings.join(' '), /page.* 1 do not agree on all names/);
+  assert.match(names.warnings.join(' '), /names of the columns on pages 1 are not certain/);
 });
 
 test('a row that the model leaves out is asked for, and the table is marked if the rules have the row', async () => {
@@ -156,6 +156,20 @@ test('a row that the model leaves out is asked for, and the table is marked if t
   const { tables: [table] } = await readDocument(simple(), { readPages: readPages(model(lose)) });
   assert.equal(table.rows.length, 3);
   assert.equal(table.review.reason, 'two-readings');
+});
+
+test('a column with a name and no values is asked for', async () => {
+  const xs = [50, 95, 420], names = ['Model', 'Description', 'Price'], rows = [['PS 10 Wall lamp of steel', '49.00'], ['PS 20 Floor lamp of glass', '82.00'], ['PS 30 Desk lamp of wood', '31.00']];
+  const draw = start => drawPdf([[...line(100, xs, names), ...rows.flatMap(([text, price], index) => [['t', start, 120 + index * 14, text], ['t', 420, 120 + index * 14, price]])]]), page = draw(50);
+  const cut = (input, from, to) => rows.map(([text, price]) => { const ids = numbersOf(input), id = ids.get(text)[0]; return [from && `${id}.${from}`, `${id}.${to}`, ids.get(price)[0]]; });
+  const reply = (from, to) => ({ input }) => { const ids = numbersOf(input); return { tables: [{ title: '', columns: names.map(name => ids.get(name)[0]), rows: from ? cut(input, from, to) : rows.map(([text, price]) => ['', ids.get(text)[0], ids.get(price)[0]]), leftOut: '' }], differs: '' }; };
+  const provider = model(reply(''), reply('1-2', '3-6')), { tables: [table] } = await readDocument(page, { readPages: readPages(provider) });
+  assert.match(provider.seen[1].input, /column 1 has the name "Model", but all its cells are blank/);
+  assert.deepEqual(cells(table)[1], ['PS 20', 'Floor lamp of glass', '82.00']);
+  // The place under the name is empty, so there is nothing to ask.
+  const empty = model(reply('')), other = await readDocument(draw(95), { readPages: readPages(empty) });
+  assert.equal(empty.seen.length, 1);
+  assert.deepEqual(cells(other.tables[0])[1], ['', 'PS 20 Floor lamp of glass', '82.00']);
 });
 
 test('small slips in an answer are corrected: a blank too many, a range of pieces, and a second answer that is worse', async () => {
@@ -265,6 +279,80 @@ test('a row is marked if the model reads another text than the file holds', asyn
   assert.deepEqual(broken.tables[0].rows.map(row => Boolean(row.problem)), [false, true, false, false]);
 });
 
+test('a word that the page does not show is left out with a mark, and a name of this kind gives a warning', async () => {
+  const rows = ROWS.map((row, index) => index === 2 ? [row[0], 'VI Coat rail', ...row.slice(2)] : row);
+  const page = drawPdf([[...line(100, XS, NAMES), ...rows.flatMap((row, index) => line(120 + index * 14, XS, row))]]);
+  const reply = differs => ({ input }) => { const id = numbersOf(input).get('VI Coat rail')[0], all = answer(input, [{ columns: NAMES, rows: ROWS.map((row, index) => index === 2 ? [row[0], `#${id}.2-3`, ...row.slice(2)] : row) }]); return { ...all, differs: differs ? id : '' }; };
+  const provider = model(reply(true)), { tables: [table] } = await readDocument(page, { readPages: readPages(provider) });
+  assert.ok(!provider.seen.some(({ input }) => /in part only/.test(input)));
+  assert.deepEqual(cells(table), ROWS);
+  assert.deepEqual(table.rows.map(row => Boolean(row.problem)), [false, false, true, false]);
+  // A word cannot be left out without a word about it.
+  const silent = model(reply(false), reply(true));
+  await readDocument(page, { readPages: readPages(silent) });
+  assert.match(silent.seen[1].input, /in part only/);
+  const { tables: [named], warnings } = await readDocument(simple(), { readPages: readPages(model(({ input }) => answer(input, [{ columns: NAMES, rows: ROWS }], [{ use: 'Price' }]))) });
+  assert.ok(named.rows.every(row => !row.problem));
+  assert.match(warnings.join(' '), /names of the columns on pages 1 are not certain/);
+});
+
+const PARTS = [['Screw', '8 pcs', '0.40'], ['Plug', '9 pcs', '0.55'], ['Washer', '7 pcs', '0.65'], ['Nut', '6 pcs', '0.75']], PART_NAMES = ['Part', 'Pack', 'Each'];
+/** Two lists with other columns, one below the other. */
+const lists = () => drawPdf([[...line(100, XS, NAMES), ...ROWS.flatMap((row, index) => line(120 + index * 14, XS, row)), ...line(230, XS, PART_NAMES), ...PARTS.flatMap((row, index) => line(250 + index * 14, XS, row))]]);
+
+test('an answer with blank rows did not read the table', async () => {
+  const provider = model(({ input }) => answer(input, [{ columns: NAMES, rows: [ROWS[0], ...ROWS.map(() => ['', '', '', ''])] }]), right);
+  const { tables } = await readDocument(simple(), { readPages: readPages(provider) });
+  assert.match(provider.seen[1].input, /4 of its 5 rows hold no piece/);
+  assert.deepEqual(cells(tables[0]), ROWS);
+});
+
+test('a list that the model leaves out is asked for, and a warning tells if it stays out', async () => {
+  const first = { columns: NAMES, rows: ROWS }, second = { columns: PART_NAMES, rows: PARTS };
+  const read = async (...replies) => { const provider = model(...replies.map(tables => ({ input }) => answer(input, tables))), result = await readDocument(lists(), { readPages: readPages(provider) }); return { ...result, seen: provider.seen }; };
+  const found = await read([first], [first, second]);
+  assert.match(found.seen[1].input, /"Screw", \d+ "8 pcs", \d+ "0\.40" stand on one line like the cells of a row, but they are in no table/);
+  assert.deepEqual(found.tables.map(table => table.rows.length), [4, 4]);
+  assert.deepEqual(found.warnings, []);
+  const short = await read([first]);
+  assert.match(short.warnings.join(' '), /rows on pages 1 that the model leaves out/);
+  // One row alone is no table for the rules, but it holds a price.
+  const page = drawPdf([[...line(100, XS, NAMES), ...ROWS.flatMap((row, index) => line(120 + index * 14, XS, row)), ...line(300, [70, 240, 500], ['K-900', 'Loose hook', '7.70 EUR']), ...line(30, [70, 240, 500], ['Price list', 'All rooms', 'Page 12'])]]);
+  const provider = model(({ input }) => answer(input, [first]));
+  await readDocument(page, { readPages: readPages(provider) });
+  const asked = provider.seen[1]?.input ?? '';
+  assert.match(asked, /"K-900", \d+ "Loose hook", \d+ "7\.70 EUR" stand on one line/);
+  assert.doesNotMatch(asked.split('Look at these places again')[1] ?? '', /Price list/);
+});
+
+test('a reading that loses rows does not win against readings that divide them in another way', async () => {
+  const joined = at => PARTS.map(row => row.flatMap((text, index) => index === at ? [[text, row[at + 1]]] : index === at + 1 ? [] : [text]));
+  const without = at => ({ columns: NAMES.map((name, index) => index === at ? '' : name), rows: ROWS, leftOut: NAMES[at] });
+  const provider = model(...[[without(0), { columns: ['Part', ['Pack', 'Each']], rows: joined(1) }], [without(1), { columns: [['Part', 'Pack'], 'Each'], rows: joined(0) }], [without(2)]].flatMap(tables => Array(tables.length === 1 ? 3 : 1).fill(({ input }) => answer(input, tables))));
+  const { tables } = await readDocument(lists(), { readPages: readPages(provider) });
+  assert.equal(tables.reduce((sum, table) => sum + table.rows.length, 0), 8);
+});
+
+test('names over the first of two lists, and a label over some columns beside the title, are asked for', async () => {
+  const [first, second] = [ROWS.slice(0, 2), ROWS.slice(2)];
+  const page = drawPdf([[['t', 50, 80, 'Hooks'], ...line(100, XS, NAMES), ...first.flatMap((row, index) => line(120 + index * 14, XS, row)), ['t', 50, 180, 'Rails'], ...second.flatMap((row, index) => line(200 + index * 14, XS, row))]]);
+  const provider = model(({ input }) => answer(input, [{ title: 'Hooks', columns: NAMES, rows: first }, { title: 'Rails', columns: ['', '', '', ''], rows: second }]));
+  await readDocument(page, { readPages: readPages(provider) });
+  assert.match(provider.seen[1].input, /Table 2 has no names, but its columns stand under the columns of table 1/);
+  const label = drawPdf([[['t', 50, 86, 'Our hooks'], ['t', 350, 86, 'For the trade'], ...line(100, XS, NAMES), ...ROWS.flatMap((row, index) => line(120 + index * 14, XS, row))]]);
+  const plain = model(({ input }) => answer(input, [{ title: 'Our hooks', columns: NAMES, rows: ROWS }]));
+  await readDocument(label, { readPages: readPages(plain) });
+  assert.match(plain.seen[1]?.input ?? '', /For the trade/);
+});
+
+test('a code on a line of its own is a column, and a description below a name is not', async () => {
+  const cards = [['Wall hook', 'K-100', '4.10'], ['Door hook', 'K-200', '5.20'], ['Coat rail', 'K-300', '9.90']], notes = ['for the hall', 'for one door', 'of oiled oak'];
+  const page = under => drawPdf([cards.flatMap(([name, , price], index) => [['t', 50, 100 + index * 40, name], ['t', 50, 112 + index * 40, under[index]], ['t', 330, 100 + index * 40, price]])]);
+  const asked = async under => { const provider = model(({ input }) => answer(input, [{ columns: ['', '', ''], rows: cards.map(([name, , price], index) => [name, under[index], price]) }])); await readDocument(page(under), { readPages: readPages(provider) }); return provider.seen.some(({ input }) => /stand under each other/.test(input)); };
+  assert.equal(await asked(cards.map(([, code]) => code)), false);
+  assert.equal(await asked(notes), true);
+});
+
 test('an error of the provider is an error of the call, and pages are joined after the reading', async () => {
   const broken = { name: 'fake', complete: async () => { throw new Error('no connection'); } };
   await assert.rejects(readDocument(simple(), { readPages: readPages(broken) }), { code: 'PROVIDER_FAILED' });
@@ -289,7 +377,8 @@ test('the command line reads pages with the model only with --send-document, and
   assert.doesNotMatch(local.stderr, /REQUEST/);
   assert.equal(JSON.parse(local.stdout)[0].rows, 4);
   const sent = await run(['--send-document']);
-  assert.equal(sent.stderr.match(/REQUEST/g)?.length, 2, sent.stderr);
+  // Two readings, and each one is asked for the rows that the rules have.
+  assert.equal(sent.stderr.match(/REQUEST/g)?.length, 4, sent.stderr);
   assert.match(sent.stderr, /the model found none/);
   assert.equal(sent.code, 2);
 });

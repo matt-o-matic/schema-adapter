@@ -36,7 +36,7 @@ Columns
 - If a label stands over several columns, its pieces come first in the name of each of these columns, and the name below follows: "3 14", "3 15". This also holds for a label over the size or the finish columns of a price table.
 - The unit, the currency or the remark that is printed in the header under or beside a name is a part of the name.
 - A value and its currency sign or its unit are one cell, such as "$" and "78.33", or "1,370" and "kg". They are two columns only if each has a name of its own.
-- Columns stand side by side. If two texts of a record stand under each other in the same place, such as the name of an article and its description or its maker, they are one cell, and not two columns.
+- Columns stand side by side. If two texts of a record stand under each other in the same place, such as the name of an article and its description or its maker, they are one cell, and not two columns. But an article number or a price that has a line of its own in each record, such as in product cards, is a column of its own.
 - Two different values that stand side by side under one name, such as a price and the number of pieces in a pack, are two columns. The second one has the name "".
 
 Rows
@@ -48,7 +48,8 @@ Rows
 - A remark below a record, with no cells of its own, belongs to the cell that it stands under.
 - Give every row down to the last one, also if there are many. Never shorten the list.
 
-- Text that is printed in a cell beside its value, such as "NEW" or "(5 pieces)", belongs to the cell.
+- Text that is printed in a cell beside its value, such as "NEW" or "(5 pieces)", belongs to the cell. A mark or a badge that stands before the first column, such as "*" or "NEW" at the left of a row, is not a part of the cell beside it. Give it a column of its own with the name "".
+- A word or a sign of a piece that the picture does not show, such as white text or a letter in place of an icon, is not a part of the cell. Give the other words of the piece, such as "12.2", and put the number of the piece in differs.
 
 leftOut: the numbers of all pieces that stand inside the area of the table and are not in the title, the columns or the rows, such as footnotes or the label of a picture. Use "" if there are none.
 Use each piece one time, except for merged cells and labels of groups.
@@ -220,7 +221,10 @@ export function buildPage(answer: PageAnswer, page: PagePieces): Checked {
       if (!fitted) problems.push(`${table}, row ${at + 1} has ${row.length} entries and not ${columns.length}.`);
       return fitted ?? row;
     });
-    return { title: cellOf(title, `${table}, title`), names, rows: built, leftOut: cellOf(leftOut, `${table}, leftOut`).parts };
+    // A blank row tells nothing. An answer with blank rows only did not read the table.
+    const filled = built.filter(row => row.some(({ parts }) => parts.length));
+    if (filled.length * 2 < built.length) problems.push(`${table}: ${built.length - filled.length} of its ${built.length} rows hold no piece. Give the numbers of the pieces of each row.`);
+    return { title: cellOf(title, `${table}, title`), names, rows: filled, leftOut: cellOf(leftOut, `${table}, leftOut`).parts };
   });
   // Two blocks of one list can come as two tables.
   tables = tables.reduce<Built[]>((list, table) => {
@@ -230,12 +234,12 @@ export function buildPage(answer: PageAnswer, page: PagePieces): Checked {
     return [...list.slice(0, -1), { title: last.title, names, rows: [...last.rows, ...table.rows], leftOut: [...last.leftOut, ...table.leftOut] }];
   }, []);
   let uses = new Map<number, Use[]>();
-  if (!problems.length) problems.push(...usedTwice(tables, uses));
+  const differs = new Set(answer.differs.split(/[\s,;]+/).filter(Boolean).map(reference => parseInt(reference, 10)));
+  if (!problems.length) problems.push(...usedTwice(tables, uses, differs));
   if (!problems.length) {
     const split = tables.map(table => titleOfFirstRows(splitLabels(splitCopies(table))));
-    if (split.some((table, index) => table !== tables[index])) usedTwice(tables = split, uses = new Map());
+    if (split.some((table, index) => table !== tables[index])) usedTwice(tables = split, uses = new Map(), differs);
   }
-  const differs = new Set(answer.differs.split(/[\s,;]+/).filter(Boolean).map(reference => parseInt(reference, 10)));
   return { tables, problems, doubts: problems.length ? [] : findDoubts(tables, page, uses), differs };
 }
 
@@ -274,8 +278,8 @@ interface Use { table: number; row: number | null; column: number; lastColumn: n
 /** A sign between two values, such as "|", can be left out. */
 const hasText = (text: string): boolean => /[\p{L}\p{N}]/u.test(text);
 
-/** Notes where each piece is used, and finds pieces in two places and pieces that are used in part only. */
-function usedTwice(tables: Built[], uses: Map<number, Use[]>): string[] {
+/** Notes where each piece is used, and finds pieces in two places and pieces that are used in part only. The page does not show all words of the pieces in `differs`. */
+function usedTwice(tables: Built[], uses: Map<number, Use[]>, differs: Set<number>): string[] {
   const problems: string[] = [], texts = new Map<number, string>();
   const note = ({ piece, from, to }: Part, table: number, row: number | null, column: number): void => {
     const list = uses.get(piece.id) ?? [], name = `Piece ${piece.id} ${short(piece.text)}`;
@@ -301,7 +305,7 @@ function usedTwice(tables: Built[], uses: Map<number, Use[]>): string[] {
       if (row !== null && from < end) twice = true;
       end = Math.max(end, to);
     }
-    if (missing || hasText(text.slice(end))) problems.push(`Piece ${id} ${short(text)} is used in part only. Give all its words.`);
+    if ((missing || hasText(text.slice(end))) && !differs.has(id)) problems.push(`Piece ${id} ${short(text)} is used in part only. Give all its words.`);
     else if (twice) problems.push(`Words of piece ${id} ${short(text)} are in two cells.`);
   }
   return problems;
@@ -318,7 +322,7 @@ function findDoubts(tables: Built[], page: PagePieces, uses: Map<number, Use[]>)
     const host = [line[at - 1], line[at + 1]].find(other => cellOf(other, table) && Math.max(piece.x0 - other!.x1, other!.x0 - piece.x1) < h * 0.6);
     if (host) doubts.push({ table, row: cellOf(host, table)!.row, text: `Piece ${piece.id} ${short(piece.text)} is in leftOut, but it stands directly beside piece ${host.id} ${short(host.text)} in one cell.` });
   });
-  tables.forEach(({ rows, names }, table) => {
+  tables.forEach(({ title, rows, names }, table) => {
     const where = `Table ${table + 1}`, half = names.length / 2;
     if (half > 1 && twoLists(names, rows)) {
       doubts.push({ table, row: null, text: `${where}: columns ${half + 1} to ${names.length} hold the same again as columns 1 to ${half}, so two lists can stand side by side. If each side is a record of its own, give a table with ${half} columns: first the rows of the left list, and then the rows of the right list.` });
@@ -326,8 +330,23 @@ function findDoubts(tables: Built[], page: PagePieces, uses: Map<number, Use[]>)
     // The own text of each cell, without the cells that a merged cell fills.
     const own = rows.map((row, at) => row.map(({ parts }, column) => parts.filter(({ piece, from, to }) => !piece.turned && uses.get(piece.id)!.some(use => use.table === table && use.row === at && use.column === column && use.from === from && use.to === to))));
     const blocks = blocksOf(own), heads = names.flatMap(name => name.parts).filter(({ piece }) => !piece.turned);
+    const named = names.some(({ text }) => text) ? -1 : tables.findIndex((other, index) => index !== table && other.names.some(({ text }) => text) && standsUnder(tables[table]!, other));
+    if (named >= 0) doubts.push({ table, row: null, text: `${where} has no names, but its columns stand under the columns of table ${named + 1}, which has names. If these names hold for ${where.toLowerCase()} too, give their pieces again in its columns.` });
+    // The value of a narrow column can touch the text beside it. Then this text stands under the name of the narrow column.
+    names.forEach(({ text, parts }, column) => {
+      const records = own.filter((_, at) => rows[at]!.length > 1), name = parts.filter(({ piece }) => !piece.turned);
+      if (!text || !name.length || !records.length || rows.some(row => row.length > 1 && row[column]!.parts.length)) return;
+      const box = boxOf(name), x = (box.x0 + box.x1) / 2;
+      const under = records.filter(row => [row[column - 1], row[column + 1]].some(beside => beside?.some(({ piece }) => piece.x0 < x && piece.x1 > x)));
+      if (under.length > records.length * 0.5) doubts.push({ table, row: null, text: `${where}: column ${column + 1} has the name ${short(text)}, but all its cells are blank, and the texts of the column beside it stand under this name. Look if its values are the first or the last words of these texts, and give them with their words. Keep the blanks if the page has no values for it.` });
+    });
     // The names stand over the first block. Text between them and the rows is a part of a name.
-    if (heads.length && blocks[0]) blocks[0].y0 = Math.min(blocks[0].y0, ...heads.map(({ piece }) => piece.y0));
+    if (heads.length && blocks[0]) {
+      const { y0, y1 } = boxOf(heads), line = Math.min(...heads.map(({ piece }) => piece.y1 - piece.y0));
+      // The title can stand on the line above the names, beside a label over some of the columns.
+      const beside = title.parts.filter(({ piece }) => piece.y1 < y1 && piece.y1 > y0 - line);
+      blocks[0].y0 = Math.min(blocks[0].y0, y0, ...beside.map(({ piece }) => piece.y0));
+    }
     // The names can be printed again over a second block.
     const again = new Set(names.flatMap(({ parts }) => parts.map(({ piece }) => piece.text)));
     for (const piece of flat) {
@@ -363,7 +382,9 @@ function findDoubts(tables: Built[], page: PagePieces, uses: Map<number, Use[]>)
       const a = usual[column - 1], b = usual[column];
       if (!a || !b || (names[column - 1]!.text && names[column]!.text) || Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) < Math.min(a.x1 - a.x0, b.x1 - b.x0) * 0.5) continue;
       const pairs = own.flatMap((_, at) => { const [first, second] = [spans[column - 1]![at], spans[column]![at]]; return first && second ? [first.y1 <= second.y0 + 2 || second.y1 <= first.y0 + 2] : []; });
-      if (pairs.length >= 2 && pairs.filter(Boolean).length > pairs.length * 0.7) doubts.push({ table, row: null, text: `${where}: the texts of columns ${column} and ${column + 1} stand under each other and not side by side. Make them one column, unless each has a name of its own.` });
+      // A code or a price with a line of its own can be a column.
+      const isValue = [column - 1, column].some(at => ['money', 'number', 'code'].includes(kindOf(rows.filter(row => row.length > 1).map(row => row[at]!.text))));
+      if (!isValue && pairs.length >= 2 && pairs.filter(Boolean).length > pairs.length * 0.7) doubts.push({ table, row: null, text: `${where}: the texts of columns ${column} and ${column + 1} stand under each other and not side by side. Make them one column, unless each has a name of its own.` });
     }
   });
   return doubts;
@@ -372,7 +393,7 @@ function findDoubts(tables: Built[], page: PagePieces, uses: Map<number, Use[]>)
 /** What the cells of a column hold. */
 const kindOf = (texts: string[]): string => {
   const some = texts.filter(Boolean), most = (pattern: RegExp): boolean => some.filter(text => pattern.test(text)).length > some.length * 0.7;
-  return !some.length ? '' : most(/^[^\p{L}\d]*\p{Sc}|\p{Sc}[^\p{L}\d]*$/u) ? 'money' : most(/^[^\p{L}]*\d[^\p{L}]*$/u) ? 'number' : 'text';
+  return !some.length ? '' : most(/^[^\p{L}\d]*\p{Sc}|\p{Sc}[^\p{L}\d]*$/u) ? 'money' : most(/^[^\p{L}]*\d[^\p{L}]*$/u) ? 'number' : most(/^(?=\S*\d)\S+$/) ? 'code' : 'text';
 };
 
 /** The kind of values in each column. Titles between the rows do not count. */
@@ -385,6 +406,20 @@ function twoLists(names: Cell[], rows: Cell[][]): boolean {
   const kinds = kindsOf(names, rows);
   return new Set(kinds).size > 1 && !kinds.includes('') && kinds.every((kind, at) => at >= half || kind === kinds[at + half]);
 }
+
+/** The columns of a table stand under the columns of another one. The names can be printed over the first table only. */
+function standsUnder(table: Built, above: Built): boolean {
+  if (table.names.length !== above.names.length) return false;
+  const boxes = ({ rows }: Built): (Box | null)[] => table.names.map((_, column) => {
+    const parts = rows.flatMap(row => row.length > 1 && isOwn(row, column) ? row[column]!.parts : []);
+    return parts.length ? boxOf(parts) : null;
+  });
+  const own = boxes(table), others = boxes(above), pairs = own.flatMap((box, at) => box && others[at] ? [[box, others[at]] as const] : []);
+  return pairs.length > 1 && pairs.every(([box, other]) => box.y0 >= other.y1 - 3 && box.x0 < other.x1 && box.x1 > other.x0);
+}
+
+/** A text that fills more than one column says nothing about the place of a column. */
+const isOwn = (row: Cell[], column: number): boolean => row[column]!.parts.every(({ piece }) => ![row[column - 1], row[column + 1]].some(beside => beside?.parts.some(part => part.piece === piece)));
 
 interface Box { x0: number; x1: number; y0: number; y1: number }
 
