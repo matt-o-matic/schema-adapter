@@ -368,6 +368,26 @@ test('letters beside a number in a column of numbers are asked for', async () =>
   assert.ok(!plain.seen.some(({ input }) => /hold letters too/.test(input)));
 });
 
+test('a name that stands over another column is asked for', async () => {
+  // Pictures stand under "Key", so the text has no values for it.
+  const page = drawPdf([[...line(100, [30, 50, 330, 420], ['Key', 'Item', 'Size', 'Price']), ...ROWS.flatMap((row, index) => line(120 + index * 14, XS, row))]]);
+  const provider = model(({ input }) => answer(input, [{ columns: ['Key', 'Item', 'Size', 'Price'], rows: ROWS }]), ({ input }) => answer(input, [{ columns: ['Item', '', 'Size', 'Price'], rows: ROWS, leftOut: 'Key' }]));
+  const { tables: [table] } = await readDocument(page, { readPages: readPages(provider) });
+  assert.match(provider.seen[1].input, /"Item" is the name of column 2, but it stands over the texts of column 1/);
+  assert.equal(table.columns[0], 'Item');
+  assert.deepEqual(cells(table), ROWS);
+});
+
+test('a title in the second cell of a full row is asked for, so that the rows below it get their section', async () => {
+  const [first, second] = [ROWS.slice(0, 2), ROWS.slice(2)];
+  const page = drawPdf([[...line(100, XS, NAMES), ['t', 150, 120, 'Hooks'], ...first.flatMap((row, index) => line(134 + index * 14, XS, row)), ['t', 150, 162, 'Rails'], ...second.flatMap((row, index) => line(176 + index * 14, XS, row))]]);
+  const reply = title => ({ input }) => answer(input, [{ columns: NAMES, rows: [title('Hooks'), ...first, title('Rails'), ...second] }]);
+  const provider = model(reply(text => ['', text, '', '']), reply(text => [text]));
+  const { tables: [table] } = await readDocument(page, { readPages: readPages(provider) });
+  assert.match(provider.seen[1].input, /rows 1, 4 hold one text only, and it is not in the first column/);
+  assert.deepEqual(cells(table).filter(row => row[2]), ROWS.map((row, index) => [...row, index < 2 ? 'Hooks' : 'Rails']));
+});
+
 test('a code on a line of its own is a column, and a description below a name is not', async () => {
   const cards = [['Wall hook', 'K-100', '4.10'], ['Door hook', 'K-200', '5.20'], ['Coat rail', 'K-300', '9.90']], notes = ['for the hall', 'for one door', 'of oiled oak'];
   const page = under => drawPdf([cards.flatMap(([name, , price], index) => [['t', 50, 100 + index * 40, name], ['t', 50, 112 + index * 40, under[index]], ['t', 330, 100 + index * 40, price]])]);

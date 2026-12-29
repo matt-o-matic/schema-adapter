@@ -340,6 +340,18 @@ function findDoubts(tables: Built[], page: PagePieces, uses: Map<number, Use[]>)
       const under = records.filter(row => [row[column - 1], row[column + 1]].some(beside => beside?.some(({ piece }) => piece.x0 < x && piece.x1 > x)));
       if (under.length > records.length * 0.5) doubts.push({ table, row: null, text: `${where}: column ${column + 1} has the name ${short(text)}, but all its cells are blank, and the texts of the column beside it stand under this name. Look if its values are the first or the last words of these texts, and give them with their words. Keep the blanks if the page has no values for it.` });
     });
+    // A title in the second cell of a full row is no title for the rows below it.
+    const lone = rows.flatMap((row, at) => row.length > 1 && !row[0]!.text && row.filter(({ text }) => text).length === 1 && row.some(({ text }) => /\p{L}{2}/u.test(text)) ? [at + 1] : []);
+    if (lone.length) doubts.push({ table, row: null, text: `${where}: rows ${lone.slice(0, 12).join(', ')} hold one text only, and it is not in the first column. If this text is a title of the rows below it, give the row with one cell, such as ["12"]. Keep the row if it is a record with one value.` });
+    // A name without values, such as the one over a column of icons, can move the names beside it to the wrong columns.
+    const places = names.map((_, column) => { const parts = own.flatMap((row, at) => rows[at]!.length > 1 && isOwn(rows[at]!, column) ? row[column]! : []); return parts.length ? boxOf(parts) : null; });
+    names.forEach(({ text, parts }, column) => {
+      const place = places[column], name = parts.filter(({ piece }) => !piece.turned);
+      if (!place || !name.length || name.some(({ piece }) => uses.get(piece.id)!.length > 1)) return;
+      const box = boxOf(name), shared = (other: Box | null | undefined): number => other ? Math.min(box.x1, other.x1) - Math.max(box.x0, other.x0) : 0;
+      const other = shared(place) > 0 ? -1 : [column - 1, column + 1].find(at => shared(places[at]) > (box.x1 - box.x0) * 0.7) ?? -1;
+      if (other >= 0) doubts.push({ table, row: null, text: `${where}: ${short(text)} is the name of column ${column + 1}, but it stands over the texts of column ${other + 1}. A name over pictures or over a blank column has no values in the text. Give each column the name that stands over it, and "" to a column with no name over it.` });
+    });
     // "Height" beside the sizes of a matrix, or the letters that a font of icons has for its pictures, are no part of a number.
     names.forEach((_, column) => {
       const all = rows.flatMap(row => row.length > 1 && row[column]!.text ? [row[column]!] : []), bare = new Set(all.flatMap(({ text }) => /^\d{2,}$/.test(text) ? [text.length] : []));
