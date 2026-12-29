@@ -20,15 +20,15 @@ const linesOf = text => text.split('\n').map((line, index) => {
   const segments = line.split('|').map((part, at) => ({ text: part.trim(), x0: at * 200, x1: at * 200 + 90 }));
   return { id: index + 1, page: 1, segments, text: segments.map(item => item.text).join('  '), fromImage: true };
 });
-/** Runs one picture. `ocr` is the text of OCR. `first` to `fourth` change the answers of the readings, and `copy` is the text that the second one copies. */
-async function read({ png = SMALL, ocr = PAPER, copy = PAPER, first = {}, second = {}, third = {}, fourth = {}, names = [], receipts = 1, split = [{ role: 'start', first_line: null, first_text: null, number: null, side_by_side: false }] } = {}) {
+/** Runs one picture. `ocr` is the text of OCR. `first` to `third` change the answers of the readings, and `copy` is the text that the second one copies. */
+async function read({ png = SMALL, ocr = PAPER, copy = PAPER, first = {}, second = {}, third = {}, names = [], receipts = 1, split = [{ role: 'start', first_line: null, first_text: null, number: null, side_by_side: false }] } = {}) {
   const calls = [];
   const provider = { name: 'fake', async complete({ task, images, input, responseSchema }) {
-    const { properties } = responseSchema, kind = task !== 'extract' ? task : properties.lines ? 'second' : !properties.fields ? 'first' : calls.some(call => call.kind === 'third') ? 'fourth' : 'third';
+    const { properties } = responseSchema, kind = task !== 'extract' ? task : properties.lines ? 'second' : !properties.fields ? 'first' : 'third';
     calls.push({ kind, images: images.length, input });
     if (task === 'split') return { output: { pages: [{ page: 1, segments: split }] } };
     if (task === 'look') return { output: { answers: [] } };
-    const change = { first, second, third, fourth }[kind], single = kind === 'third' || kind === 'fourth';
+    const change = { first, second, third }[kind], single = kind === 'third';
     if (change instanceof Error) throw change;
     const values = { ...VALUES, ...change };
     if (kind === 'first') return { output: Object.fromEntries(Object.entries(properties).map(([name, part]) => [name, { ...Object.fromEntries(Object.keys(part.properties).map(key => [key, null])), value: values[name] }])) };
@@ -68,16 +68,19 @@ test('a digit on which the readings do not agree goes to a person, if OCR and th
   assert.deepEqual([data.issue_date, open], ['2026-03-14', []]);
 });
 
-test('a fourth reading settles one digit on a picture of a good size', async () => {
-  const other = { issue_date: '03/11/2026' }, ocr = without('03/14');
-  const settled = await read({ png: LARGE, ocr, first: other });
-  assert.deepEqual([settled.data.issue_date, settled.open, settled.calls], ['2026-03-14', [], ['split', 'first', 'second', 'third', 'fourth']]);
-  // Two against two is no answer, and on a small picture nobody can read the digit.
-  assert.deepEqual((await read({ png: LARGE, ocr, first: other, fourth: other })).open, ['issue_date']);
-  const small = await read({ ocr, first: other });
-  assert.deepEqual([small.open, small.calls.at(-1)], [['issue_date'], 'third']);
+test('OCR proves the digit of a date, also if it misread another part of the date', async () => {
+  const other = { issue_date: '03/11/2026' }, seen = text => PAPER.replace('03/14/2026', text);
+  const { data, open } = await read({ ocr: seen('03/14/202¢'), first: other });
+  assert.deepEqual([data.issue_date, open], ['2026-03-14', []]);
+  // The digit is damaged, the text shows the other day, too much is damaged, or the text shows both days.
+  for (const text of ['03/1¢/2026', '03/11/202¢', '08/14/202¢', '03/14/202¢ 03/11/2O26']) assert.deepEqual((await read({ ocr: seen(text), first: other })).open, ['issue_date'], text);
+});
+
+test('no vote settles a digit, also on a large picture', async () => {
+  const large = await read({ png: LARGE, ocr: without('03/14'), first: { issue_date: '03/11/2026' } });
+  assert.deepEqual([large.data.issue_date, large.open, large.calls], [null, ['issue_date'], ['split', 'first', 'second', 'third']]);
   // "03/1/2026" is "03/14/2026" with one digit less.
-  assert.deepEqual((await read({ ocr, first: { issue_date: '03/1/2026' } })).open, ['issue_date']);
+  assert.deepEqual((await read({ ocr: without('03/14'), first: { issue_date: '03/1/2026' } })).open, ['issue_date']);
 });
 
 test('a day without its year is not another day', async () => {

@@ -10,7 +10,7 @@ import type { Line, Page } from './pages.js';
 import type { Reading } from './second-look.js';
 import { pool } from './split.js';
 import { checkTotal, rankTotals } from './totals.js';
-import { isClear, readFields, readTranscript } from './transcript.js';
+import { readFields, readTranscript } from './transcript.js';
 import { dayOf, type Assume, type CheckedRecord, type RawRecord, type RecordReview, type ReviewReason } from './verify.js';
 
 /** The answer of one reading. `names` are the other names of the business that this reading found. */
@@ -18,7 +18,7 @@ interface Answer { value: string | null; names: string[] }
 /** `value` is undefined if the readings do not agree. `agreed` is true if no reading gave another value and at least three readings looked.
  * `rivals` are the values of the readings that differ. `misread` is true if they differ in one digit or letter only.
  * `backed` is true if something other than a reading of the model proves the value. */
-interface Decision { value: string | null | undefined; agreed: boolean; rivals: string[]; misread: boolean; backed?: boolean; /** One digit is different, and one more reading can settle it. */ open?: boolean }
+interface Decision { value: string | null | undefined; agreed: boolean; rivals: string[]; misread: boolean; backed?: boolean }
 
 /** Reasons that a third reading can settle. "Which is the day and which is the month" is not one of them. */
 const DOUBT = new Set<ReviewReason>(['not-found', 'not-readable', 'partial-text', 'label-mismatch', 'no-label', 'conflict', 'maybe-missed', 'total-mismatch', 'same-source']);
@@ -131,13 +131,28 @@ class Votes {
     return votes[0]!.votes > (rival?.votes ?? 0) ? votes[0]!.item : null;
   }
 
-  /** True if a fourth reading was necessary, and three of the four give this value. */
-  outvoted(column: SchemaColumn, value: string, readings: Answer[]): boolean {
-    return readings.length > 3 && readings.filter(reading => reading.value !== null && this.same(column, reading.value, value)).length > 2;
-  }
   /** True if something other than a reading of the model proves a value: the text of OCR or the sums. */
   backed(column: SchemaColumn, value: string, lines: Line[]): boolean {
     return this.count(column, value, this.printed) > 0 || this.proof(column, value, lines) === 'proven';
+  }
+  /** True if OCR read the digit on which two dates differ, although it misread one other character of the date: "05/20/201¢" shows the day 20 and not 29. */
+  showsDigit(column: SchemaColumn, value: string, rivals: string[]): boolean {
+    if (!isDate(column)) return false;
+    const [own, ...others] = [value, ...rivals].map(text => plain(column, text));
+    if (own!.replace(/\D/g, '').length < 6 || others.some(other => other.length !== own!.length)) return false;
+    const like = (text: string, other: string): boolean => {
+      const places = [...text].flatMap((mark, at) => mark === other[at] ? [] : [at]);
+      return this.printed.some(line => line.segments.some(cell => {
+        for (let from = 0; from + text.length <= cell.text.length; from++) {
+          if (places.some(at => cell.text[from + at] !== text[at])) continue;
+          let wrong = 0;
+          for (let at = 0; at < text.length && wrong < 2; at++) if (cell.text[from + at] !== text[at]) wrong += 1;
+          if (wrong < 2) return true;
+        }
+        return false;
+      }));
+    };
+    return others.length > 0 && others.every(other => own !== other && like(own!, other) && !like(other, own!));
   }
   /** What the sums say about a total. */
   proof(column: SchemaColumn, value: string, lines: Line[]): 'proven' | 'likely' | 'other' | undefined {
@@ -224,14 +239,14 @@ function compare(columns: SchemaColumn[], readings: Map<string, Answer[]>, item:
         // Two readings can show the same wrong digit of a small or worn print. If nothing else shows the date or the total, all readings must give it.
         const unseen = !backed && own.length > 2 && own.some(reading => reading.value === null);
         const refused = !rivals.length ? unseen && (isDate(column) || isTotal(column) || lettersOf(value).length < 4)
-          : misread ? isExact(column) && !backed && !votes.outvoted(column, value, own)
+          : misread ? isExact(column) && !backed && !votes.showsDigit(column, value, rivals)
           : isTotal(column) ? !votes.settles(value, rivals, column, next)
           : isExact(column) ? isDate(column) && !backed
           // The readings chose two names. Both are names of the business, or two readings or OCR give the same answer.
           : (!backed && own.filter(reading => reading.value !== null && votes.alike(column, reading.value, value)).length < 2 && rivals.some(rival => !own.some(({ names }) => names.some(name => votes.alike(column, name, rival)))))
             // The address on the receipt shows the other one.
             || (!hasAddress(value, lines) && rivals.some(rival => hasAddress(rival, lines)));
-        if (refused) decision = { ...decision, value: undefined, agreed: false, open: misread && (isDate(column) || isTotal(column)) };
+        if (refused) decision = { ...decision, value: undefined, agreed: false };
         else lines = next;
       }
       decisions.set(column.name, decision);
@@ -300,15 +315,9 @@ export async function compareReadings(schema: TableSchema, found: (Reading | nul
       const money = columns.some(column => isNumeric(column) && isOpen(column));
       const open = columns.filter(column => isOpen(column) || (money && isNumeric(column)));
       if (open.length) {
-        const look = async (fields: SchemaColumn[], way: 1 | 2): Promise<void> => {
-          const { answers, names } = await readFields(provider, page, fields, way, { signal, onUsage });
-          for (const { name } of fields) readings.get(name)!.push({ value: answers.get(name) ?? null, names: name === vendor ? names : [] });
-          state = compare(columns, readings, item, page, second.lines, assume);
-        };
-        await look(open, 1);
-        // One digit is different, and nothing else shows the date or the total.
-        const disputed = open.filter(({ name }) => state.decisions.get(name)!.open);
-        if (disputed.length && await isClear(page)) await look(disputed, 2);
+        const { answers, names } = await readFields(provider, page, open, { signal, onUsage });
+        for (const { name } of open) readings.get(name)!.push({ value: answers.get(name) ?? null, names: name === vendor ? names : [] });
+        state = compare(columns, readings, item, page, second.lines, assume);
       }
       const { raw, lines, decisions } = state;
       // One receipt prints many numbers: of the shop, the till, the table and the sale.
