@@ -125,6 +125,7 @@ export interface Grid { x: number[]; across: Rule[]; down: Rule[]; left: number;
 
 const MOST_PAIRS = 4_000_000;
 const NEAR = 3;
+const MARGIN = 8;
 
 export function findGrids({ across, down }: PageRules): Grid[] {
   if (across.length * down.length > MOST_PAIRS) return [];
@@ -142,9 +143,16 @@ export function findGrids({ across, down }: PageRules): Grid[] {
     if (!across.length || down.length < 3) continue;
     const x: number[] = [];
     for (const at of down.map(line => line.at).sort((a, b) => a - b)) if (!x.length || at - x.at(-1)! > 4) x.push(at);
-    if (x.length < 3) continue;
     const ys = [...across.map(line => line.at), ...down.flatMap(line => [line.from, line.to])];
-    grids.push({ x, across: across.sort((a, b) => b.at - a.at), down, left: x[0]!, right: x.at(-1)!, top: Math.max(...ys), bottom: Math.min(...ys) });
+    const top = Math.max(...ys), bottom = Math.min(...ys);
+    // Marked text has a colored box of its own inside the cell. Its edges stand close to a border and are not borders.
+    const covered = x.map(at => down.filter(line => Math.abs(line.at - at) <= 4).reduce((sum, line) => sum + line.to - line.from, 0));
+    const inner = x.filter((at, index) => covered[index]! < (top - bottom) * 0.5 && x.some((other, place) => Math.abs(other - at) <= MARGIN && covered[place]! >= (top - bottom) * 0.8));
+    const isInner = (at: number): boolean => inner.some(edge => Math.abs(edge - at) <= 1);
+    const borders = x.filter(at => !inner.includes(at));
+    if (borders.length < 3) continue;
+    const kept = inner.length ? across.filter(line => !(isInner(line.from) && isInner(line.to))) : across;
+    grids.push({ x: borders, across: kept.sort((a, b) => b.at - a.at), down: down.filter(line => !isInner(line.at)), left: borders[0]!, right: borders.at(-1)!, top, bottom });
   }
   return grids.sort((a, b) => b.top - a.top);
 }
