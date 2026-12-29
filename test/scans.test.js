@@ -276,6 +276,17 @@ test('one unknown column name does not hide the other columns', async () => {
   assert.deepEqual(reasons(wrong, 'lines[0].quantity'), ['label-mismatch']);
 });
 
+test('two unknown column names do not hide four known columns', async () => {
+  const [parts, wash] = [{ quantity: '2.25', description: 'Pump seal kit', unit_price: '2.00', amount: '4.50' }, { quantity: '3', description: 'Copper pipe', unit_price: '5.00', amount: '15.00' }];
+  const answer = { ...facts, subtotal: null, tax: null, currency: null, total: '$19.50', rows: [parts, wash] };
+  const table = names => `${head}\n${names}\nK337 | Pump seal kit | 2.25 | EA | 2.00 | 4.50\nK338 | Copper pipe | 3 | FT | 5.00 | 15.00\nTotal | | | | | $19.50`;
+  const record = await one(table('Item No. | Details | Qty | U/M | Rate | Net'), answer);
+  assert.deepEqual([record.review, record.children.lines.map(line => line.quantity)], [[], [2.25, 3]]);
+  // With three known columns, two unknown names are too many.
+  const wrong = await one(table('Item No. | Details | Lot size | U/M | Rate | Net'), answer);
+  assert.ok(reasons(wrong, 'lines[0].quantity').length);
+});
+
 test('the item code in its own column is not a part of the name', async () => {
   const content = `${head}\nCode | Description | Qty | Price | Amount\nK337 | Ball bearing 6204 | 2 | 10.00 | 20.00\nK338 | Pump seal kit | 3 | 5.00 | 15.00\nTotal | | | | $35.00`;
   const record = await one(content, { ...facts, subtotal: null, tax: null, currency: null, total: '$35.00', rows: rows.map((row, at) => ({ ...row, description: ['K337 Ball bearing 6204', 'Pump seal kit'][at] })) });
