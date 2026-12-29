@@ -165,13 +165,26 @@ const PER_PIECE = /\b(?:unit|each|piece|per|one|single)\b/;
 /** A column with such a name describes the part itself. Its text can still hold a package or a maker, as in CAP_0402. */
 const GENERAL = /^(?:(?:part|item|component|product|article) )?(?:name|description|desc|value|comments?|notes?|remarks?)$/;
 const NAMING = /\b(?:name|description|desc|value)$/;
-/** The reader makes this name for a column without one. */
-const UNNAMED = /^Column \d+$/;
+/** The reader makes this name for a column without one. A number or a date is no name either. */
+const UNNAMED = /^(?:Column \d+|[\d\s.,:/%$€£¥+-]+)$/;
 /** Two of these never hold the same kind of value. */
 const APART = new Set<Look>(['reference designators', 'package codes', 'component values', 'web addresses', 'makers of parts', 'shops and distributors', 'order codes of a distributor', 'row numbers', 'units of measure']);
 
 /** "Part", "Item" or "Component name", but not "Part number". */
 const PART_NAME = /^(?:(?:part|item|component|product|article|material) ?)?(?:name|part|item|component|product|article|title|designation|description)s?$/;
+
+const anyOf = (...names: string[]): RegExp => new RegExp(`^(?:${names.join('|')})$`);
+const PART_WORD = '(?:(?:part|item|component|product|article|material) ?)?';
+const PART_WORD_ZH = '(?:商品|产品|產品|物料|存货|货品|零件|材料|器件|元件|元器件|部件|配件)?';
+/** These words can be the name of a part and its description. */
+const EITHER = ['(?:artikel|teile|material|produkt)?(?:bezeichnung|benennung)', 'denominaci[oó]n|d[eé]signation|libell[eé]|denominazione|designa[cç][aã]o|benaming|ben[aä]mning|betegnelse'];
+/** The name of a part, also in other languages. "Supplier name" and "Project name" are not among them. */
+const IS_NAME = anyOf(`${PART_WORD}(?:name|title|designation)`, `${PART_WORD_ZH}(?:名称|名稱|品名)`, '(?:部品|製品|商品)(?:名|名称)|品名|名前|(?:부품|제품|품목)?명칭|(?:부품|제품|품목|품)명',
+  '(?:наименование|название)(?: (?:товара|изделия|детали|компонента|материала))?', '(?:artikel|teile|material|produkt)?name', 'nombre|nom|nome|naam|nazwa|n[aá]zev|namn|navn', ...EITHER);
+const IS_DESCRIPTION = anyOf(`${PART_WORD}(?:description|desc)`, `${PART_WORD_ZH}描述`, 'описание(?: (?:товара|изделия|детали|компонента|материала))?', '(?:artikel|teile|material|produkt)?beschreibung',
+  'descripci[oó]n|descrizione|descri[cç][aã]o|omschrijving|opis|popis|beskrivning|beskrivelse', ...EITHER);
+const NOTE = /^(?:comments?|notes?|remarks?|info|additional info(?:rmation)?|bemerkung(?:en)?|kommentar|anmerkung(?:en)?|notas?|observaciones|remarques?|commentaires?|opmerkingen|uwagi|备注|備考|비고|примечани[ея])$/;
+const describes = (label: string): boolean => [IS_NAME, IS_DESCRIPTION].some(names => names.test(normalizeName(label)));
 
 /** Without a required target the rows cannot be used. If other targets match, a person gets the column that is most like it. */
 function fillRequired(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
@@ -179,7 +192,7 @@ function fillRequired(schema: TableSchema, table: Table, profiles: ColumnProfile
   for (const column of schema.columns) {
     if (!column.required || column.type !== 'string' || column.values || fields[column.name]!.op !== 'skip' || lookFor(column)) continue;
     const texts = profiles.filter(item => item.filled * 2 >= table.rows.length && item.distinct > 1 && item.shares.number < 0.5 && item.shares.date < 0.5 && !item.looks.some(look => APART.has(look)));
-    const names = (item: ColumnProfile): number => PART_NAME.test(normalizeName(item.label)) ? 1 : 0;
+    const names = (item: ColumnProfile): number => describes(item.label) || PART_NAME.test(normalizeName(item.label)) ? 1 : 0;
     const [best] = texts.sort((a, b) => names(b) - names(a) || b.meanWords - a.meanWords || b.maxLength - a.maxLength);
     if (best) fields[column.name] = applyColumnFacts({ ...operationFor(column, best.label), confidence: 0.3, status: 'review', why: `This target is required, and no name fits it. The column "${best.label}" could hold it.` }, column, table, profiles);
   }
@@ -195,12 +208,24 @@ function repeatsMerged(table: Table, label: string): boolean {
   return table.rows.some((row, at) => at > 0 && !isBlank(row.cells[index]) && row.cells[index] === table.rows[at - 1]!.cells[index]);
 }
 
+/** A list with levels puts the parts of an assembly one column to the right, below no name. */
+function goesOnBeside(table: Table, label: string): boolean {
+  const index = table.columns.indexOf(label);
+  if (index < 0 || !/^Column \d+$/.test(table.columns[index + 1] ?? '')) return false;
+  let beside = 0, both = 0;
+  for (const { cells } of table.rows) {
+    if (isBlank(cells[index + 1] ?? null)) continue;
+    if (isBlank(cells[index] ?? null)) beside += 1; else both += 1;
+  }
+  return beside >= 2 && both <= beside * 0.1;
+}
+
 /** Compares the answer with what the values look like. A person checks each field that this changes. */
 function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
   for (const column of schema.columns) {
     const field = fields[column.name]!;
     if (column.type !== 'string' || !SIMPLE.has(field.op) || !('source' in field) || !isCode(column) || lookFor(column) || CODE_NAME.test(normalizeName(field.source))) continue;
-    const other = profiles.find(item => item.label === field.source)?.looks.find(look => APART.has(look) && look !== 'order codes of a distributor' && look !== 'row numbers');
+    const other = profiles.find(item => item.label === field.source)?.looks.find(look => look === 'names of files' || (APART.has(look) && look !== 'order codes of a distributor' && look !== 'row numbers'));
     // "Pattern" with 0402 and 0603 is a package, and no part number.
     if (other && !column.required) fields[column.name] = { op: 'skip', confidence: 0, status: 'review', why: `The values of the column "${field.source}" look like ${other}.` };
   }
@@ -247,6 +272,7 @@ function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[]
       if (numbered && column.type !== 'string' && !column.required) { drop('A column has no name, and each row has another whole number. This can be a number of the row.'); continue; }
       doubt('This column has no name.', 0.8);
     }
+    if (goesOnBeside(table, profile.label)) doubt('The column beside it has no name, and it holds values in rows where this one is empty. The list can have levels.');
     const told = normalizeName(`${column.name} ${column.description ?? ''}`);
     if (column.type !== 'string' && MONEY.test(told) && repeatsMerged(table, profile.label)) doubt('Merged cells were repeated on each row, so a sum can count an amount twice.', 0.8);
     if (profile.product && PRICE.test(told) && PER_PIECE.test(told)) doubt(`The values are "${profile.product[0]}" times "${profile.product[1]}", so they can be totals.`);
@@ -288,6 +314,24 @@ function limitShared(schema: TableSchema, profiles: ColumnProfile[], fields: Map
   }
 }
 
+/** "Notes" is taken for the description and "Component name" is free, or its own use is in doubt: a person tells which one it is. */
+function compareNames(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  const settled = new Set(Object.values(fields).filter(field => field.status === 'ok').flatMap(sourcesOf));
+  for (const column of schema.columns) {
+    const field = fields[column.name]!;
+    if (field.status !== 'ok' || !('source' in field) || !describes(column.name) || [column.name, ...(column.aliases ?? [])].some(name => similarity(name, field.source) >= 0.95)) continue;
+    const kinds = [IS_NAME, IS_DESCRIPTION].filter(kind => kind.test(normalizeName(column.name)));
+    const fit = (label: string): number => kinds.some(kind => kind.test(normalizeName(label))) ? 3 : describes(label) ? 2 : NOTE.test(normalizeName(label)) ? 0 : 1;
+    const own = fit(field.source);
+    const rival = profiles.find(item => fit(item.label) > own && (describes(item.label) || PART_NAME.test(normalizeName(item.label))) && !settled.has(item.label)
+      && item.filled * 2 >= table.rows.length && item.shares.number < 0.5 && !item.looks.some(look => APART.has(look)));
+    if (!rival) continue;
+    field.confidence = Math.min(field.confidence ?? 0, 0.6);
+    field.status = 'review';
+    field.why = `${field.why ?? ''} The name of the column "${rival.label}" fits this target better.`.trim();
+  }
+}
+
 export async function suggestByModel(schema: TableSchema, table: Table, profiles: ColumnProfile[], rules: Mapping, { provider, share, signal }: { provider: ModelProvider; share: Exclude<Share, 'nothing'>; signal?: AbortSignal }): Promise<Mapping> {
   const { output } = await ask<{ fields: Entry[] }>(provider, { ...mappingRequest(schema, table, profiles, share), signal });
   const labels = new Map(profiles.map((profile, index) => [`c${index + 1}`, profile.label]));
@@ -313,5 +357,6 @@ export async function suggestByModel(schema: TableSchema, table: Table, profiles
   checkLooks(schema, table, profiles, fields);
   fillRequired(schema, table, profiles, fields);
   limitShared(schema, profiles, fields);
+  compareNames(schema, table, profiles, fields);
   return { version: 1, schema: schema.name, engine: provider.name, fields };
 }

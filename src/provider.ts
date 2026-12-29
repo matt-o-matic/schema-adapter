@@ -88,13 +88,25 @@ export function maskedLabel(label: string, sectionColumn: string | undefined, ot
   return label !== sectionColumn || hasOnlyKnownWords(label, new Set(others.flatMap(name => normalizeName(name).split(' ')))) ? label : 'Section';
 }
 
+/** "Main board Footprint" next to "Main board Value" is "Footprint": the shared words are the title of a group of columns. */
+function withoutGroup(label: string, index: number, labels: string[]): string {
+  const words = label.split(' ');
+  const shared = [labels[index - 1], labels[index + 1]].map(other => {
+    const others = other?.split(' ') ?? [];
+    let same = 0;
+    while (same < words.length - 1 && words[same] === others[same]) same += 1;
+    return same;
+  });
+  return words.slice(Math.max(...shared)).join(' ');
+}
+
 /**
  * The column names that a masked request can show if the header row could be data. If most of the
  * names read like names of columns, their common words go out and the rest is masked. Else all of it is masked.
  */
 export function maskedHeader(labels: string[], schemaNames: string[]): string[] {
   const known = new Set(schemaNames.flatMap(name => normalizeName(name).split(' ')));
-  const words = labels.filter(label => /\p{L}/u.test(label));
+  const words = labels.map(withoutGroup).filter(label => /\p{L}/u.test(label));
   const names = words.filter(label => readsLikeColumnName(label) || hasOnlyKnownWords(label.replace(/\p{N}+/gu, ' '), known));
   const isHeader = names.length >= 3 && names.length * 2 >= words.length;
   return labels.map(label => isHeader ? hideOtherWords(label, known, maskValue) : maskValue(label));

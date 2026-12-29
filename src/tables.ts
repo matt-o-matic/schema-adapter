@@ -202,6 +202,22 @@ function afterForm(lines: Line[], start: number, raw: RawTable): number {
   return start;
 }
 
+/**
+ * The line with a full row of column names below a few lines with little in them, such as a caption, a
+ * legend, or the labels of groups. Null if there is none, or if the lines above are a table of their own.
+ */
+function namesBelow(lines: Line[], start: number, end: number, raw: RawTable): number | null {
+  let widestLine = 0;
+  for (let at = start; at < lines.length - 1 && at <= start + FORM_LINES; at++) {
+    const { cells } = lines[at]!;
+    const filled = countFilled(cells);
+    if (at > start && widestLine > 1 && isApart(raw, lines[at - 1]!, lines[at]!)) return null;
+    if (at >= end && filled >= 4 && filled >= widestLine * 2 && couldBeNames(cells) && readLikeNames(cells)) return at;
+    widestLine = Math.max(widestLine, filled);
+  }
+  return null;
+}
+
 export type HeaderRows = Record<string, number | 'none'>;
 
 function findHeader(lines: Line[], raw: RawTable, forced: number | 'none' | undefined): { titles: string[]; header: Line[]; body: Line[]; headerless: boolean } {
@@ -234,6 +250,11 @@ function findHeader(lines: Line[], raw: RawTable, forced: number | 'none' | unde
     const soFar = header.at(-1)!.cells.map((_, column) => header.map(line => line.cells[column]).find(cell => !isBlank(cell)) ?? null);
     if (!completesHeader(soFar, next.cells, header.some(merged))) break;
     header.push(next);
+  }
+  const below = namesBelow(lines, start, start + header.length, raw);
+  if (below !== null) {
+    for (; start < below; start++) titles.push(lines[start]!.cells.map(text).filter(Boolean).join(' '));
+    return { titles, header: [lines[below]!], body: lines.slice(below + 1), headerless: false };
   }
   return { titles, header, body: rest.slice(header.length), headerless: false };
 }
@@ -466,6 +487,16 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
   let names = header.map(line => line.cells);
   let bodyStart = lines.length - body.length;
   let lastFull = -1;
+  /** True for names of the table in other columns. That is another header, also right below a row with values. */
+  const movesNames = (cells: Cell[]): boolean => {
+    let shared = 0, moved = 0;
+    cells.forEach((cell, column) => {
+      if (typeof cell !== 'string' || isBlank(cell) || !names.some(row => row.includes(cell))) return;
+      shared += 1;
+      if (!names.some(row => row[column] === cell)) moved += 1;
+    });
+    return shared >= 3 && moved >= 2 && readLikeNames(cells);
+  };
   const starts = [0];
   const unsure = new Map<number, string>(); // by part
   for (let index = bodyStart; index < lines.length - 1; index++) {
@@ -473,7 +504,7 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
     const { cells, rawIndex } = lines[index]!;
     const full = lastFull;
     lastFull = index;
-    if (full < bodyStart || !startsBlock(raw, lines[index - 1]!, lines[index]!) || gap(index + 1) || !couldBeNames(cells)) continue;
+    if (full < bodyStart || !(startsBlock(raw, lines[index - 1]!, lines[index]!) || movesNames(cells)) || gap(index + 1) || !couldBeNames(cells)) continue;
     if (cells.every((cell, column) => isBlank(cell) || names.some(row => nameKey(row[column]) === nameKey(cell)))) continue;
     const below: Cell[][] = [];
     for (let next = index + 1; next < lines.length && next <= index + NEARBY && !gap(next); next++) below.push(lines[next]!.cells);

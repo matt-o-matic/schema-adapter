@@ -67,6 +67,9 @@ export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, ta
   if (profile && profile.errors >= 5 && profile.errors * 2 > profile.filled && !column.required) {
     return { op: 'skip', confidence: 0, status: 'review', why: `${profile.errors} of ${profile.filled} cells in the column "${profile.label}" hold an error of the spreadsheet program, so this target stays empty. Save the file again in a spreadsheet program, or choose the column by hand.` };
   }
+  if (profile && (field.op === 'number' || field.op === 'integer') && profile.filled >= 5 && profile.shares.number < 0.5 && !column.required) {
+    return { op: 'skip', confidence: 0, status: 'review', why: `Only ${Math.round(profile.shares.number * profile.filled)} of ${profile.filled} cells in the column "${profile.label}" are numbers. Each other row would be set aside, so this target stays empty.` };
+  }
   if (field.op === 'sum') {
     const { sources } = field;
     const parts = profiles.filter(item => sources.includes(item.label));

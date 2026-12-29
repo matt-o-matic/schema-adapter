@@ -7,7 +7,7 @@ import type { Cell, SchemaColumn, Table } from './types.js';
 
 export const LOOKS = [
   'reference designators', 'package codes', 'component values', 'web addresses', 'makers of parts',
-  'shops and distributors', 'order codes of a distributor', 'row numbers', 'units of measure'
+  'shops and distributors', 'order codes of a distributor', 'row numbers', 'units of measure', 'names of files'
 ] as const;
 export type Look = typeof LOOKS[number];
 
@@ -23,6 +23,8 @@ const BOARD_PARTS = new Set(['R', 'C', 'L', 'D', 'Q', 'U', 'IC', 'J', 'JP', 'CN'
 const CHIP_SIZE = /(?:^[A-Z]{0,6}|[^A-Z0-9][A-Z]{0,4})(?:01005|0201|0402|0603|0805|1206|1210|1806|1808|1812|2010|2220|2512|3216|3528|6032|7343)[A-Z]?(?:$|[^A-Z0-9])/i;
 const CHIP_NUMBER = /^0?(?:1005|201|402|603|805|1206|1210|1806|1808|1812|2010|2220|2512)$/;
 const CASE_NAME = /(?:^|[^A-Z])(?:[A-Z]{0,2}(?:SOT|SOIC|SSOP|SOP|SON|QFN|DFN|QFP|BGA|DIP|SIP|LGA|DPAK|D2PAK)|WLCSP|SOD|SOJ|PLCC|SM[ABC]|CASE)[-_ ]?\d|(?:^|[^A-Z])(?:SM[ABC]|DPAK|D2PAK|THT|SMD|SMT|PINHEADER|PINHD)(?:$|[^A-Z])/i;
+/** The names of IPC-7351 for a land pattern, such as RESC1608X55 and SOIC127P600X175-8. */
+const LAND_PATTERN = /(?:^|[^A-Z])(?:(?:RES|CAP|IND|LED|DIO|FUS|OSC|XTAL|BEAD)[A-Z]{0,4}\d{4,8}X\d|[A-Z]{2,5}\d{2,3}P\d{3,5}X\d)/i;
 /** Two letters can be a word, so these must be capitals next to the number. */
 const SHORT_CASE_NAME = /(?:^|[^A-Za-z])(?:DO|TO|SC|HC|SO)[-_]?\d/;
 const COMPONENT_VALUE = /^[<±~]?\d+(?:[.,]\d+)?\s?(?:(?:[pnuµμm]|Meg|[kKMG])\s?(?:F|H|Hz|Ω|Ω|ohms?|R|V|A|W)?|(?:Hz|Ω|Ω|ohms?|R|V|A|W)|[pnuµμkKMRrV]\d{1,2})(?![A-Za-z0-9])/;
@@ -30,6 +32,7 @@ const COMPONENT_VALUE = /^[<±~]?\d+(?:[.,]\d+)?\s?(?:(?:[pnuµμm]|Meg|[kKMG])\
 const SURE_VALUE = /^[<±~]?\d+(?:[.,]\d+)?\s?(?:[pnuµμ]|[pnuµμmkKM]?(?:F|H|Hz|Ω|Ω|ohms?)|[kK]|R)(?![A-Za-z0-9])|^\d+[pnuµμkKRr]\d{1,2}$/;
 const DATE_OR_YEAR = /^\d{1,4}[-/.](?:\d{1,2}|[A-Za-z]{3,9})(?:[-/.]\d{2,4})?(?:$|[T ])/;
 const WEB_ADDRESS = /^(?:https?:\/\/|www\.)\S|^[a-z0-9-]+(?:\.[a-z0-9-]+){1,3}\/\S/i;
+const FILE_NAME = /[^\s.]\.(?:stl|step|stp|igs|iges|3mf|obj|amf|dxf|dwg|dwf|pdf|svg|png|jpe?g|gif|webp|tiff?|bmp|eps|psd|sldprt|sldasm|slddrw|ipt|iam|idw|prt|asm|drw|catpart|catproduct|f3d|fcstd|scad|skp|3dm|x_t|gcode|gbr|brd|sch|lbr|kicad_\w{3}|docx?|xlsx?|pptx?|csv|txt|zip|rar|7z|html?|json|xml|mp[34]|mov)$/i;
 /** Digi-Key, LCSC, Mouser, Amazon and McMaster-Carr number their articles in their own way. */
 const ORDER_CODE = /-(?:ND|TR-ND|CT-ND|DKR-ND)$|^C[1-9]\d{3,8}$|^\d{2,3}-[A-Z0-9][A-Z0-9./+#-]{3,}$|^B0[A-Z0-9]{8}$|^\d{4,5}[A-Z]\d{1,4}$/i;
 const UNIT = /^(?:pcs?|pieces?|ea|each|nos|units?|sets?|pairs?|rolls?|reels?|box(?:es)?|packs?|bags?|sheets?|m|mm|cm|ft|feet|in|inch(?:es)?|yd|kg|g|lbs?|oz|l|ml|gal|m2|m3|sqm|stk|stück|st|szt|ks|pz|un|uds?|个|只|件|套|条|張|张|個|台|卷)\.?$/iu;
@@ -119,11 +122,12 @@ export function looksOf(distinct: Map<Cell, number>, inOrder: Cell[]): Look[] {
   if (!values.some(value => /\p{L}/u.test(value))) return [];
   if (holdsDesignators(values, rows)) return ['reference designators'];
   if (share(values, value => WEB_ADDRESS.test(value)) >= 0.5) return ['web addresses'];
+  if (share(values, value => FILE_NAME.test(value)) >= 0.5) return ['names of files'];
   const found: Look[] = [];
   const short = values.filter(value => wordsIn(value) <= 3);
   if (short.length < values.length * 0.5 || share(values, value => DATE_OR_YEAR.test(value)) >= 0.3) return found;
   if (share(values, value => UNIT.test(value)) >= 0.7) found.push('units of measure');
-  else if ((rows < 10 || rows >= values.length * 1.2 || share(values, value => CASE_NAME.test(value)) >= 0.5) && share(values, value => value.length <= 120 && wordsIn(value) <= 3 && (CHIP_SIZE.test(value) || CASE_NAME.test(value) || SHORT_CASE_NAME.test(value))) >= 0.4) found.push('package codes');
+  else if ((rows < 10 || rows >= values.length * 1.2 || share(values, value => CASE_NAME.test(value) || LAND_PATTERN.test(value)) >= 0.5) && share(values, value => value.length <= 120 && wordsIn(value) <= 3 && (CHIP_SIZE.test(value) || CASE_NAME.test(value) || SHORT_CASE_NAME.test(value) || LAND_PATTERN.test(value))) >= 0.4) found.push('package codes');
   else if (share(values, value => ORDER_CODE.test(value)) >= 0.5 && share(values, value => /[A-Za-z]/.test(value)) >= 0.3) found.push('order codes of a distributor');
   else if (share(values, value => COMPONENT_VALUE.test(value)) >= 0.3 && share(values, value => SURE_VALUE.test(value)) >= 0.1) found.push('component values');
   else {

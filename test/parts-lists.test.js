@@ -24,6 +24,66 @@ test('a form above the names of the columns is not the header', () => {
   assert.equal(sheet([['Part:', 'Quantity:', 'Unit:'], ['Kettle', 2, 'pcs'], ['Ladder', 1, 'pcs']])[0].headerRow, 1);
 });
 
+test('a full row of names below a caption, a legend or labels of groups is the header', () => {
+  const names = ['Item', 'Designator', 'Quantity', 'Part number', 'Description', 'Manufacturer', 'Value', 'Footprint'];
+  const data = [[1, 'C1, C2', 2, 'KT-104', 'Capacitor 100nF', 'Kettle Works', '100n', '0603'], [2, 'R1', 1, 'KT-222', 'Resistor 10k', 'Kettle Works', '10k', '0402'], [3, 'U1', 1, 'KT-900', 'Lamp driver', 'Lantern Parts', null, 'SOT-23']];
+  const header = (above, merges) => { const [found] = sheet([...above, names, ...data], merges); return [found.headerRow, found.headerSuspect, found.rows.length, found.columns[1]]; };
+  const blank = Array(8).fill(null);
+  const caption = [['Board: Lantern', null, null, 'Revision: 1', null, null, null, null], ['File: lantern_v1', null, null, 'Set: 1', 'Date: 4 March', null, null, null]];
+  assert.deepEqual(header(caption, [[0, 0, 2], [1, 0, 2]]), [3, false, 3, 'Designator']);
+  const totals = [['Lantern', ...Array(7).fill(null)], ['Total for 3 sets', 174.87, null, null, null, 'Per set', 37.91, null]];
+  assert.deepEqual(header(totals), [3, false, 3, 'Designator']);
+  const legend = [[null, null, 'Parts list', ...Array(5).fill(null)], [null, null, 'Lantern board', ...Array(5).fill(null)], blank, [null, null, null, '= Not placed', ...Array(4).fill(null)], blank];
+  assert.deepEqual(header(legend), [6, false, 3, 'Designator']);
+  const groups = [[null, 'Parts to buy', null, 'Project', null, null, null, null], [null, 'Identification', null, null, null, null, 'Customer', 'Pieces']];
+  assert.deepEqual(header(groups, [[0, 1, 2], [1, 1, 5]]), [3, false, 3, 'Designator']);
+  // A small table that stands apart is not a caption, and a row of names with as many cells above it stays data.
+  const apart = sheet([['Board', 'Count', 'Cost', ...Array(5).fill(null)], ['Lantern', 10, 110, ...Array(5).fill(null)], blank, names, ...data]);
+  assert.ok(apart.some(found => found.rows.some(({ cells }) => cells[0] === 'Lantern' && cells[1] === 10)));
+  assert.equal(sheet([names, ...data, ['Item', 'Reference', 'Quantity', 'Value', 'Description', 'Supplier', 'Price', 'Unit']])[0].headerRow, 1);
+});
+
+test('a second list with the same names in other columns is a table of its own', () => {
+  const rows = [
+    ['Part number', 'Description', 'Price', 'Pieces', 'Shop', 'Link'],
+    ['KT-1', 'Motor', 34, 1, 'Lantern shop', 'https://example.com/1'], ['KT-2', 'Rod', 7, 2, 'Lantern shop', 'https://example.com/2'],
+    ['Lantern stand', null, null, null, null, null], ['Total for the stand', 180.37, null, null, null, null],
+    ['Part number', 'Description', 'Pieces', 'Shop', 'Link', 'Price'],
+    ['KT-7', 'Plate', 3, 'Kettle shop', 'https://example.com/7', 12], ['KT-8', 'Bolt', 8, 'Kettle shop', 'https://example.com/8', 1]
+  ];
+  assert.deepEqual(sheet(rows).map(found => [found.columns.slice(2), found.rows.length]), [[rows[0].slice(2), 4], [rows[5].slice(2), 2]]);
+  // The same names in the same columns only repeat the header.
+  assert.equal(sheet([...rows.slice(0, 5), rows[0], ...rows.slice(1, 3)]).length, 1);
+  // Words in another order are not names of columns.
+  const turns = ['North', 'East', 'South', 'West'];
+  assert.equal(sheet([0, 1, 2, 3, 1, 2].map(by => [...turns.slice(by), ...turns.slice(0, by)])).length, 1);
+});
+
+test('a column of texts stays out of an optional number, so that it does not stop each row', async () => {
+  const rows = [['1', 'Lamp', 'FREE'], ['2', 'Rod', 'Kettle shop - $3.33'], ['1', 'Plate', 'on hand'], ['4', 'Bolt', '0.10'], ['1', 'Cap', 'on hand']];
+  const price = async (required, list) => {
+    const schema = { name: 'parts', columns: [{ name: 'quantity', type: 'number' }, { name: 'unit_price', type: 'number', required }] };
+    return (await suggestMapping({ schema, table: table(['Pieces', 'Part', 'Cost'], list), provider: fake([answer('quantity', 'c1'), answer('unit_price', 'c3')]) })).fields.unit_price;
+  };
+  const left = await price(false, rows);
+  assert.deepEqual([left.op, left.status], ['skip', 'review']);
+  assert.match(left.why, /Only 1 of 5 cells in the column "Cost" are numbers/);
+  assert.equal((await price(true, rows)).source, 'Cost');
+  assert.equal((await price(false, rows.map(([a, b, c], index) => [a, b, index < 3 ? '$1.50' : c]))).source, 'Cost');
+});
+
+test('names under the title of a group show their common words in a masked request', async () => {
+  const groups = ['Kettle set', null, null, null, 'Lantern shop', null, 'Ladder shop', null];
+  const rows = [groups, ['Refs', 'Value', 'Footprint', 'Qty', 'Unit price', 'Order code', 'Unit price', 'Order code'], ['C1', '100n', 'RESC1608X55', 2, 0.5, 'KT-1', 0.6, 'L1'], ['R1', '10k', 'CAPC1005X30', 1, 0.2, 'KT-2', 0.3, 'L2'], ['R2', '22k', 'SOIC127P600X175-8', 1, 0.3, 'KT-3', 0.2, 'L3']];
+  const [found] = sheet(rows, [[0, 0, 3], [0, 4, 5], [0, 6, 7]]);
+  assert.deepEqual([found.headerSuspect, found.columns[2]], [true, 'Kettle set Footprint']);
+  let sent;
+  const provider = { name: 'fake', async complete(request) { sent = JSON.parse(request.input).source.columns; return { output: { fields: [] } }; } };
+  await suggestMapping({ schema: { name: 'parts', columns: [{ name: 'package', type: 'string' }, { name: 'quantity', type: 'number' }] }, table: found, provider });
+  assert.deepEqual(sent.map(column => column.name).slice(0, 4), ['Aaaaaa aaa Refs', 'Aaaaaa aaa Value', 'Aaaaaa aaa Footprint', 'Aaaaaa aaa Qty']);
+  assert.deepEqual(sent[2].looks, ['package codes']);
+});
+
 test('a title or a section label that starts in the second column is not a name', () => {
   const names = [null, 'Reference Designator', 'Requested Quantity 1', 'Manufacturer Name', 'Description', 'Accept Substitutes?'];
   const [first] = sheet([
@@ -52,6 +112,8 @@ test('a column without a name and an amount from merged cells go to a person', a
   const of = async (columns, notes) => { const { fields } = await suggestMapping({ schema, table: table(columns, rows, { notes }), provider: fake([answer('quantity', 'c2'), answer('total_price', 'c3')]) }); return [fields.quantity.status, fields.total_price.status]; };
   assert.deepEqual(await of(['Part', 'Pieces', 'Sum'], []), ['ok', 'ok']);
   assert.deepEqual(await of(['Part', 'Column 2', 'Sum'], []), ['review', 'ok']);
+  // A number is no name either.
+  assert.deepEqual(await of(['Part', 'Pieces', '37.91'], []), ['ok', 'review']);
   assert.deepEqual(await of(['Part', 'Pieces', 'Sum'], ['Cells that are merged down a column were repeated on each row that they cover.']), ['ok', 'review']);
 });
 
