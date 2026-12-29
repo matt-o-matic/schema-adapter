@@ -86,8 +86,38 @@ function numberCell(source, style, date1904) {
 
 const columnNumber = letters => [...letters].reduce((index, letter) => index * 26 + letter.charCodeAt(0) - 64, 0) - 1;
 
-/** Returns { rows, rowNumbers, merges, mergedDown, unreadable } or null for a sheet with no cells. `budget.cells` is shared by all sheets. */
-export function readWorksheet(xml, { shared, styles, date1904, limits, budget, fail }) {
+const columnName = index => (index >= 26 ? columnName(Math.floor(index / 26) - 1) : '') + String.fromCharCode(65 + index % 26);
+/** Column XFD, the last one that a sheet can have. */
+const LAST_COLUMN = 16_383;
+const LONGEST_COPY = 32;
+const isEmpty = value => value === null || value === undefined || (typeof value === 'string' && !value.trim());
+
+/**
+ * A row that somebody filled to the right by mistake repeats the same few cells up to the last column
+ * of the sheet. Returns how many cells repeat and where the copies start, or null if the cells past
+ * the limit hold anything else.
+ */
+function copiesToTheEnd(cells, beyond, limit) {
+  if (beyond.size * LONGEST_COPY < LAST_COLUMN + 1 - limit) return null;
+  const at = index => { const value = index < limit ? cells[index] : beyond.get(index); return isEmpty(value) ? null : value; };
+  for (let size = 1; size <= Math.min(LONGEST_COPY, limit); size++) {
+    let column = limit;
+    while (column <= LAST_COLUMN && at(column) === at(column - size)) column += 1;
+    if (column <= LAST_COLUMN) continue;
+    let start = limit;
+    while (start > size && at(start - 1) === at(start - 1 - size)) start -= 1;
+    return { size, start };
+  }
+  return null;
+}
+
+/**
+ * Returns { rows, rowNumbers, merges, mergedDown, unreadable } or null for a sheet with no cells. `budget.cells` is shared by all sheets.
+ * Empty cells do not count for the limit of columns. Copies up to the last column are left out only if the caller gives
+ * a list for `notes`, so that the user reads about it.
+ */
+export function readWorksheet(xml, { shared, styles, date1904, limits, budget, fail, notes }) {
+  const tooWide = () => fail('LIMIT_EXCEEDED', `The worksheet has more than ${limits.maxColumns} columns.`);
   const grid = [];
   const rowNumbers = [];
   let width = 0;
@@ -99,13 +129,13 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
     lastNumber = number;
     if (!rowMatch[2]) continue;
     const cells = [];
+    const beyond = new Map();
     let next = 0;
     for (const match of rowMatch[2].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gu)) {
       const attributes = match[1];
       const body = match[2] ?? '';
       const letters = /(?:^|\s)r=["']([A-Z]+)\d+["']/u.exec(attributes)?.[1];
       const column = letters ? columnNumber(letters) : next;
-      if (column >= limits.maxColumns) fail('LIMIT_EXCEEDED', `The worksheet has more than ${limits.maxColumns} columns.`);
       next = column + 1;
       if (!body) continue;
       if (++budget.cells > limits.maxCells) fail('LIMIT_EXCEEDED', `The workbook has more than ${limits.maxCells} cells.`);
@@ -122,8 +152,19 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
       else if (type === 'n') value = numberCell(cached.trim(), styles.get(Number(/(?:^|\s)s=["'](\d+)["']/u.exec(attributes)?.[1])), date1904);
       else if (type === 'd') value = cached.replace(/T00:00:00(?:\.0+)?Z?$/, '');
       else value = cached;
+      if (column >= limits.maxColumns) {
+        if (isEmpty(value)) continue;
+        if (!notes || column > LAST_COLUMN) tooWide();
+        beyond.set(column, value);
+        continue;
+      }
       while (cells.length < column) cells.push(null);
       cells[column] = value === '' ? null : value;
+    }
+    if (beyond.size) {
+      const copies = copiesToTheEnd(cells, beyond, limits.maxColumns) ?? tooWide();
+      cells.length = Math.min(cells.length, copies.start);
+      notes.push(`Row ${number} repeats the same ${copies.size === 1 ? 'cell' : `${copies.size} cells`} up to the last column of the sheet. The copies from column ${columnName(copies.start)} on were left out.`);
     }
     if (!cells.length) continue;
     width = Math.max(width, cells.length);

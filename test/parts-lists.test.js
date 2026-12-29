@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { suggestMapping } from '@matt-o-matic/schema-adapter';
+import { readDocument, suggestMapping } from '@matt-o-matic/schema-adapter';
 import { buildTables } from '../dist/tables.js';
 import { profileTable } from '../dist/profile.js';
-import { table } from './helpers.js';
+import { readWorksheet } from '../dist/convert/xlsx.js';
+import { table, workbook } from './helpers.js';
 
 const sheet = (rows, merges = []) => buildTables([{ kind: 'sheet', heading: 'Sheet1', sheet: 'Sheet1', rows, merges: merges.map(([rowIndex, from, to]) => ({ rowIndex, from, to })) }]).tables;
 const answer = (target, source) => ({ target, why: 'ok', op: 'number', source, sources: null, part: null, order: null, separator: null, value: null, value_map: null, confidence: 0.95 });
@@ -78,7 +79,7 @@ test('names under the title of a group show their common words in a masked reque
   const [found] = sheet(rows, [[0, 0, 3], [0, 4, 5], [0, 6, 7]]);
   assert.deepEqual([found.headerSuspect, found.columns[2]], [true, 'Kettle set Footprint']);
   let sent;
-  const provider = { name: 'fake', async complete(request) { sent = JSON.parse(request.input).source.columns; return { output: { fields: [] } }; } };
+  const provider = { name: 'fake', async complete(request) { sent ??= JSON.parse(request.input).source.columns; return { output: { fields: [] } }; } };
   await suggestMapping({ schema: { name: 'parts', columns: [{ name: 'package', type: 'string' }, { name: 'quantity', type: 'number' }] }, table: found, provider });
   assert.deepEqual(sent.map(column => column.name).slice(0, 4), ['Aaaaaa aaa Refs', 'Aaaaaa aaa Value', 'Aaaaaa aaa Footprint', 'Aaaaaa aaa Qty']);
   assert.deepEqual(sent[2].looks, ['package codes']);
@@ -119,4 +120,31 @@ test('a column without a name and an amount from merged cells go to a person', a
 
 test('designators with the mark of their board are known', () => {
   assert.deepEqual(profileTable(table(['x', 'y'], [['main_C18/main_C19', 'a'], ['main_R6/main_R18', 'b'], ['top_U7', 'c'], ['top_C2', 'd']]))[0].looks, ['reference designators']);
+});
+
+test('empty cells at the right side do not count for the limit of columns, and values do', async () => {
+  const names = ['Part', 'Pcs', 'Note'];
+  const wide = (last, value) => [...Array(last - names.length).fill({ xml: '<c r="REF" s="1"/>' }), value];
+  const read = value => readDocument({ bytes: workbook({ List: [[...names, ...wide(1500, value)], ['Lamp holder', 2, 'hall', ...wide(1500, value)], ['Kettle lid', 5, 'steel']] }), fileName: 'list.xlsx' });
+  for (const empty of [{ xml: '<c r="REF" s="1"/>' }, { xml: '<c r="REF" t="inlineStr"><is><t> </t></is></c>' }]) {
+    const [found] = (await read(empty)).tables;
+    assert.deepEqual([found.columns, found.rows.length], [names, 2]);
+  }
+  await assert.rejects(read('oak'), { code: 'LIMIT_EXCEEDED' });
+});
+
+test('a row filled to the last column of the sheet keeps one copy, with a note', () => {
+  const limits = { maxColumns: 512, maxCells: 100_000, maxRows: 100 };
+  const letters = index => (index >= 26 ? letters(Math.floor(index / 26) - 1) : '') + String.fromCharCode(65 + (index % 26));
+  const read = (rows, notes) => readWorksheet(`<worksheet><sheetData>${rows.map((cells, r) => `<row r="${r + 1}">${cells.map((value, c) => value === null ? '' : `<c r="${letters(c)}${r + 1}" t="str"><v>${value}</v></c>`).join('')}</row>`).join('')}</sheetData></worksheet>`,
+    { shared: [], styles: new Map(), date1904: false, limits, budget: { cells: 0, rows: 0 }, fail: code => { throw new Error(code); }, notes });
+  const filled = (length, change = {}) => Object.assign(Array.from({ length }, (_, index) => index < 2 ? ['Kettle', '7'][index] : ['Lamp', '2', null, 'oak'][(index - 2) % 4]), change);
+  const notes = [];
+  const { rows } = read([['Part', 'Pcs'], filled(16_384), ['Ladder', '1']], notes);
+  assert.deepEqual(rows, [['Part', 'Pcs', null, null, null, null], ['Kettle', '7', 'Lamp', '2', null, 'oak'], ['Ladder', '1', null, null, null, null]]);
+  assert.deepEqual(notes, ['Row 2 repeats the same 4 cells up to the last column of the sheet. The copies from column G on were left out.']);
+  // Another value past the limit, copies that end before the last column, and a caller that takes no notes.
+  for (const cells of [filled(16_384, { 9000: 'maple' }), filled(900), filled(16_390)]) assert.throws(() => read([['Part'], cells], []), /LIMIT_EXCEEDED/);
+  assert.throws(() => read([['Part'], filled(16_384)]), /LIMIT_EXCEEDED/);
+  assert.deepEqual(read([filled(500)], []).rows, [filled(500)]);
 });
