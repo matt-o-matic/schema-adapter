@@ -7,8 +7,9 @@ export interface OpenAIOptions {
   apiKey: string;
   model?: string;
   baseUrl?: string;
-  /** Time for one request. */
+  /** Time for one request. The default is 10 minutes, because a model that thinks more needs more time. */
   timeoutMs?: number;
+  /** How much the model thinks before it answers. The default is 'high'. Pass '' for a model that does not take this setting. */
   reasoningEffort?: string;
   /** Replaces the global fetch, for a proxy or a test. */
   fetch?: typeof fetch;
@@ -16,7 +17,7 @@ export interface OpenAIOptions {
 
 const base64 = (data: Uint8Array): string => Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('base64');
 
-export function openai({ apiKey, model = 'gpt-6-luna', baseUrl = 'https://api.openai.com/v1', timeoutMs = 120_000, reasoningEffort, fetch: send = globalThis.fetch }: OpenAIOptions): ModelProvider {
+export function openai({ apiKey, model = 'gpt-6-luna', baseUrl = 'https://api.openai.com/v1', timeoutMs = 600_000, reasoningEffort = 'high', fetch: send = globalThis.fetch }: OpenAIOptions): ModelProvider {
   if (typeof apiKey !== 'string' || !apiKey.trim()) throw new AdapterError('INVALID_INPUT', 'openai() needs an apiKey.');
   return {
     name: model,

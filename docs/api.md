@@ -186,6 +186,7 @@ The library does not retry. Put retries, logs and spending limits in your provid
 ### `openai({ apiKey, model?, baseUrl?, timeoutMs?, reasoningEffort?, fetch? })`
 
 From `@matt-o-matic/schema-adapter/openai`. It uses the Responses API with `store: false`. It never reads a key from the environment.
+`reasoningEffort` is `'high'` by default, because a right answer matters more than a fast one. Pass `''` for a model that does not take this setting. `timeoutMs` is 10 minutes for one request.
 
 `share` is `'nothing'`, `'masked'` (the default) or `'raw'`. It applies to `suggestMapping` and `proposeSchema`.
 
