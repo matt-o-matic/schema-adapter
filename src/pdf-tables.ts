@@ -501,7 +501,8 @@ function undrawnBorders(grid: Grid, inside: Fragment[]): { at: number; top: numb
       if (each) return each.map(at => ({ at, top: from ? (all[from - 1]!.y + all[from]!.y + all[from]!.h) / 2 : grid.top }));
     }
     if (lines.length < 5) return [];
-    if (first < 0 || first > 3 || all.slice(0, first).some(line => line.segments.length > 1) || lines.filter(line => line.segments.length >= 3).length < lines.length * 0.8) return twoColumns(grid, all);
+    // A text over several texts with numbers is the name of one column. Over other names it is the label of a group.
+    if (first < 0 || first > 3 || (first > 0 && lines[0]!.segments.some(({ text }) => VALUE.test(text))) || all.slice(0, first).some(line => line.segments.length > 1) || lines.filter(line => line.segments.length >= 3).length < lines.length * 0.8) return twoColumns(grid, all);
     const columns = columnsFromGaps(lines);
     if (columns.length < 3 || aligned(lines, columns) < lines.length * 0.95) return [];
     const top = first ? (all[first - 1]!.y + lines[0]!.y + lines[0]!.h) / 2 : grid.top;
@@ -846,7 +847,7 @@ function withoutStrayWords(columns: Span[], lines: Line[]): Span[] {
   for (const column of columns) {
     const before = kept.at(-1), own = several.map(({ fragments }) => fragments.filter(({ x0, x1 }) => (x0 + x1) / 2 > column.x0 && (x0 + x1) / 2 < column.x1)).filter(list => list.length);
     const over = before ? single.filter(({ x0, x1 }) => x0 >= before.x0 - 1 && x0 < before.x1 && x1 > column.x0 + 1).length : 0;
-    if (before && own.length === 1 && over >= 2 && !/\d/.test(joinText(own[0]!))) before.x1 = column.x1;
+    if (before && own.length === 1 && over >= 2 && !/\d/.test(joinText(own[0]!)) && several.some(line => line.fragments.includes(own[0]![0]!) && values(line.segments.map(({ text }) => text)) > 0)) before.x1 = column.x1;
     else kept.push({ ...column });
   }
   return kept;
@@ -1365,6 +1366,19 @@ function settleHeader(rows: Row[], divided: (upper: Row, lower: Row) => boolean)
     if (next >= 0) first = later;
   }
   const above = rows.slice(0, first);
+  // The label of a group can stand in each of its columns. The names under it are not the same.
+  above.forEach((row, index) => {
+    const below = above[index + 1];
+    if (!below || row.label || row.band === undefined || below.band === undefined) return;
+    const spans = new Map(row.spans);
+    for (let from = 0; from < width; from++) {
+      let to = from;
+      while (to + 1 < width && row.cells[from] && row.cells[to + 1] === row.cells[from]) to += 1;
+      if (to > from && !spans.has(from) && new Set(below.cells.slice(from, to + 1).filter(Boolean)).size > to - from) spans.set(from, to);
+      from = to;
+    }
+    if (spans.size) row.spans = spans;
+  });
   const most = Math.max(0, ...above.map(names));
   const used = columns.filter(cells => cells.length > 1).length;
   // Lists that stand side by side repeat their names.

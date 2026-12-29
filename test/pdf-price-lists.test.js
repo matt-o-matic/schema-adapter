@@ -584,3 +584,31 @@ test('keeps the outer borders of the first part of a list for the parts under it
   const tables = await read([...xs.slice(1).map((x, index) => ['b', xs[index], 84, x - xs[index] - 1, 15, 0.7]), ...line(95, xs.map(x => x + 6), ['Ref.', 'Family', 'Article', 'Price', 'Pack']), ...ruled(xs, [100, 116, 132, 148]), ...parts[0].flatMap((row, index) => line(112 + index * 16, xs.map(x => x + 6), row)), ...part(160, parts[1]), ...part(220, parts[2])]);
   assert.deepEqual(tables.flatMap(cells).filter(row => row[3]), parts.flat());
 });
+
+test('keeps a size with a dash in one cell', async () => {
+  const xs = [50, 90, 260, 330, 400], sizes = [['251', '400'], ['401', '500'], ['501', '630'], ['631', '800'], ['801', '999'], ['1000', '1250']];
+  const [size] = await read([
+    ...ruled(xs, Array.from({ length: 8 }, (_, index) => 100 + index * 16)), ...line(112, [95, 265, 335], ['Size around the duct', 'Basic', 'Total']),
+    ...sizes.flatMap(([from, to], index) => [...line(128 + index * 16, [55, 95, 125, 142, 172, 265, 335], ['2', from, '-', to, 'mm Damper', `${index + 39},03`, `${index + 47},24`])])
+  ]);
+  assert.deepEqual(cells(size).map(row => row[1]), sizes.map(([from, to]) => `${from} - ${to} mm Damper`));
+});
+
+test('joins the label of a group with the names under it', async () => {
+  const columns = [40, 100, 160, 220, 280, 340], ys = [100, 118, 136, 152, 168, 184];
+  const [group] = await read([
+    ...ys.map((y, index) => ['l', index === 1 ? 100 : 40, y, 340, y]), ...columns.map(x => ['l', x, [160, 280].includes(x) ? 107.5 : 100, x, 184]),
+    ['t', 46, 121, 'Symbol'], ['t', 151, 107, 'Zinc', 7], ['t', 268, 107, 'Copper', 7], ...line(130, [106, 166, 226, 286], ['net', 'gross', 'net', 'gross']),
+    ...[['A-10', '5,80', '7,00', '9,80', '11,90'], ['A-20', '6,00', '7,30', '9,90', '12,00'], ['A-30', '6,40', '7,70', '9,95', '12,10']].flatMap((row, index) => line(148 + index * 16, columns.map(x => x + 6), row))
+  ]);
+  assert.deepEqual(group.columns, ['Symbol', 'Zinc net', 'Zinc gross', 'Copper net', 'Copper gross']);
+});
+
+test('keeps a name over an empty column', async () => {
+  const [empty] = await read([
+    ...line(100, [40, 68, 120, 300, 380], ['Item', '*', 'Description', 'Model', 'Price']),
+    ...[['61046', 'Chrome', 'AB35', '$223.02'], ['Tubes of standard length with a turned end'], ['61125', 'Chrome', 'AB17', '$262.96'], ['Tubes of standard length with a straight end'], ['61130', 'White', 'AB19', '$269.10'], ['61140', 'Black', 'AB21', '$271.40']]
+      .flatMap((row, index) => line(116 + index * 14, row.length === 1 ? [40] : [40, 120, 300, 380], row))
+  ]);
+  assert.deepEqual(empty.columns.slice(0, 5), ['Item', '*', 'Description', 'Model', 'Price']);
+});
