@@ -92,3 +92,48 @@ test('does not read colored bars at the edges of a page as a table', async () =>
   assert.deepEqual(rows, [...sizes.slice(0, 3), ...sizes, ...sizes.slice(0, 2), ...sizes]);
   assert.deepEqual(tables[0].columns.slice(-3), ['Size', 'Price', 'Unit']);
 });
+
+test('starts a new table where one of the names changes, and reads the names with the columns of the drawn list', async () => {
+  const xs = [54, 105, 170, 450, 520, 590], text = [66, 126, 173, 469, 532], over = [56, 113, 172, 452, 522];
+  const names = title => ['Code', 'Article number', title, 'Net 0%', 'Net 25%'];
+  const list = (top, title, rows) => [...line(top, over, names(title)), ...ruled(xs, Array.from({ length: rows.length + 1 }, (_, index) => top + 20 + index * 11)), ...rows.flatMap((row, index) => line(top + 29 + index * 11, text, row))];
+  const one = [['4713', 'P415', 'Repair kit for pumps 3, 4 and 5', '52,29', '65,62'], ['', 'R406', 'Plug', '7,46', '9,36'], ['4714', 'R405', 'Upper rubber cover', '27,95', '35,08']];
+  const two = [['', 'K180', 'Corner piece', '19,73', '24,76'], ['', 'S180', 'Straight piece', '14,71', '18,46'], ['4715', 'P601', 'Complete body', '91,41', '114,72']];
+  const tables = await read([...line(30, [54, 278, 500], ['Pumps Ltd', 'Phone 555 0100', 'Hand pumps']), ...line(44, [54, 252], ['100 Example Road', 'mail; sales at example']), ...list(80, 'Parts for pumps 3, 4 and 5', one), ...list(160, 'Parts for pump 6 B', two)]);
+  assert.deepEqual(tables.map(table => table.columns), [names('Parts for pumps 3, 4 and 5'), names('Parts for pump 6 B')]);
+  assert.deepEqual(tables.map(cells), [one, two]);
+});
+
+test('keeps the last row of the page before apart from a table with names of its own', async () => {
+  const xs = [50, 200, 300, 400, 500], text = [55, 205, 305, 405], names = ['Service', 'Internal', 'External', 'Unit'];
+  const tables = await read([
+    ...ruled(xs, [60, 80]), ...line(74, text, ['Patient consent', '$60.00', '$72.00', 'per patient']), ['t', 50, 130, 'Samples', 14],
+    ...ruled(xs, [150, 170, 190, 210]), ...line(164, text, names), ...line(184, text, ['Tissue', '$300.00', '$360.00', 'per case']), ...line(204, text, ['Blood', '$100.00', '$120.00', 'per case'])
+  ]);
+  assert.deepEqual(tables.map(cells), [[['Patient consent', '$60.00', '$72.00', 'per patient']], [['Tissue', '$300.00', '$360.00', 'per case'], ['Blood', '$100.00', '$120.00', 'per case']]]);
+  assert.deepEqual(tables.map(table => table.columns), [['Column 1', 'Column 2', 'Column 3', 'Column 4'], names]);
+});
+
+test('reads turned names, and small text beside large text on one line', async () => {
+  const turned = (x, y, text, [a, b]) => ['path', `BT /F1 6 Tf ${a} ${b} ${-b} ${a} ${x} ${792 - y} Tm (${text}) Tj ET`];
+  const rows = [['1367', '2024', 'Rivaner', '11,5', '7,50'], ['1536', '2025', 'Riesling', '13,0', '8,50'], ['1386', '2024', 'Lemberger', '12,5', '8,90'], ['1368', '2023', 'Trollinger', '12,0', '9,80']];
+  const xs = [120, 160, 210, 330, 380], sizes = [6, 10, 9, 6, 10], drops = [0, 2.8, 1.6, 0, 2.8];
+  const body = rows.flatMap((row, index) => row.map((cell, column) => ['t', xs[column], 150 + index * 18 + drops[column], cell, sizes[column]]));
+  const names = ['Number', 'Year', 'Wine', 'Alcohol', 'Price'];
+  for (const direction of [[0.707, 0.707], [0, 1]]) {
+    const [table] = await read([...body, ...names.map((name, index) => turned(xs[index] + (direction[0] ? -3 : 8), 135, name, direction))]);
+    assert.deepEqual(table.columns, names);
+    assert.deepEqual(cells(table), rows);
+  }
+});
+
+test('does not put a title without a box into the names below it', async () => {
+  const xs = [50, 120, 180, 240, 330, 420], text = [54, 124, 184, 244, 334];
+  const [table] = await read([
+    ...[70, 100, 120, 140, 160].map(y => ['l', 50, y, 420, y]), ['l', 180, 50, 420, 50], ...xs.map(x => ['l', x, 70, x, 160]), ['l', 180, 50, 180, 70], ['l', 420, 50, 420, 70],
+    ['t', 54, 63, 'Rectangular tables'], ['t', 184, 63, 'Table price'],
+    ...line(88, text, ['Article', 'Length', 'Oak', 'Birch', 'White']),
+    ...[['T170', '700', '100,90', '102,50', '108,80'], ['T171', '800', '158,40', '159,10', '166,00'], ['T172', '900', '122,90', '125,00', '132,50']].flatMap((row, index) => line(114 + index * 20, text, row))
+  ]);
+  assert.deepEqual(table.columns, ['Article', 'Length', 'Table price Oak', 'Table price Birch', 'Table price White']);
+});

@@ -23,7 +23,12 @@ interface Row {
   /** The font of the first text in each cell. */
   fonts?: (string | undefined)[];
 }
-interface Block { rows: Row[]; columns: Span[]; ruled: boolean; lines: Line[]; top: number; bottom: number }
+interface Block {
+  rows: Row[]; columns: Span[]; ruled: boolean; lines: Line[]; top: number; bottom: number;
+  /** The last row of a table of the page before, over a table with names of its own. */
+  rest?: boolean;
+}
+interface Settled { rows: Row[]; header?: 'first' | 'none' }
 /** `header` tells if the first row holds the names of the columns, if that is certain. */
 export interface PageTable { top: number; rows: string[][]; orders: Set<number>; header?: 'first' | 'none' }
 
@@ -58,6 +63,42 @@ function toFragments(items: TextItem[]): Fragment[] {
     fragments.push({ order, text: kept, x0: x, x1: x + (item.width || 0) * (kept === text ? 1 : width(kept) / width(text)), y, h, font: `${item.fontName ?? ''} ${Math.round(h * 2)}` });
   });
   return settleSmall(fragments);
+}
+
+/** Turned text. `at` is the x of its lower end, or of its middle if it stands upright. */
+interface Turned { order: number; text: string; at: number; bottom: number; top: number; h: number }
+
+/** The names of narrow columns can be turned, so that they stand over the column or lean to one side. */
+function turnedTexts(items: TextItem[]): Turned[] {
+  return items.flatMap((item, order) => {
+    if (typeof item.str !== 'string' || !item.str.trim() || !Array.isArray(item.transform)) return [];
+    const [a, b, , , x, y] = item.transform as [number, number, number, number, number, number];
+    if (![a, b, x, y].every(Number.isFinite) || Math.abs(b) <= Math.abs(a) * 0.4 || a < -0.1 * Math.abs(b)) return [];
+    const size = Math.hypot(a, b), length = item.width || 0, h = Math.abs(item.height) || size;
+    const x1 = x + a / size * length, y1 = y + b / size * length;
+    const upright = Math.abs(a) < Math.abs(b) * 0.1;
+    return [{ order, text: item.str.trim(), at: upright ? x - Math.sign(b) * h * 0.35 : b > 0 ? x : x1, bottom: Math.min(y, y1), top: Math.max(y, y1), h }];
+  });
+}
+
+/** Puts turned names over the columns that have no name. */
+function nameByTurned(settled: Settled, columns: Span[], turned: Turned[]): Settled {
+  const width = columns.length, header = settled.header === 'first' ? settled.rows[0]! : null;
+  const first = settled.rows.find(row => row !== header && !row.label && filled(row.cells) >= 2);
+  if (!turned.length || !first || (header && header.cells.every(Boolean))) return settled;
+  const near = turned.filter(({ bottom, h }) => bottom > first.top - h * 0.3 && bottom < Math.max(first.top + first.h, header?.top ?? 0) + h * 3);
+  const own: Turned[][] = columns.map(() => []);
+  for (const name of near) {
+    const distance = ({ x0, x1 }: Span): number => Math.max(x0 - name.at, name.at - x1, 0);
+    const column = columns.reduce((best, span, index) => distance(span) < distance(columns[best]!) ? index : best, 0);
+    if (distance(columns[column]!) <= name.h * 2.5 && !header?.cells[column]) own[column]!.push(name);
+  }
+  const named = own.filter(list => list.length).length;
+  if (header ? !named : named < Math.max(3, width * 0.6) || own.some(list => list.length > 3)) return settled;
+  const cells = own.map((list, column) => header?.cells[column] || list.sort((a, b) => a.at - b.at).map(name => name.text).join(' '));
+  const orders = own.flat().map(name => name.order);
+  if (header) return { rows: [{ ...header, cells, orders: [...header.orders, ...orders] }, ...settled.rows.slice(1)], header: 'first' };
+  return { rows: [{ cells, top: Math.max(...own.flat().map(name => name.top)), bottom: Math.min(...own.flat().map(name => name.bottom)), h: first.h, orders }, ...settled.rows], header: 'first' };
 }
 
 /** A line of dots or underscores that leads the eye to the price is not a part of the text. */
@@ -167,8 +208,13 @@ function clip(fragments: Fragment[]): Fragment[] {
 function groupLines(fragments: Fragment[]): Line[] {
   const lines: Line[] = [];
   for (const fragment of [...fragments].sort((p, q) => q.y - p.y || p.x0 - q.x0)) {
-    const line = lines.at(-1);
-    if (line && Math.abs(line.y - fragment.y) <= Math.min(line.h, fragment.h) * 0.35) {
+    // Small text beside large text can stand a little higher. Under or over other text it is another line.
+    const fits = (line: Line): boolean => {
+      const drop = line.y - fragment.y;
+      return drop <= Math.min(line.h, fragment.h) * 0.35 || (drop <= Math.max(line.h, fragment.h) * 0.35 && !line.fragments.some(other => other.x0 < fragment.x1 && other.x1 > fragment.x0));
+    };
+    const line = lines.slice(-2).filter(fits).sort((a, b) => b.fragments.length - a.fragments.length)[0];
+    if (line) {
       line.fragments.push(fragment);
       line.h = Math.max(line.h, fragment.h);
     } else lines.push({ y: fragment.y, h: fragment.h, fragments: [fragment], segments: [] });
@@ -452,6 +498,8 @@ function gridBlock(drawnGrid: Grid, fragments: Fragment[], firstBand: number, ac
     const pieces = whole.filter(fragment => !grouped.has(fragment)).flatMap(fragment => cutAt(fragment, drawn.slice(1, -1)));
     const missing = grid.x.filter(x => !drawn.includes(x));
     const over = new Set<Fragment>();
+    // A label over the first columns without a border at its side is the title of the list, if the other labels of the band have a box.
+    const isOpen = band === 0 && drawn.length >= 2 && drawn[0]! > grid.left + 1;
     if (missing.length) {
       for (const line of groupLines(pieces)) {
         for (const segment of line.segments) {
@@ -468,6 +516,7 @@ function gridBlock(drawnGrid: Grid, fragments: Fragment[], firstBand: number, ac
       // Text over a missing border belongs to a merged cell, and goes to its first column.
       const from = Math.max(grid.left, ...drawn.filter(x => x <= at));
       const start = columns.findIndex(span => span.x0 >= from - 1);
+      if (isOpen && at < drawn[0]! && fragment.x1 < drawn[0]! && columns.filter(span => span.x1 <= drawn[0]! + 1).length > 1) continue;
       const crosses = start >= 0 && start < column && (over.has(fragment) || fragment.x0 < columns[column]!.x0 - fragment.h * 0.3);
       cells[crosses ? start : column]!.push(fragment);
       const to = Math.min(grid.right, ...drawn.filter(x => x > at));
@@ -598,7 +647,7 @@ function findRegions(lines: Line[]): { start: number; end: number }[] {
     if (lines[i]!.segments.length < 2) { i += 1; continue; }
     let end = i, singles = 0;
     for (let j = i + 1; j < lines.length; j++) {
-      if (lines[j - 1]!.y - lines[j]!.y > lines[j]!.h * 3) break;
+      if (lines[j - 1]!.y - lines[j]!.y > Math.max(lines[end]!.h, lines[j]!.h) * 3) break;
       if (lines[j]!.segments.length >= 2) { end = j; singles = 0; continue; }
       if (++singles > 2) break;
     }
@@ -872,7 +921,7 @@ function nameLine(line: Line, columns: Span[]): Line | null {
 function stack(block: Block, next: Block, titles: Line[], cuts: Rule[]): Block | null {
   // A part with other names is another table.
   const rows = block.rows.filter(row => !row.label && filled(row.cells) >= 2);
-  if (isHeader(next.rows) && rows.length > 1 && !rows.some(row => headerKey(row.cells) === headerKey(next.rows[0]!.cells))) return null;
+  if (isHeader(next.rows) && (rows.length > 1 || values(rows[0]?.cells ?? []) > 1) && !rows.some(row => headerKey(row.cells) === headerKey(next.rows[0]!.cells))) return null;
   // A drawn header with a name in each column is complete. Loose text above it is a title.
   if (!block.ruled && next.ruled && isHeader(next.rows) && next.rows[0]!.cells.every(Boolean) && !block.rows.some(row => values(row.cells))) return null;
   // Text that stands apart from a drawn table, with paragraphs between them, is not a part of it.
@@ -886,6 +935,11 @@ function stack(block: Block, next: Block, titles: Line[], cuts: Rule[]): Block |
     else {
       const up = matchColumns(block, next);
       if (up) joined = { ...next, rows: [...remap(block, up, next.columns), ...next.rows], top: block.top, ruled, lines };
+      // The names over a drawn list fit its columns better than the columns of the few lines that they stand in.
+      const last = block.lines.at(-1);
+      if (joined && last && next.ruled && !block.ruled && block.lines.length <= MOST_ROWS_ABOVE && !block.rows.some(row => row.label) && last.segments.length > filled(block.rows.at(-1)!.cells) && aligned([last], next.columns)) {
+        joined.rows = [...openBlock(block.lines, next.columns, cuts).rows, ...next.rows];
+      }
     }
   }
   if (!joined) return null;
@@ -925,7 +979,7 @@ const MOST_ROWS_ABOVE = 8;
  * them. Its other lines and the group labels over it are joined to it, and page titles above it
  * are left out of the table. Without a row above the data, the table has no header.
  */
-function settleHeader(rows: Row[], divided: (a: number, b: number) => boolean): { rows: Row[]; header?: 'first' | 'none' } {
+function settleHeader(rows: Row[], divided: (a: number, b: number) => boolean): Settled {
   const width = rows[0]!.cells.length;
   const columns = Array.from({ length: width }, (_, column) => rows.filter(row => !row.label && row.cells[column]).map(row => row.cells[column]!));
   const numeric = columns.map(cells => { const count = cells.filter(isAmount).length; return count >= 2 && count >= cells.length * 0.6; });
@@ -1002,6 +1056,29 @@ function settleHeader(rows: Row[], divided: (a: number, b: number) => boolean): 
   }
   const header: Row = { ...rows[at]!, top: rows[start]!.top, cells, orders: rows.slice(start, end).flatMap(row => row.orders) };
   return { rows: [header, ...rows.slice(end)], header: 'first' };
+}
+
+/**
+ * The names can come again in the middle of a list with one of them changed, such as the name of a
+ * group over the articles. The rows below them are a table of their own.
+ */
+function splitAtNames(rows: Row[]): Row[][] {
+  const parts: Row[][] = [];
+  let names = rows[0]!, start = 0;
+  rows.forEach((row, index) => {
+    if (!index || row.label || filled(row.cells) < 3 || values(row.cells)) return;
+    const same = row.cells.filter((cell, column) => cell && cell === names.cells[column]).length;
+    if (same < 2 || same * 2 < filled(row.cells) || filled(row.cells) < filled(names.cells) * 0.8 || same === filled(row.cells)) return;
+    const below = rows.slice(index + 1).find(next => !next.label);
+    if (below && !values(below.cells)) return;
+    // A title above the names belongs to them.
+    const from = rows[index - 1]!.label ? index - 1 : index;
+    parts.push(rows.slice(start, from));
+    start = index;
+    names = row;
+  });
+  parts.push(rows.slice(start));
+  return parts.filter(part => part.length > 1);
 }
 
 /** A column that holds only currency signs or one unit belongs to the amounts next to it. */
@@ -1266,15 +1343,16 @@ function zoneTables(fragments: Fragment[], grids: Grid[], cuts: Rule[], across: 
       const between = groupLines(fragments.filter(fragment => !inBlocks.has(fragment.order) && fragment.y < current!.bottom + 1 && fragment.y > next.top - next.rows[0]!.h * 0.9 && fragment.x0 >= x0 && fragment.x1 <= x1));
       const joined: Block | null = stack(current, next, between, cuts);
       if (joined) { current = joined; continue; }
+      if (current.rows.length === 1 && current.ruled && next.columns.length === current.columns.length && isHeader(next.rows)) current.rest = true;
       tables.push(current);
     }
     current = next;
   }
   if (current) tables.push(current);
-  return tables.filter(block => block.ruled ? block.rows.length > 1 : looksLikeTable(block.lines, block.columns, header));
+  return tables.filter(block => block.ruled ? block.rows.length > 1 || (block.rest && values(block.rows[0]!.cells) > 1) : looksLikeTable(block.lines, block.columns, header));
 }
 
-function detectTables(fragments: Fragment[], rules: PageRules, header?: string): PageTable[] {
+function detectTables(fragments: Fragment[], turned: Turned[], rules: PageRules, header?: string): PageTable[] {
   const grids = findGrids(rules);
   const { splits: lists, whole } = zonesOf(grids, rules.across);
   const lines = lists.length || grids.length ? [] : groupLines(fragments);
@@ -1286,8 +1364,11 @@ function detectTables(fragments: Fragment[], rules: PageRules, header?: string):
   const read = (inside: Fragment[], own: Grid[], left: number, right: number): PageTable[] => {
     const across = rules.across.filter(line => line.to > left && line.from < right);
     const cuts = across.filter(line => line.to - line.from > 60);
-    return zoneTables(inside, own, cuts, across, prose.length > 0, header).map(block => {
-      const settled = settleHeader(block.rows, (a, b) => cuts.some(cut => cut.at > Math.min(a, b) && cut.at < Math.max(a, b)));
+    return zoneTables(inside, own, cuts, across, prose.length > 0, header).flatMap(block => {
+      if (block.rest) return [{ rows: block.rows, header: 'none' as const }];
+      const all = nameByTurned(settleHeader(block.rows, (a, b) => cuts.some(cut => cut.at > Math.min(a, b) && cut.at < Math.max(a, b))), block.columns, turned);
+      return all.header === 'first' ? splitAtNames(all.rows).map(rows => ({ rows, header: all.header })) : [all];
+    }).map(settled => {
       const rows = joinCurrency(settled.rows, settled.header === 'first');
       return { top: settled.rows[0]!.top + settled.rows[0]!.h, rows: settled.header === 'first' ? foldRepeats(rows) : rows, orders: new Set(settled.rows.flatMap(row => row.orders)), header: settled.header };
     });
@@ -1347,7 +1428,7 @@ const NO_RULES: PageRules = { across: [], down: [] };
 export function pageToMarkdown(items: TextItem[], previous: { header: string; width: number } | null = null, rules: PageRules = NO_RULES): { text: string; tableCount: number; heads: { rows: number; header?: 'first' | 'none' }[]; unread: number; last: { header: string; width: number } | null } {
   const printed = toFragments(items), copies = findCopies(printed);
   const fragments = clip(printed.filter(fragment => !copies.has(fragment)));
-  const tables = detectTables(fragments, rules, previous?.header);
+  const tables = detectTables(fragments, turnedTexts(items), rules, previous?.header);
   const placed = new Map<object, PageTable>();
   const consumed = new Set(tables.flatMap(table => [...table.orders]));
   for (const [copy, host] of copies) if (consumed.has(host.order)) consumed.add(copy.order);
