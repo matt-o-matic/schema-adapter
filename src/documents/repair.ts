@@ -1,0 +1,300 @@
+// Corrects words that OCR misread, before the checks run. The model reads the image and OCR reads the image, and the two
+// differ in one word. The word is corrected only if something else proves the reading of the model: the arithmetic of the
+// document, the form of the number, or the same value in another place. All labels and columns are checked after that.
+import { amountsIn, conceptOf, datesIn, headerOf, labelIn, plainNumber } from './labels.js';
+import { distance, looksSame, once } from './lookalike.js';
+import { normalizeName } from '../names.js';
+import type { ChildSchema, SchemaColumn, TableSchema } from '../types.js';
+import type { Line, Segment } from './pages.js';
+import type { CitedRow, RawRecord } from './verify.js';
+
+/** What other records of the file show, because they passed the checks. */
+export interface Known {
+  /** Names of companies that OCR read in the same way as the model. */
+  names: ReadonlySet<string>;
+  /** The number of the document in the answers of the split stage, by its form without spaces. */
+  numbers: ReadonlyMap<string, string>;
+  /** The forms of the numbers of this vendor on other documents, such as "I999999". */
+  forms: ReadonlySet<string>;
+}
+
+const isNumeric = (column: SchemaColumn): boolean => column.type === 'number' || column.type === 'integer';
+const squash = (text: string): string => text.replace(/\s+/g, ' ').trim();
+export interface Repaired { raw: RawRecord; lines: Line[]; /** The number of the document, if OCR misread a letter in it. */ number?: string }
+export const compact = (text: string): string => text.replace(/^#\s*/, '').replace(/\s+/g, '').toUpperCase();
+interface Token { segment: number; start: number; end: number; text: string }
+const digitsOf = (text: string): string => text.replace(/\D/g, '');
+
+/** "S1/0000689" and "P0-48308" mix letters and digits. "SI/0000689" has a group of letters and a group of digits. */
+const orderly = (text: string): boolean => text.split(/[^\p{L}\p{N}]+/u).every(part => /^(?:\p{L}*|\p{N}*|\p{L}+\p{N}+)$/u.test(part));
+
+/** Money with the same digits and the same number of decimals: "9.793.20" and "9,793.20". */
+function sameDigits(model: string, ocr: string): boolean {
+  const decimals = (text: string): number => /[^\d](\d+)\D*$/.exec(text)?.[1]!.length ?? 0;
+  return digitsOf(model).length >= 3 && digitsOf(model) === digitsOf(ocr) && decimals(model) === decimals(ocr) && /^\W*\d(?:\W?\d)*\W*$/.test(ocr) && /^\W*[-−–(]/.test(model) === /^\W*[-−–(]/.test(ocr);
+}
+/** The number of digits that can differ if arithmetic proves the number. OCR loses and adds digits where dirt touches them. */
+const closeTo = (wanted: string, text: string): number => { const far = distance(digitsOf(wanted), digitsOf(text)); return digitsOf(text) && far <= Math.max(1, Math.ceil(digitsOf(wanted).length / 2)) ? far : Infinity; };
+
+/** The words of a line without the signs around them, such as "#1421," and "(1421)". */
+const codeWords = (line: Line): string[] => line.segments.flatMap(({ text }) => text.split(/\s+/)).map(word => word.replace(/^[#:(]+|[,;:)]+$/g, '')).filter(Boolean);
+const nearest = (wanted: string, tokens: Token[]): Token | undefined => tokens.map(token => ({ token, far: closeTo(wanted, token.text) })).filter(({ far }) => far < Infinity).sort((a, b) => a.far - b.far)[0]?.token;
+
+/** The decimal mark of most amounts. One misread separator does not change it. */
+function usualMark(lines: Line[], text = ''): '.' | ',' | null {
+  const ends = [...lines.flatMap(line => line.segments.map(segment => segment.text)), text].flatMap(part => amountsIn(part)).map(({ number }) => /([.,])\d{2}$/.exec(number)?.[1]).filter(Boolean);
+  const points = ends.filter(end => end === '.').length;
+  return points * 3 > ends.length * 2 ? '.' : (ends.length - points) * 3 > ends.length * 2 ? ',' : null;
+}
+
+/** The columns of a record that hold its parts and its total. */
+const PARTS: Record<string, number> = { subtotal: 1, tax: 1, shipping: 1, tip: 1, fee: 1, discount: -1 };
+
+/** "SI/0000689" has the form "SI/9999999". */
+export const formOf = (number: string): string => compact(number).replace(/\d/g, '9');
+
+/** Returns the lines with corrected words, and the values in the form in which they are printed. Lines that did not change are the same objects. */
+export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[], known: Known): Repaired | null {
+  const raw = trimmed(schema, answer);
+  const out = [...lines];
+  let found: string | undefined;
+  let changed = false;
+  const mark = usualMark(lines);
+  const number = (text: string | null | undefined): number | null => {
+    const [amount, ...others] = text ? amountsIn(text) : [];
+    const plain = amount && !others.length ? plainNumber(amount.number, mark) ?? plainNumber(amount.number, usualMark([], text!)) : null;
+    return plain === null ? null : Number(plain) * (amount!.negative ? -1 : 1);
+  };
+  const near = (a: number, b: number): boolean => Math.abs(a - b) < 0.0051;
+  const change = (index: number, segment: number, start: number, end: number, text: string): void => {
+    changed = true;
+    const line = out[index]!;
+    const segments = line.segments.map((item, at): Segment => at === segment ? { ...item, text: `${item.text.slice(0, start)}${text}${item.text.slice(end)}` } : item);
+    out[index] = { ...line, segments, text: segments.map(item => item.text).join('  ') };
+  };
+  /** Each word that has a digit, and each cell of one word or of digits only, such as "124 44". */
+  const tokens = (index: number): Token[] => out[index]!.segments.flatMap(({ text }, segment) => [
+    ...[...text.matchAll(/\S+/g)].filter(([word]) => /\d/.test(word) || word === text.trim()).map(match => ({ segment, start: match.index, end: match.index + match[0].length, text: match[0] })),
+    ...(/^\W*\d[^\p{L}]*\s[^\p{L}]*\d\W*$/u.test(text) ? [{ segment, start: 0, end: text.length, text }] : [])
+  ]);
+  /** Of two forms with the same digits, the one with the separators of this document is right. Returns true if it is the form of OCR. */
+  const printedForm = (model: string, ocr: string): boolean => number(ocr) !== null && amountsIn(ocr)[0]!.number.replace(/\d/g, '') !== amountsIn(model)[0]?.number.replace(/\d/g, '')
+    && usualMark([], ocr) === mark && usualMark([], model) !== mark;
+  /** True if the line has the amount with the same separators. A narrow space can be missing. */
+  const holds = (index: number, value: string): boolean => {
+    const [wanted] = amountsIn(value);
+    return Boolean(wanted) && out[index]!.segments.some(({ text }) => amountsIn(text).some(item => item.negative === wanted!.negative && item.number.replace(/\s/g, '') === wanted!.number.replace(/\s/g, '')));
+  };
+  const fieldOf = (name: string): string | null => { const values = [...new Set((raw.fields[name] ?? []).map(item => item.value).filter((value): value is string => Boolean(value?.trim())).map(squash))]; return values.length === 1 ? values[0]! : null; };
+
+  // --- The rows of the line items. ---
+  const rowIndexes = new Set<number>();
+  for (const child of schema.children ?? []) {
+    let from = 0;
+    for (const row of raw.children[child.name] ?? []) {
+      const index = findRow(child, row, from);
+      if (index === null) continue;
+      from = index + 1;
+      rowIndexes.add(index);
+      repairRow(child, row, index);
+    }
+  }
+
+  /** The line that has the most words and numbers of the item. */
+  function findRow(child: ChildSchema, row: CitedRow, from: number): number | null {
+    const values = child.columns.flatMap(column => { const value = row.cells[column.name]; return value ? [{ column, value }] : []; });
+    const words = values.filter(({ column }) => !isNumeric(column)).flatMap(({ value }) => normalizeName(value).split(' ')).filter(word => word.length > 1);
+    const numbers = values.filter(({ column }) => isNumeric(column)).map(({ value }) => value);
+    let best: { index: number; score: number } | null = null;
+    for (let index = from; index < lines.length && index < from + 60; index++) {
+      if (row.page !== null && lines[index]!.page !== row.page) continue;
+      const have = normalizeName(lines[index]!.text).split(' ');
+      const named = words.length ? words.filter(word => have.some(other => other === word || (word.length >= 4 && distance(word, other, 3) * 4 <= word.length))).length / words.length : 0;
+      const counted = numbers.length ? numbers.filter(value => holds(index, value)).length / numbers.length : 0;
+      const score = named + counted;
+      if (score >= 0.8 && (!best || score > best.score + 0.01)) best = { index, score };
+      if (score >= 1.9) break;
+    }
+    return best?.index ?? null;
+  }
+
+  function repairRow(child: ChildSchema, row: CitedRow, index: number): void {
+    const read = () => child.columns.filter(isNumeric).flatMap(column => {
+      const text = row.cells[column.name];
+      const value = number(text);
+      return text && value !== null ? [{ name: column.name, concept: conceptOf([column.name, ...(column.aliases ?? [])], 'cell'), text: squash(text), value }] : [];
+    });
+    let cells = read();
+    const by = (concept: string) => cells.find(cell => cell.concept === concept);
+    const multiplies = (): boolean => { const [quantity, price, amount] = [by('quantity'), by('price'), by('amount')]; return Boolean(quantity && price && amount && quantity.value !== 0 && price.value !== 0 && near(quantity.value * price.value, amount.value)); };
+    // The model can copy a spot in front of a count: ".1" for "1".
+    const spot = child.columns.find(column => isNumeric(column) && /^\s*[.,]\s?\d+\s*$/.test(row.cells[column.name] ?? ''))?.name;
+    if (spot && !multiplies()) {
+      const before = row.cells[spot]!;
+      row.cells[spot] = before.replace(/^\s*[.,]/, '').trim();
+      cells = read();
+      if (multiplies()) changed = true; else { row.cells[spot] = before; cells = read(); }
+    }
+    // The amount is the last number of the line, and the price can be the same number.
+    const numbers = tokens(index).filter(({ text }) => /\d/.test(text));
+    const alone = by('price')?.text === by('amount')?.text ? numbers.findIndex(({ text }) => amountsIn(text)[0]?.number === amountsIn(by('amount')?.text ?? '')[0]?.number) : -1;
+    const twice = alone >= 0 && numbers.slice(alone + 1).some(({ text }) => amountsIn(text)[0]?.number === amountsIn(numbers[alone]!.text)[0]?.number);
+    const hidden = alone < 0 || twice ? null : numbers.slice(alone + 1).length ? 'amount' : 'price';
+    const missing = ['amount', 'price', 'quantity'].map(by).filter(cell => cell !== undefined).filter(cell => cell.concept === hidden || !holds(index, cell.text));
+    // Quantity times price is the amount, and OCR read two of the three in the same way. The digits of a number without its separators count too.
+    const unread = missing.filter(cell => digitsOf(cell.text).length < 3 || !tokens(index).some(({ text }) => digitsOf(text) === digitsOf(cell.text)));
+    const proven = multiplies() && unread.length <= 1 && missing.length <= 2;
+    for (const cell of missing) {
+      const free = tokens(index).filter(token => !cells.some(other => other !== cell && amountsIn(token.text)[0]?.number === amountsIn(other.text)[0]?.number));
+      const same = free.filter(token => sameDigits(cell.text, token.text));
+      const place = (cell.concept === 'amount' ? same.at(-1) : same[0]) ?? (proven ? misreadCell(cell.text, free, cell.concept, index) : undefined);
+      if (!place) continue;
+      if (same.includes(place) && printedForm(cell.text, place.text)) { row.cells[cell.name] = place.text; changed = true; } else change(index, place.segment, place.start, place.end, cell.text);
+    }
+    // The words of the description: the digits must agree, and the letters can differ a little.
+    for (const column of child.columns.filter(item => !isNumeric(item))) {
+      const value = row.cells[column.name];
+      if (!value || out[index]!.segments.some(({ text }) => text.toLowerCase().includes(squash(value).toLowerCase()))) continue;
+      repairText(value, [index]);
+    }
+  }
+
+  /** The word that stands where the missing number must be. */
+  function misreadCell(wanted: string, free: Token[], concept: string | null, index: number): Token | undefined {
+    const close = nearest(wanted, free);
+    if (close) return close;
+    // A quantity of one digit is often read as a letter or a sign.
+    if (concept !== 'quantity') return undefined;
+    const header = lines.slice(Math.max(0, index - 60), index).map(headerOf).findLast(Boolean);
+    const column = header?.find(cell => cell.concept === 'quantity');
+    return column && free.find(token => { const own = out[index]!.segments[token.segment]!; return token.text === own.text.trim() && token.text.length <= 3 && own.x0 < column.x1 + 12 && own.x1 > column.x0 - 12; });
+  }
+
+  /** Puts the text of the model in the place of the words that OCR read a little differently. */
+  function repairText(value: string, within: number[]): boolean {
+    const wanted = squash(value);
+    for (const index of within) for (const [segment, { text }] of out[index]!.segments.entries()) {
+      const place = similarPart(wanted, text);
+      if (place) { change(index, segment, place.start, place.end, wanted); return true; }
+    }
+    return false;
+  }
+
+  // --- The fields. ---
+  const cellLines = new Set([...rowIndexes]);
+  const labeled = (concept: string, kind: 'money' | 'date' | 'code'): number[] => out.flatMap((line, index) => !cellLines.has(index) && line.segments.some(({ text }) => { const label = labelIn(text, kind)?.concept; return label === concept || (concept === 'total' && (label === 'due' || label === 'balance')) || (concept === 'due' && label === 'total'); }) ? [index] : []);
+
+  const sums = schema.columns.filter(isNumeric).flatMap(column => {
+    const concept = conceptOf([column.name, ...(column.aliases ?? [])], 'money');
+    const text = fieldOf(column.name);
+    const value = number(text);
+    return concept && text && value !== null ? [{ name: column.name, concept, text, value, printed: out.some((_, index) => !cellLines.has(index) && holds(index, text)) }] : [];
+  });
+  const items = (schema.children ?? []).flatMap(child => {
+    const column = child.columns.find(item => isNumeric(item) && conceptOf([item.name, ...(item.aliases ?? [])], 'cell') === 'amount');
+    return column ? [(raw.children[child.name] ?? []).map(row => number(row.cells[column.name]))] : [];
+  })[0];
+  const itemSum = items?.length && items.every(value => value !== null) ? (items as number[]).reduce((sum, value) => sum + value, 0) : null;
+  const part = (concept: string) => sums.find(item => item.concept === concept);
+  for (const item of sums.filter(entry => !entry.printed)) {
+    // The sum must hold, and OCR must agree with every other amount in it.
+    const [subtotal, total] = [part('subtotal'), part('total')];
+    const parts = sums.filter(entry => PARTS[entry.concept] && entry.concept !== 'subtotal');
+    const all = subtotal ?? (itemSum === null ? undefined : { name: '', concept: 'items', text: '', value: itemSum, printed: true });
+    const others = [...parts, ...(all ? [all] : []), ...(total ? [total] : [])].filter(entry => entry !== item);
+    const adds = Boolean(all && total && others.every(entry => entry.printed) && near(all.value + parts.reduce((sum, entry) => sum + PARTS[entry.concept]! * Math.abs(entry.value), 0), total.value) && others.length >= 2);
+    const sumsUp = item.concept === 'subtotal' && itemSum !== null && near(itemSum, item.value) && (items?.length ?? 0) > 1;
+    for (const index of labeled(item.concept, 'money')) {
+      const places = tokens(index).filter(token => /\d/.test(token.text));
+      // "Subtotal - 45.00" with a spot in front of an amount that is not negative.
+      const signed = !adds && !sumsUp ? undefined : out[index]!.segments.flatMap(({ text }, segment) => amountsIn(text).map(({ start, end, text }) => ({ segment, start, end, text }))).find(token => item.value > 0 && /^[-−–]\s/.test(token.text) && digitsOf(token.text) === digitsOf(item.text));
+      if (signed) { change(index, signed.segment, signed.start, signed.end, item.text); break; }
+      const same = places.find(token => sameDigits(item.text, token.text.replace(/^[^\d(-]+/, '')));
+      if (same && printedForm(item.text, same.text)) { raw.fields[item.name] = raw.fields[item.name]!.map(entry => entry.value === null ? entry : { ...entry, value: same.text }); changed = true; break; }
+      if (same) { change(index, same.segment, same.start, same.end, item.text); break; }
+      if (!adds && !sumsUp) continue;
+      const place = nearest(item.text, places);
+      if (place) { change(index, place.segment, place.start, place.end, item.text); break; }
+    }
+  }
+
+  for (const column of schema.columns) {
+    let text = fieldOf(column.name);
+    if (!text || isNumeric(column)) continue;
+    const names = [column.name, ...(column.aliases ?? [])];
+    const code = column.type === 'string' && /number|\bno\b|\bid\b|code|\bpo\b|ref|#/.test(normalizeName(column.name)) ? conceptOf(names, 'code') : null;
+    // OCR can read a number in two ways on two pages, so a number that is printed is compared too.
+    if (!code && out.some(line => line.segments.some(segment => segment.text.includes(text!)))) continue;
+    if (column.type === 'date' || column.type === 'datetime') {
+      // A date has digits in known places, so a letter there is a misread digit. A misread letter in the name of a month changes nothing.
+      const [date] = datesIn(text);
+      if (!date) continue;
+      const words = text.split(/\s+/);
+      for (const [index, line] of out.entries()) for (const [segment, { text: own }] of line.segments.entries()) {
+        const have = [...own.matchAll(/\S+/g)];
+        const at = have.findIndex((_, from) => from + words.length <= have.length && words.every((word, offset) => { const other = have[from + offset]![0]; return word === other || looksSame(word, other) || (/^\p{L}{4,}\W?$/u.test(word) && /^\p{L}+\W?$/u.test(other) && distance(word.toLowerCase(), other.toLowerCase(), 2) <= 1) || word.replace(/\W+$/, '') === other.replace(/\W+$/, ''); }));
+        if (at >= 0) change(index, segment, have[at]!.index, have[at + words.length - 1]!.index + have[at + words.length - 1]![0].length, text);
+      }
+      continue;
+    }
+    if (code) {
+      const own = ['invoice', 'quote', 'receipt', 'document'].includes(code);
+      const wanted = compact(text);
+      const printed = own && out.some(line => codeWords(line).some(word => looksSame(wanted, compact(word))));
+      // OCR and the first answer of the model read the same number, and the second answer differs in a sign or two.
+      const other = !own || printed ? undefined : [...known.numbers].find(([number]) => distance(number, wanted, 2) <= 2 && out.some(line => codeWords(line).some(word => looksSame(number, compact(word)))))?.[1];
+      if (other) { text = other; raw.fields[column.name] = raw.fields[column.name]!.map(item => item.value === null ? item : { ...item, value: other }); changed = true; }
+      if (!/\d/.test(text)) continue;
+      // Two calls of the model read the same number, and a letter in it stands where letters are.
+      const agreed = !own || known.numbers.has(compact(text)) || known.forms.has(formOf(text));
+      const tight = text.replace(/^#\s*/, '').replace(/\s+/g, '');
+      for (const [index, line] of out.entries()) for (const [segment, { text: cell }] of line.segments.entries()) for (const match of cell.matchAll(/\S+/g)) {
+        const lead = /^[#:(]*/.exec(match[0])![0].length;
+        const word = match[0].slice(lead).replace(/[,;:)]+$/, '');
+        // The model wrote a space into a number that is printed as one word.
+        if (word === tight || (agreed && looksSame(tight, word) && orderly(tight) && (!orderly(word) || /^\p{L}/u.test(tight)))) {
+          if (word !== tight) change(index, segment, match.index + lead, match.index + lead + word.length, tight);
+          if (own && word !== tight) found = tight;
+          if (raw.fields[column.name]!.some(item => item.value !== null && item.value !== tight)) changed = true;
+          raw.fields[column.name] = raw.fields[column.name]!.map(item => item.value === null ? item : { ...item, value: tight });
+        }
+      }
+      continue;
+    }
+    // A name that OCR read correctly on another document of the file, or that stands in another place of this one.
+    if (conceptOf(names, 'party') && known.names.has(text.toLowerCase())) for (const index of out.keys()) if (index < 12 || index > out.length - 6) repairText(text, [index]);
+  }
+  return changed || JSON.stringify(raw) !== JSON.stringify(answer) ? { raw, lines: out, ...(found ? { number: found } : {}) } : null;
+}
+
+/** Takes a dot or a comma off the front of a number that has its own separators: ".821.50" is "821.50" beside a spot of dirt. */
+function trimmed(schema: TableSchema, raw: RawRecord): RawRecord {
+  const clean = (value: string | null): string | null => value?.replace(/^\s*[.,:;'’`·]\s*(?=\d{1,3}(?:[.,\s]\d{3})*[.,]\d{2}$)/, '') ?? null;
+  const numeric = (columns: SchemaColumn[]) => new Set(columns.filter(isNumeric).map(column => column.name));
+  const fields = numeric(schema.columns);
+  return {
+    fields: Object.fromEntries(Object.entries(raw.fields).map(([name, items]) => [name, fields.has(name) ? items.map(item => ({ ...item, value: clean(item.value) })) : items])),
+    children: Object.fromEntries(Object.entries(raw.children).map(([name, rows]) => {
+      const cells = numeric(schema.children?.find(child => child.name === name)?.columns ?? []);
+      return [name, rows.map(row => ({ ...row, cells: Object.fromEntries(Object.entries(row.cells).map(([key, value]) => [key, cells.has(key) ? clean(value) : value])) }))];
+    }))
+  };
+}
+
+/** The part of a printed text that is the wanted text with a few misread letters. All digits must be the same. */
+export function similarPart(wanted: string, text: string): { start: number; end: number } | null {
+  const have = [...text.matchAll(/\S+/g)];
+  const letters = (part: string): string => part.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const goal = letters(wanted);
+  if (goal.length < 4) return null;
+  const count = wanted.split(' ').length;
+  let best: { start: number; end: number; far: number } | null = null;
+  for (let size = Math.max(1, count - 2); size <= Math.min(have.length, count + 2); size++) for (let from = 0; from + size <= have.length; from++) {
+    const [start, end] = [have[from]!.index, have[from + size - 1]!.index + have[from + size - 1]![0].length];
+    const part = letters(text.slice(start, end));
+    if (Math.abs(part.length - goal.length) * 5 > goal.length || digitsOf(once(part)) !== digitsOf(goal)) continue;
+    const far = distance(goal, part, Math.ceil(goal.length / 5));
+    if (far * 6 <= goal.length && (!best || far < best.far)) best = { start, end, far };
+  }
+  return best;
+}

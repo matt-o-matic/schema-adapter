@@ -1,0 +1,27 @@
+// Compares two readings of the same printed word. OCR reads letters as digits that look the same.
+
+/** How many letters or digits must change to turn one text into the other. It stops above `most`. */
+export function distance(a: string, b: string, most = 8): number {
+  if (Math.abs(a.length - b.length) > most || a.length > 80 || b.length > 80) return most + 1;
+  let row = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next.push(Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)));
+    row = next;
+  }
+  return row.at(-1)!;
+}
+
+// Letters and digits that look the same in many fonts.
+const SHAPES: Record<string, string> = { O: '0', o: '0', Q: '0', D: '0', I: '1', l: '1', i: '1', '|': '1', '!': '1', '[': '1', ']': '1', S: '5', s: '5', B: '8', Z: '2', z: '2', G: '6' };
+/** OCR can write one sign two times, as a letter and as a digit: "P0O-6220" for "PO-6220", and "YO1l 7HH". */
+export const once = (text: string): string => text.replace(/(?:0[Oo]|[Oo]0)(?![\p{L}\p{N}])/gu, 'O').replace(/(?:1[lI|]|[lI|]1)(?![\p{L}\p{N}])/gu, '1');
+export const shape = (text: string): string => [...once(text)].map(sign => SHAPES[sign] ?? sign.toUpperCase()).join('');
+
+/** True if OCR saw the same signs, and read a letter as the digit that looks like it. Two different digits never match. */
+export function looksSame(model: string, ocr: string): boolean {
+  const [a, b] = [once(model.replace(/\s+/g, '')), once(ocr.replace(/\s+/g, ''))];
+  if (a === b) return true;
+  if (a.length !== b.length || shape(a) !== shape(b)) return false;
+  return [...a].every((sign, at) => sign === b[at] || /\d/.test(sign) !== /\d/.test(b[at]!) || sign.toUpperCase() === b[at]!.toUpperCase());
+}

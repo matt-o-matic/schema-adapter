@@ -93,6 +93,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   };
   const readable = (page: number): boolean => { const found = pages.find(item => item.page === page); return !found?.images || (!found.incomplete && lines.some(line => line.page === page)); };
   const mark = decimalMark(lines);
+  const fromImage = lines.some(line => line.fromImage);
   const indexOf = new Map(lines.map((line, index) => [line.id, index]));
   const cited = new Map<string, string[]>(); // the place of a printed value, with the fields that use it
   const usedLines = new Set<number>();
@@ -222,6 +223,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     return iso;
   }
 
+  /** OCR does not see each narrow space, so "1 248.00" is "1248.00" on a scan. */
+  const tight = (number: string): string => fromImage ? number.replace(/\s/g, '') : number;
   /** Every place where the value is printed as a complete token. */
   function find(value: string, kind: Kind, within: number[]): Place[] {
     const wanted = squash(value);
@@ -237,7 +240,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
           if (!target || others.length) return;
           for (const item of kind === 'money' ? amountsIn(text) : datesIn(text)) {
             const same = kind === 'date' ? squash(item.text).toLowerCase() === squash(target.text).toLowerCase()
-              : (item as Amount).number === (target as Amount).number && (item as Amount).negative === (target as Amount).negative;
+              : tight((item as Amount).number) === tight((target as Amount).number) && (item as Amount).negative === (target as Amount).negative;
             if (same) places.push({ index, segment, start: item.start, end: item.end });
           }
           return;
@@ -411,7 +414,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     const [quantity, price, amount] = [part('quantity'), part('price'), part('amount')];
     if (!quantity || !price || !amount) return 'none';
     if (!fitsMath(quantity.value, price.value, amount.value, row.cells[child.columns.find(item => isNumeric(item) && cellConcept(item) === 'price')!.name]!)) return 'differs';
-    return !quantity.money && Number.isInteger(quantity.value) && price.money && amount.money && price.printed && amount.printed && Math.abs(price.value) >= 0.02 ? 'proven' : 'fits';
+    return !quantity.money && price.money && amount.money && price.printed && amount.printed && Math.abs(price.value) >= 0.02 ? 'proven' : 'fits';
   }
 
   /** Only a price that is printed with more than two decimals can be rounded, by half of its last digit. */
@@ -514,6 +517,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   const dates = spots(outside, 'date');
   const flow = amountFlow(outside, mark);
   let ranks: ReturnType<typeof rankTotals> | undefined;
+  /** A company such as "Alder Freight" is not the label of the freight. */
+  const partyNames = schema.columns.filter(column => conceptOf([column.name, ...(column.aliases ?? [])], 'party')).flatMap(column => (raw.fields[column.name] ?? []).map(item => squash(item.value ?? '').toLowerCase())).filter(Boolean);
+  const withoutNames = (text: string): string => partyNames.reduce((rest, name) => { const at = rest.toLowerCase().indexOf(name); return at < 0 ? rest : `${rest.slice(0, at)} ${rest.slice(at + name.length)}`; }, squash(text));
 
   for (const column of schema.columns) {
     data[column.name] = null;
@@ -613,7 +619,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     const own = spotsOf(kind, concept);
     if (!answers.length) {
       // OCR can lose the amount and keep its label, such as "Tax".
-      const bare = kind !== 'money' || !concept || own.length ? undefined : outside.find(line => (line.fromImage && MISSED[concept] !== undefined && !line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)) && line.segments.some(({ text }) => labelIn(text, 'money')?.concept === concept && normalizeName(text).split(' ').length <= 4)));
+      const bare = kind !== 'money' || !concept || own.length ? undefined : outside.find(line => (line.fromImage && MISSED[concept] !== undefined && !line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)) && line.segments.some(({ text }) => labelIn(withoutNames(text), 'money')?.concept === concept && normalizeName(text).split(' ').length <= 4)));
       own.push(...(MISSED[concept ?? ''] ?? []).flatMap(other => spotsOf(kind, other)));
       if (bare) add(path, 'maybe-missed', 'The document has this label, but its amount could not be read.', squash(bare.text));
       else if (own.length) add(path, 'maybe-missed', 'The document has a value with this label, but the model did not return it.', own[0]!.text);
@@ -756,7 +762,14 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       // "#1421" that stands alone can be a store, a table or a cashier.
       if (kind === 'code' && label === 'document' && concept !== 'document' && !titled(place)) return refuse('no-label', 'Only a number sign stands in front of this number.');
     } else {
-      const whole = places.find(item => complete(item, kind));
+      // "Payment Terms Net 30 days": the words in front are the label of this field.
+      const label = new Set(names.flatMap(name => normalizeName(name).split(' ')));
+      const labeled = (item: Place): boolean => {
+        const { text } = lines[item.index]!.segments[item.segment]!;
+        const before = normalizeName(text.slice(0, item.start)).split(' ').filter(word => word && word !== 'of');
+        return before.length > 0 && before.every(word => label.has(word)) && !/[\p{L}\p{N}]/u.test(text.slice(item.end));
+      };
+      const whole = places.find(item => complete(item, kind) || labeled(item));
       if (!whole) return refuse('partial-text', 'The value is only a part of the printed text.');
       place = whole;
     }

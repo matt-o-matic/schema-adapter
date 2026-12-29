@@ -1,0 +1,257 @@
+// Invoices on scanned pages: what OCR misreads, what can be corrected with a proof, and what must stay in the review.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { extractPages } from '../dist/documents/extract.js';
+import { joinReadings, visualLines, wantedWords } from '../dist/documents/reading.js';
+import { withoutRules } from '../dist/documents/scan-image.js';
+import { extract, invoice, only as record, reasons, start } from './record-helpers.js';
+
+const only = (content, answer) => record(content, answer, { assume: { dollar: 'USD' } });
+
+const lineOf = (content, id, page) => {
+  const segments = content.split('|').map((item, at) => ({ text: item.trim(), x0: at * 100, x1: at * 100 + 80 })).filter(item => item.text);
+  return { id, page, segments, text: segments.map(item => item.text).join('  '), fromImage: true };
+};
+/** Extracts from scanned pages. `pages` has the OCR lines, `numbers` the number that the split call returns for each page, and `answers` one entry for each record. */
+async function scan(pages, answers, { numbers = [], roles = [], second } = {}) {
+  let id = 0, next = 0;
+  const list = pages.map((content, index) => ({
+    page: index + 1, images: [new Uint8Array(1)], lines: content.trim().split('\n').map(line => lineOf(line, ++id, index + 1)),
+    ...(second ? { words: [wordsOf(content)], reread: async () => [wordsOf(second[index])] } : {})
+  }));
+  const provider = {
+    name: 'fake',
+    async complete({ task, responseSchema }) {
+      if (task === 'split') return { output: { pages: list.map(({ page }, index) => ({ page, segments: [start(null, { role: roles[index] ?? 'start', number: numbers[index] ?? null })] })) } };
+      const { rows = [], ...fields } = [answers].flat()[next++];
+      return { output: Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type, items, properties }]) => [key, type === 'object' ? { value: fields[key] ?? null, ...(properties?.page ? { page: null } : {}) } : rows.map(row => ({ ...Object.fromEntries(Object.keys(items.properties).map(name => [name, null])), ...row }))])) };
+    }
+  };
+  return (await extractPages(list, { schema: invoice, provider, assume: { dollar: 'USD' }, concurrency: 1 })).records;
+}
+/** The words of OCR lines, with the positions that `lineOf` gives to the columns. */
+const wordsOf = content => content.trim().split('\n').map((line, row) => ({ words: line.split('|').flatMap((cell, at) => cell.trim().split(' ').filter(Boolean).map((text, word) => ({ text, x0: at * 100 + word * 14, x1: at * 100 + word * 14 + 10, y0: row * 20, y1: row * 20 + 10, confidence: 80 }))) }));
+
+const table = `Quantity | Description | Unit Price | Amount
+2 | Copper pipe | 10.00 | 20.00
+3 | Pump seal kit | 5.00 | 15.00
+Subtotal | | | 35.00
+Tax | | | 3.50
+Total | | | $38.50`;
+const head = 'Alder Electric\nInvoice No: A-1\nDate: 2026-02-03';
+const rows = [{ quantity: '2', description: 'Copper pipe', unit_price: '10.00', amount: '20.00' }, { quantity: '3', description: 'Pump seal kit', unit_price: '5.00', amount: '15.00' }];
+const facts = { vendor: 'Alder Electric', invoice_number: 'A-1', issue_date: '2026-02-03', subtotal: '35.00', tax: '3.50', total: '$38.50', currency: '$', rows };
+const one = async (content, answer = facts, options = {}) => (await scan([content], [answer], { numbers: [answer.invoice_number], ...options }))[0];
+
+test('a clean scan is ready', async () => {
+  const record = await one(`${head}\n${table}`);
+  assert.deepEqual(record.review, []);
+  assert.equal(record.data.total, 38.5);
+});
+
+test('a letter that OCR reads as a digit is corrected, if two answers of the model agree', async () => {
+  for (const [number, ocr] of [['I316869', '1316869'], ['SI/0000689', 'S1/0000689'], ['PO-48308', 'P0-48308']]) {
+    const page = `${head.replace('A-1', ocr)}\n${table}`;
+    const record = await one(page, { ...facts, invoice_number: number });
+    assert.deepEqual([record.data.invoice_number, reasons(record, 'invoice_number'), reasons(record, null)], [number, [], []], number);
+    const alone = await one(page, { ...facts, invoice_number: number }, { numbers: [ocr] });
+    assert.ok(alone.review.length > 0, `${number}: the two answers differ`);
+  }
+});
+
+test('a different digit in a number stays in the review', async () => {
+  for (const [number, ocr] of [['I316869', '1316889'], ['A-1501', 'A-1507'], ['1316869', 'I316869'], ['INV-10B', 'INV-108']]) {
+    const record = await one(`${head.replace('A-1', ocr)}\n${table}`, { ...facts, invoice_number: number });
+    assert.ok(record.review.some(entry => entry.path === 'invoice_number' || entry.path === null), `${number} against ${ocr}`);
+  }
+});
+
+test('two of three readings settle the number', async () => {
+  const page = `${head.replace('A-1', 'S1/0000697')}\n${table}`;
+  const record = await one(page, { ...facts, invoice_number: 'SI/000697' }, { numbers: ['SI/0000697'] });
+  assert.deepEqual([record.data.invoice_number, record.review], ['SI/0000697', []]);
+  const apart = await one(page, { ...facts, invoice_number: 'SI/000697' }, { numbers: ['SI/0000692'] });
+  assert.ok(apart.review.length > 0);
+});
+
+test('a digit behind the title is not a second number', async () => {
+  const page = `Invoice\n${head.replace('A-1', 'A-1501')}\n${table}`;
+  const record = await one(page.replace('Invoice', 'Invoice 7'), { ...facts, invoice_number: 'A-1501' }, { second: [page] });
+  assert.deepEqual(record.review, []);
+});
+
+test('a number keeps its printed form if the model adds a space', async () => {
+  const record = await one(`${head.replace('A-1', 'CL-0040301')}\nPO Number: PO-57172\n${table}`, { ...facts, invoice_number: 'CL -0040301', po_number: 'PO-57 172' });
+  assert.deepEqual([record.data.invoice_number, record.data.po_number], ['CL-0040301', 'PO-57172']);
+});
+
+test('the arithmetic of a row corrects a misread number, and nothing else does', async () => {
+  const wrong = await one(`${head}\n${table.replace('10.00 | 20.00', '10.00 | 2000')}`);
+  assert.deepEqual([wrong.children.lines[0].amount, reasons(wrong, 'lines[0].amount')], [20, []]);
+  const lost = await one(`${head}\n${table.replace('10.00 | 20.00', '1000 | 2000')}`);
+  assert.deepEqual([lost.children.lines[0].unit_price, lost.children.lines[0].amount], [10, 20]);
+  // The price and the amount are the same number, and OCR misread one of them.
+  const page = `${head}\nQuantity | Description | Unit Price | Amount\n1 | Copper pipe | 1,944.30 | 1.944.30\nTotal | | | $1,944.30`;
+  const same = await one(page, { ...facts, subtotal: null, tax: null, total: '$1,944.30', rows: [{ quantity: '1', description: 'Copper pipe', unit_price: '1,944.30', amount: '1,944.30' }] });
+  assert.deepEqual([same.children.lines[0].amount, same.review], [1944.3, []]);
+  // Two times 10.00 is not 28.00, so nothing shows which reading is right.
+  const doubt = await one(`${head}\n${table}`, { ...facts, rows: [{ ...rows[0], amount: '28.00' }, rows[1]] });
+  assert.deepEqual([doubt.children.lines[0].amount, doubt.ready], [null, false]);
+});
+
+test('the sum of a document corrects one misread total, and two misread totals stay in the review', async () => {
+  const fixed = await one(`${head}\n${table.replace('| 3.50', '| 3.90')}`);
+  assert.deepEqual([fixed.data.tax, reasons(fixed, 'tax')], [3.5, []]);
+  const two = await one(`${head}\n${table.replace('| 3.50', '| 3.90').replace('$38.50', '$33.50')}`);
+  assert.equal(two.data.total, null);
+  assert.equal(two.data.tax, null);
+});
+
+test('dirt in front of a number does not change it', async () => {
+  const dash = await one(`${head}\n${table.replace('Subtotal | | | 35.00', 'Subtotal - 35.00')}`);
+  assert.deepEqual([dash.data.subtotal, dash.review], [35, []]);
+  const spot = await one(`${head}\n${table}`, { ...facts, rows: [{ ...rows[0], quantity: '.2' }, rows[1]] });
+  assert.deepEqual([spot.children.lines[0].quantity, spot.review], [2, []]);
+});
+
+test('a number with the separators of another country keeps the printed form', async () => {
+  const record = await one(`${head}\n${table.replaceAll('5.00 | 15.00', '1,005.00 | 3,015.00').replace('| 35.00', '| 3,035.00').replace('$38.50', '$3,038.50')}`, { ...facts, subtotal: '3.035,00', total: '$3,038.50', rows: [rows[0], { ...rows[1], unit_price: '1,005.00', amount: '3.015,00' }] });
+  assert.deepEqual([record.data.subtotal, record.children.lines[1].amount, record.review], [3035, 3015, []]);
+});
+
+test('separators that OCR confuses are corrected if all digits are the same', async () => {
+  const record = await one(`${head}\n${table.replace('| 35.00', '| 35,00')}`);
+  assert.deepEqual([record.data.subtotal, reasons(record, 'subtotal')], [35, []]);
+});
+
+test('a narrow space between thousands can be missing on a scan', async () => {
+  const page = `${head}\nQuantity | Description | Unit Price | Amount\n5 | Copper pipe | 249.60 | 1248.00\nTotal | | | $1248.00`;
+  const record = await one(page, { vendor: 'Alder Electric', invoice_number: 'A-1', issue_date: '2026-02-03', total: '$1 248.00', rows: [{ quantity: '5', description: 'Copper pipe', unit_price: '249.60', amount: '1 248.00' }] });
+  assert.deepEqual([record.children.lines[0].amount, record.data.total], [1248, 1248]);
+});
+
+test('OCR forms of a page count join the pages of a document', async () => {
+  const last = `Alder Electric | Invoice No: A-1\nTotal | | | $38.50`;
+  for (const [first, second] of [['Page 1 of 2', 'Page 20f 2'], ['lof2', '20f2'], ['10of2', '2 0f 2'], ['1of2', '2of2']]) {
+    const records = await scan([`${head}\n${table.split('\n').slice(0, 3).join('\n')}\n${first}`, `${last}\n${second}`], [{ ...facts, subtotal: null, tax: null }], { numbers: ['A-1', 'A-1'], roles: ['start', 'continues'] });
+    assert.equal(records.length, 1, `${first}, ${second}`);
+    assert.deepEqual(reasons(records[0], null), [], `${first}, ${second}`);
+  }
+});
+
+test('one number in two OCR forms is one document', async () => {
+  const records = await scan([`${head.replace('A-1', '1316869')}\n${table.split('\n').slice(0, 3).join('\n')}\nPage 1 of 2`, `Alder Electric | Invoice No: I316869\nTotal | | | $38.50\nPage 2 of 2`],
+    [{ ...facts, invoice_number: 'I316869', subtotal: null, tax: null }], { numbers: ['I316869', 'I316869'], roles: ['start', 'continues'] });
+  assert.equal(records.length, 1);
+  assert.deepEqual([records[0].data.invoice_number, reasons(records[0], null)], ['I316869', []]);
+});
+
+test('a second reading gives the words that the first one lost', async () => {
+  const page = `${head}\n${table.split('\n').slice(0, 3).join('\n')}\nTotal | | | $35.00`;
+  const answer = { ...facts, subtotal: null, tax: null, total: '$35.00' };
+  const broken = page.replace('$35.00', '$3#.0O');
+  assert.equal((await one(broken, answer)).ready, false);
+  const record = await one(broken, answer, { second: [page] });
+  assert.deepEqual([record.data.total, record.review], [35, []]);
+  // Both readings show another amount, so the answer of the model is not used.
+  const other = page.replace('$35.00', '$85.00');
+  assert.equal((await one(other, answer, { second: [other] })).data.total, null);
+});
+
+test('two readings are joined word by word', () => {
+  const word = (text, x0, confidence = 90, y0 = 0) => ({ text, x0, x1: x0 + 40, y0, y1: y0 + 10, confidence });
+  const text = (first, second, wanted = []) => joinReadings([{ words: first }], [{ words: second }], wantedWords(wanted)).map(line => line.segments.map(item => item.text).join(' | '));
+  assert.deepEqual(text([word('Tota1', 0, 60), word('38.50', 200)], [word('Total', 1, 90), word('38.S0', 199, 40)]), ['Total | 38.50']);
+  assert.deepEqual(text([word('38.80', 0, 95)], [word('38.50', 0, 60)], ['38.50']), ['38.50']);
+  assert.deepEqual(text([word('Tax', 0)], [word('Tax', 0), word('3.50', 200, 90)]), ['Tax | 3.50']);
+  // Only the first reading has the sign.
+  assert.deepEqual(text([word('10', 0), word('~~', 60, 20), word('Pipe', 200)], [word('10', 0), word('Pipe', 200)]), ['10 | Pipe']);
+  assert.deepEqual(text([word('-', 0, 20), word('45.00', 60)], [word('45.00', 60)]), ['- | 45.00']);
+  // Only the second reading has these words. The parts of a ruled line have a low confidence.
+  assert.deepEqual(text([word('Date', 0)], [word('Date', 0), word('0020', 200, 60)]), ['Date']);
+  assert.deepEqual(text([word('Date', 0)], [word('Date', 0), word('45,00', 200, 60)], ['45.00']), ['Date | 45,00']);
+  assert.deepEqual(joinReadings([{ words: [word('Tax', 0)] }], [{ words: [word('Tax', 0)] }, { words: [word('Total', 0, 90, 40)] }], wantedWords([])).map(line => line.segments[0].text), ['Tax', 'Total']);
+});
+
+test('spots on the page are not words', () => {
+  const word = (text, x0, width, height) => ({ text, x0, x1: x0 + width, y0: 10 - height, y1: 10, confidence: 30 });
+  const lines = visualLines([{ words: [word('i', 0, 1, 1), word('Item', 40, 40, 10), word('Total', 200, 50, 10), word('¢', 300, 1, 1)] }]);
+  assert.deepEqual(lines[0].map(item => item.text), ['Item', 'Total']);
+  // A dash is a sign, and it can stand in its own column.
+  assert.deepEqual(visualLines([{ words: [word('-', 100, 5, 1), word('45.00', 140, 50, 10)] }])[0].map(item => item.text), ['-', '45.00']);
+});
+
+test('ruled lines are removed from the image, and letters and dark areas stay', () => {
+  const [width, height] = [600, 200];
+  const pixels = new Uint8Array(width * height).fill(255);
+  const paint = (x0, y0, x1, y1) => { for (let y = y0; y < y1; y++) pixels.fill(0, y * width + x0, y * width + x1); };
+  paint(10, 20, 590, 23); // a line under a header
+  paint(300, 40, 302, 190); // a line between two columns
+  paint(50, 60, 53, 80); // a stroke of a letter
+  paint(100, 60, 125, 63); // a dash
+  paint(400, 100, 590, 180); // a dark area
+  const out = withoutRules(pixels, width, height);
+  const dark = (x, y) => out[y * width + x] === 0;
+  assert.deepEqual([dark(100, 21), dark(301, 100), dark(51, 70), dark(110, 61), dark(500, 140)], [false, false, true, true, true]);
+});
+
+test('a company name with the word freight is not a lost amount', async () => {
+  const answer = { ...facts, vendor: 'Stonemill Freight' };
+  assert.deepEqual(reasons(await one(`${head.replace('Alder Electric', 'Stonemill Freight')}\n${table}`, answer), 'shipping'), []);
+  // The label of a lost amount is still found.
+  assert.deepEqual(reasons(await one(`${head.replace('Alder Electric', 'Stonemill Freight')}\n${table.replace('Tax |', 'Freight |')}`, { ...answer, tax: null }), 'shipping').length, 1);
+});
+
+test('a lost space in front of a currency code, and a misread "ID:", are corrected', () => {
+  const read = text => visualLines([{ words: [{ text, x0: 0, x1: 100, y0: 0, y1: 10 }] }])[0][0].text;
+  assert.deepEqual(['Invoice TotalUSD 45.00', 'Invoice 1D: 224', 'TotalABC 45.00', 'Flat 1D', 'McUSD'].map(read), ['Invoice Total USD 45.00', 'Invoice ID: 224', 'TotalABC 45.00', 'Flat 1D', 'McUSD']);
+});
+
+test('a dot in front of an amount is a spot on the page', async () => {
+  const record = await one(`${head}\n${table}`, { ...facts, rows: [{ ...rows[0], amount: '.20.00' }, rows[1]] });
+  assert.equal(record.children.lines[0].amount, 20);
+});
+
+test('a column of row numbers is not the quantity', async () => {
+  const content = `${head}\n# | Description | Qty | Amount\n1 | Copper pipe | 2 | 20.00\n2 | Pump seal kit | 3 | 15.00\nTotal | $35.00`;
+  const record = await only(content, { ...facts, subtotal: null, tax: null, total: '$35.00', rows: rows.map((row, index) => ({ ...row, unit_price: null, line: index + 5 })) });
+  assert.deepEqual(record.review, []);
+  assert.deepEqual(record.children.lines.map(line => line.quantity), [2, 3]);
+});
+
+const dated = (issue, due, more = '') => `Alder Electric\nInvoice No: A-1\nInvoice Date: ${issue}\nDue Date: ${due}${more}\nTotal | $35.00`;
+const dates = (issue_date, due_date, more = {}) => ({ vendor: 'Alder Electric', invoice_number: 'A-1', issue_date, due_date, total: '$35.00', ...more });
+
+test('the due date and the terms settle the order of the day and the month', async () => {
+  const one = await only(dated('04/03/2026', '05/03/2026', '\nTerms: Net 30'), dates('04/03/2026', '05/03/2026', { payment_terms: 'Net 30' }));
+  assert.deepEqual([one.data.issue_date, one.data.due_date], ['2026-04-03', '2026-05-03']);
+  // In one order the document would be due before it was written.
+  const two = await only(dated('05/02/2026', '04/03/2026'), dates('05/02/2026', '04/03/2026'));
+  assert.deepEqual([two.data.issue_date, two.data.due_date], ['2026-02-05', '2026-03-04']);
+  const open = await only(dated('02/03/2026', '04/05/2026'), dates('02/03/2026', '04/05/2026'));
+  assert.deepEqual([open.data.issue_date, open.ready], [null, false]);
+});
+
+test('another invoice of the vendor settles the order of the day and the month', async () => {
+  const pages = [dated('02/03/2026', '04/05/2026'), dated('25/03/2026', '24/04/2026').replace('A-1', 'A-2')].join('\f');
+  const answers = [dates('02/03/2026', '04/05/2026'), dates('25/03/2026', '24/04/2026', { invoice_number: 'A-2' })];
+  const { records } = await extract(pages, answers, { assume: { dollar: 'USD' }, pages: { 1: [start(1, { number: 'A-1' })], 2: [start(6, { number: 'A-2' })] } });
+  assert.equal(records[0].data.issue_date, '2026-03-02');
+  const other = await extract(pages.replace('Alder Electric\nInvoice No: A-2', 'Corbel Roofing\nInvoice No: A-2'), [answers[0], { ...answers[1], vendor: 'Corbel Roofing' }], { assume: { dollar: 'USD' }, pages: { 1: [start(1, { number: 'A-1' })], 2: [start(6, { number: 'A-2' })] } });
+  assert.equal(other.records[0].data.issue_date, null);
+});
+
+test('a sentence with the due date is not the payment terms', async () => {
+  const content = `${head}\nTotal | $35.00\nPayable by March 31, 2026`;
+  const answer = { ...facts, subtotal: null, tax: null, currency: null, rows: [], total: '$35.00', payment_terms: 'Payable by March 31, 2026' };
+  const missed = await only(content, answer);
+  assert.equal(missed.data.payment_terms, null);
+  assert.deepEqual(reasons(missed, 'due_date'), ['maybe-missed']);
+  const both = await only(content, { ...answer, due_date: 'March 31, 2026' });
+  assert.deepEqual([both.data.payment_terms, both.data.due_date, both.ready], [null, '2026-03-31', true]);
+});
+
+test('payment terms without a colon behind the label are complete', async () => {
+  const record = await only(`${head}\nPayment Terms Net 15 days\nTotal | $35.00`, { ...facts, subtotal: null, tax: null, currency: null, rows: [], total: '$35.00', payment_terms: 'Net 15 days' });
+  assert.deepEqual([record.data.payment_terms, record.review], ['Net 15 days', []]);
+});

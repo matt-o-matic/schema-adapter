@@ -8,7 +8,10 @@ import { loadFile, type FileInput } from '../read.js';
 import { requireSchema } from '../schema.js';
 import type { JsonSchema, Limits, ModelProvider, ModelResponse, OutputRow, TableSchema } from '../types.js';
 import { readPages, type Line, type Page } from './pages.js';
+import { lookAgain, type Reading } from './second-look.js';
+import { clearTerms, dateOrders } from './settle.js';
 import { pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
+import { withoutRowNumbers } from './tidy.js';
 import { checkRecord, type Assume, type CheckedRecord, type Cited, type CitedRow, type RawRecord, type RecordReview, type TotalResult, type ValueSource } from './verify.js';
 
 export interface ExtractProgress { stage: 'read' | 'split' | 'extract'; done: number; total: number }
@@ -171,7 +174,7 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
   if (split.failed.length && !split.records.length) throw split.errors[0];
 
   const byNumber = new Map(pages.map(page => [page.page, page]));
-  const results: (ExtractedRecord | null)[] = split.records.map(() => null);
+  const found: (Reading | null)[] = split.records.map(() => null);
   const failed = [...split.failed];
   const errors: unknown[] = [];
   done = 0;
@@ -193,10 +196,13 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
       answers[index]![position] = () => readAnswer(output, part, fields, children, raw);
       if (broken.has(index) || Object.keys(answers[index]!).length < parts[index]!.length) return;
       for (const add of answers[index]!) add();
-      const lines = record.segments.flatMap(segment => segment.lines);
-      const checked: CheckedRecord = checkRecord(schema, raw, lines, numbers.map(number => byNumber.get(number)!), assume, record.number);
-      const review = [...record.flags, ...checked.review];
-      results[index] = { pages: numbers, ...checked, review, ready: !review.length };
+      const lines = withoutRowNumbers(record.segments.flatMap(segment => segment.lines));
+      const check = (options: Assume, within: Line[], values: RawRecord, number = record.number): CheckedRecord => {
+        const checked = checkRecord(schema, values, within, numbers.map(number => byNumber.get(number)!), options, number);
+        clearTerms(schema, checked, within);
+        return checked;
+      };
+      found[index] = { record, raw, numbers, lines, check, checked: check(assume, lines, raw) };
     } catch (error) {
       if (!(error instanceof AdapterError) || error.code === 'ABORTED') throw error;
       if (broken.has(index)) return;
@@ -206,7 +212,16 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
     }
     onProgress?.({ stage: 'extract', done: ++done, total: split.records.length });
   });
-  if (errors.length && !results.some(Boolean)) throw errors[0];
+  if (errors.length && !found.some(Boolean)) throw errors[0];
+
+  await lookAgain(schema, found, byNumber, assume, signal);
+  // Other documents of the same vendor can show the order of the day and the month.
+  if (!assume.dateOrder) dateOrders(schema, found).forEach((dateOrder, index) => { if (dateOrder) found[index]!.checked = found[index]!.check({ ...assume, dateOrder }, found[index]!.lines, found[index]!.raw, found[index]!.number); });
+  const results = found.map((item, index): ExtractedRecord | null => {
+    if (!item) return null;
+    const review = [...split.records[index]!.flags, ...item.checked.review];
+    return { pages: item.numbers, ...item.checked, review, ready: !review.length };
+  });
 
   const position = new Map<number, number>();
   results.forEach((record, index) => { if (record) position.set(index, position.size); });

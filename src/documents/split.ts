@@ -4,6 +4,7 @@ import { AdapterError } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse } from '../types.js';
 import { amountsIn, codeSpots, CURRENCIES, hasWords, headerOf, isMisreadPage, isSummary, labelIn, pageOf, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
+import { looksSame, shape } from './lookalike.js';
 import type { Line, Page } from './pages.js';
 import type { RecordReview, ReviewReason } from './verify.js';
 
@@ -23,6 +24,8 @@ interface Segment {
   lines: Line[];
   role: 'start' | 'continues' | 'blank' | 'cover' | 'terms' | 'other';
   number: string | null;
+  /** The number in the answer of the model, also if OCR reads another one. */
+  said: string | null;
   position: { n: number; of: number | null } | null;
   image: boolean;
   sideBySide: boolean;
@@ -130,6 +133,14 @@ function misread(a: string, b: string): boolean {
   return row.at(-1)! * 4 <= Math.max(a.length, b.length);
 }
 
+/** The page number of a line. OCR reads "2 of 3" as "20f 3", "2 0f 3", "20of3" or "lof3". Without the word "page", nothing else can be there. */
+const positionIn = (text: string, image: boolean): { n: number; of: number | null } | null =>
+  pageOf(image ? text.replace(/(\bpage\W{0,3}|^\W*)(\d{1,3}|[lI|])[.,]?\s?[0oO]{1,2}\s?f\s?(\d{1,3})(?!\d)/i, (found, lead: string, n: string, of: string, at: number) => {
+    if (!/page/i.test(lead) && /[\p{L}\p{N}]/u.test(text.slice(at + found.length))) return found;
+    const page = /\d/.test(n) ? n : '1';
+    return `${lead}${+page > +of && page.endsWith('0') ? page.slice(0, -1) : page} of ${of}`;
+  }) : text);
+
 /** Two copies of one document, or `unsure` if they are almost the same. */
 function sameContent(left: Content, right: Content): boolean | 'unsure' {
   if (!left.words.length || !right.words.length) return false;
@@ -235,15 +246,23 @@ function segmentsOf(page: Page, answer: Answer['pages'][number]): Segment[] {
     const own = labeledNumbers(lines);
     const claimed = item.number && normal(item.number);
     const printed = claimed && lines.some(line => normal(line.text).includes(claimed)) ? claimed : null;
-    const number = printed ?? (own.length === 1 ? own[0]! : null) ?? (page.images ? claimed : null) ?? null;
-    const position = lines.flatMap(line => line.segments).map(segment => pageOf(segment.text)).find(Boolean) ?? null;
-    return { page: page.page, lines, role: item.role, number, position, image: Boolean(page.images), sideBySide: item.side_by_side || repeatsOnLine(lines), unclear, doubtful: doubtful[index]! };
+    // "1316869" is the reading of OCR for "I316869", and the model sees the shape of the letter.
+    const similar = Boolean(page.images && claimed && own.length === 1 && looksSame(claimed, own[0]!));
+    const number = printed ?? (own.length === 1 && !similar ? own[0]! : null) ?? (page.images ? claimed : null) ?? null;
+    const position = lines.flatMap(line => line.segments).map(segment => positionIn(segment.text, Boolean(page.images))).find(Boolean) ?? null;
+    return { page: page.page, lines, role: item.role, number, said: item.number, position, image: Boolean(page.images), sideBySide: item.side_by_side || repeatsOnLine(lines), unclear, doubtful: doubtful[index]! };
   });
 }
 
 function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, failed: FailedPart[]): { records: FoundRecord[]; pages: PageUse[] } {
   const uses: (Omit<PageUse, 'records'> & { segment?: Segment })[] = [];
   const records: FoundRecord[] = [];
+  const segments = new Map(pages.flatMap(page => { const answer = answers.get(page.page); return answer ? [[page.page, segmentsOf(page, answer)] as const] : []; }));
+  // The number of one document can be "I316869" on one scanned page and "1316869" on the next one.
+  const written = new Map<string, string>();
+  for (const { image, number } of [...segments.values()].flat()) if (image && number && !/\p{L}/u.test(written.get(shape(number)) ?? '')) written.set(shape(number), number);
+  const oneForm = (number: string, image: boolean): string => (image && written.get(shape(number))) || number;
+  for (const segment of [...segments.values()].flat()) if (segment.number) segment.number = oneForm(segment.number, segment.image);
   const failedPages = new Set(failed.flatMap(part => part.pages));
   const flag = (record: FoundRecord, reason: ReviewReason, message: string): void => { if (!record.flags.some(item => item.reason === reason)) record.flags.push({ path: null, reason, message }); };
   const textOf = (record: FoundRecord): Line[] => record.segments.flatMap(segment => segment.lines);
@@ -260,15 +279,14 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
   };
 
   for (const page of pages) {
-    const answer = answers.get(page.page);
-    if (!answer) {
+    if (!segments.has(page.page)) {
       if (failedPages.has(page.page)) uses.push({ page: page.page, role: 'failed' });
       else uses.push({ page: page.page, role: 'unassigned', note: 'The model gave no usable answer for this page.' });
       if (current) flag(current, 'next-to-failed-page', `Page ${page.page} was not read, and it can belong to this record.`);
       afterFailure = true;
       continue;
     }
-    for (const segment of segmentsOf(page, answer)) {
+    for (const segment of segments.get(page.page)!) {
       const before: FoundRecord | null = current;
       if (segment.role !== 'start' && segment.role !== 'continues') {
         const text = segment.lines.map(line => line.text).filter(line => !pageOf(line) && !/intentionally\s+(?:left\s+)?blank/i.test(line));
@@ -358,7 +376,10 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       const missing = Array.from({ length: of }, (_, index) => index + 1).filter(number => !have.has(number));
       if (missing.length) flag(record, 'page-missing', `The document says that it has ${of} pages, but page ${missing.join(', ')} was not found.`);
     } else if (positions[0] && positions[0].n > 1) flag(record, 'page-missing', `The first page that was found is page ${positions[0].n}.`);
-    const own = labeledNumbers(textOf(record));
+    const image = record.segments.some(segment => segment.image);
+    const labeled = [...new Set(labeledNumbers(textOf(record)).map(number => oneForm(number, image)))];
+    // OCR reads dirt behind the title as "Invoice 3".
+    const own = image && record.number && record.number.length > 3 && labeled.includes(record.number) ? labeled.filter(number => number.length > 2) : labeled;
     if (own.length > 1 && !record.segments.some(segment => segment.unclear)) flag(record, 'several-documents', `The record has several document numbers: ${own.slice(0, 5).join(', ')}.`);
     if (!record.number && secondStart(textOf(record))) flag(record, 'several-documents', 'The record has two dates that are each followed by a total, so it can be two documents.');
     if (record.number && own.length === 1 && own[0] !== record.number) flag(record, 'several-documents', `The document number can be ${own[0]} or ${record.number}.`);
