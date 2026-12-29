@@ -20,6 +20,10 @@ export interface RawTable {
   review?: Table['review'];
   /** The reader already knows whether the first row is a header, so nothing is detected. */
   header?: 'first' | 'none';
+  /** The title that stands over the table and is not in `rows`. */
+  titles?: string[];
+  /** The rows that have a text over them that is not a title. The section title above does not hold for them. */
+  sectionEnds?: number[];
   /** A reason for each row that cannot be used. */
   problems?: (string | undefined)[];
 }
@@ -221,8 +225,8 @@ function namesBelow(lines: Line[], start: number, end: number, raw: RawTable): n
 export type HeaderRows = Record<string, number | 'none'>;
 
 function findHeader(lines: Line[], raw: RawTable, forced: number | 'none' | undefined): { titles: string[]; header: Line[]; body: Line[]; headerless: boolean } {
-  if (forced === undefined && raw.header === 'first' && lines.length) return { titles: [], header: [lines[0]!], body: lines.slice(1), headerless: false };
-  if (forced === 'none' || (forced === undefined && raw.header === 'none')) return { titles: [], header: [], body: lines, headerless: true };
+  if (forced === undefined && raw.header === 'first' && lines.length) return { titles: raw.titles ?? [], header: [lines[0]!], body: lines.slice(1), headerless: false };
+  if (forced === 'none' || (forced === undefined && raw.header === 'none')) return { titles: raw.titles ?? [], header: [], body: lines, headerless: true };
   if (forced !== undefined) {
     const at = lines.findIndex(line => rowNumberOf(raw, line) === forced);
     if (at >= 0) return { titles: lines.slice(0, at).map(line => line.cells.map(text).filter(Boolean).join(' ')), header: [lines[at]!], body: lines.slice(at + 1), headerless: false };
@@ -345,9 +349,11 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
   if (headerSuspect) notes.push(unnamed ? 'Most columns have no name. Check the header row, or set headerRows.' : 'The header row looks like data. Check it, or set headerRows.');
 
   const first = header.at(-1);
-  const sections = raw.kind === 'json' ? null : sectionTitles(rows, titles, new Set(data.map(line => line.rawIndex)), data, body);
+  const sections = raw.kind === 'json' ? null : sectionTitles(rows, titles, new Set(data.map(line => line.rawIndex)), data, body, raw.sectionEnds);
   let sectionColumn: string | undefined;
   if (sections) {
+    const titled = sections.findIndex(section => section !== null);
+    if (sections.some((section, index) => index > titled && !section && !rows[index]!.problem)) notes.push('A long text stands between the rows, and it is not clear if it is a title. The rows below it have no section.');
     const shared = sharedLabel(sections);
     sectionColumn = shared ? uniqueLabels([...columns, shared], [...used, -1]).at(-1)! : ['Section', 'Section title'].find(name => !columns.includes(name)) ?? uniqueLabels([...columns, 'Section'], [...used, -1]).at(-1)!;
     columns.push(sectionColumn);
@@ -397,6 +403,9 @@ function markSummaries(rows: Row[]): number {
 const CONTINUED = /\s?[([]\s?(?:continued|cont['’]?d|cont)\.?\s?[)\]]|(?:\s?-)?\s(?:continued|cont['’]?d|cont\.)$/gi;
 
 const LONGEST_TITLE = 100;
+/** A longer text is a title only if it does not read like a sentence, such as the name of a product with its details. */
+const LONGEST_NAME = 300;
+const SENTENCE = /[.;:,]$|\p{Ll}[.;] \p{Lu}/u;
 
 /** "Category", if every title in use reads "Category: ...". Then it is the name, and the rest is the value. */
 function sharedLabel(sections: (string | null)[]): string | null {
@@ -410,8 +419,12 @@ function sharedLabel(sections: (string | null)[]): string | null {
   return label;
 }
 
-/** The section title above each row, or null if the table has fewer than two sections. */
-function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: Line[], body: Line[]): (string | null)[] | null {
+/**
+ * The section title above each row, or null if the table has fewer than two sections. A long text that is
+ * not a title ends the section above it, because the rows below it can belong to another one.
+ */
+function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: Line[], body: Line[], breaks: number[] = []): (string | null)[] | null {
+  const ends = new Set<Row>();
   const label = (row: Row): string | null => {
     if (!row.problem || isBlank(row.cells[0])) return null;
     const filled = row.cells.filter(cell => !isBlank(cell));
@@ -420,16 +433,20 @@ function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: L
     if (filled.length !== 1 && !pair) return null;
     const value = filled.map(text).join(' ').replace(/\s?:$/, '');
     // A notice between two rows is not a title.
-    return TOTAL_START.test(value) || value.startsWith('*') || value.length > LONGEST_TITLE ? null : value.replace(CONTINUED, '').trim() || null;
+    if (TOTAL_START.test(value) || value.startsWith('*')) return null;
+    if (value.length > LONGEST_NAME || (value.length > LONGEST_TITLE && SENTENCE.test(value))) { ends.add(row); return null; }
+    return value.replace(CONTINUED, '').trim() || null;
   };
   // If the header comes again under a section title, the title over the first header is a section title too.
   const headerAfter = new Set(body.flatMap((line, index) => index && !kept.has(line.rawIndex) ? [body[index - 1]!.rawIndex] : []));
   let section: string | null = rows.some((row, index) => label(row) && headerAfter.has(data[index]!.rawIndex)) ? titles.at(-1)?.replace(CONTINUED, '').trim() || null : null;
-  let open = false;
+  let open = false, next = 0;
   const used = new Set<string>();
-  const result = rows.map(row => {
+  const result = rows.map((row, index) => {
+    for (; next < breaks.length && breaks[next]! <= data[index]!.rawIndex; next++) section = null;
     const title = label(row);
     if (title) section = open && section !== title ? `${section} / ${title}` : title;
+    else if (ends.has(row)) section = null;
     else if (!row.problem && section) used.add(section);
     open = Boolean(title);
     return title ? null : section;
@@ -598,6 +615,7 @@ export function joinPages(tables: RawTable[]): RawTable[] {
     if (!skip && (known ? table.header === 'first' : startsWithHeader(table.rows))) { start(); continue; }
     if (previous.firstPage === previous.lastPage) previous.notes!.push('Tables on consecutive pages were joined. Check the first row of each page.');
     // normalizeTable skips the repeated header, unless the caller says that there is no header.
+    if (table.sectionEnds) previous.sectionEnds = [...previous.sectionEnds ?? [], ...table.sectionEnds.map(index => index + previous.rows.length)];
     previous.rows.push(...next);
     previous.problems!.push(...table.rows.map((_, index) => table.problems?.[index]));
     previous.rowNumbers!.push(...(table.rowNumbers ?? table.rows.map((_, index) => index + 1)));

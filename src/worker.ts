@@ -27,9 +27,10 @@ async function extract({ bytes, format, limits, headerRows }: { bytes: Uint8Arra
     // The PDF reader saw which rows are headers. Its tables are in the same order as in the text.
     let next = 0;
     for (const table of found) {
-      const head = heads[next] as { page: number; rows: number; header?: 'first' | 'none' } | undefined;
+      const head = heads[next] as { page: number; rows: number; header?: 'first' | 'none'; ends?: number[] } | undefined;
       if (head?.page !== table.page || head?.rows !== table.rows.length) continue;
       if (head.header) table.header = head.header;
+      if (head.ends?.length) table.sectionEnds = head.ends;
       next += 1;
     }
     checkTableLimits(found.map(table => ({ ...table, kind: 'document' as const })), limits);

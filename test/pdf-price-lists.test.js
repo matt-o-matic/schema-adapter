@@ -612,3 +612,22 @@ test('keeps a name over an empty column', async () => {
   ]);
   assert.deepEqual(empty.columns.slice(0, 5), ['Item', '*', 'Description', 'Model', 'Price']);
 });
+
+test('starts a new section at a title of five lines, and ends the section at a long text that is not a title', async () => {
+  const xs = [50, 140, 230, 320, 420], names = ['Size', 'Code', 'Carton', 'Pallet', 'Price'];
+  const rows = (first, count) => Array.from({ length: count }, (_, index) => [`${index + 1} in`, `0${first + index}`, '25', '720', `${first - 3200 + index}.50`]);
+  const page = long => read([
+    ...line(80, xs, names, 9), ['t', 50, 100, 'Part No. 108 Flush Bushing', 10, true], ...rows(3271, 3).flatMap((row, index) => line(116 + index * 13, xs, row)),
+    ...long.map((text, index) => ['t', 50, 168 + index * 12, text, 10, true]), ...rows(3285, 4).flatMap((row, index) => line(232 + index * 13, xs, row)),
+    ['t', 50, 298, 'Part No. 110 Cleanout Plug', 10, true], ...rows(3391, 3).flatMap((row, index) => line(314 + index * 13, xs, row))
+  ]);
+  const sectionOf = (table, code) => { const at = table.columns.indexOf('Section'); return table.rows.find(row => row.cells[1] === code).cells[at]; };
+  const title = ['Part No. 109 Male Adapter', '(will not accept a tail piece with a', 'ferrule of any other brand or size)', '(spigot by thread, for cold water,', 'gray, with a short collar)'];
+  const [named] = await page(title);
+  assert.equal(sectionOf(named, '03271'), 'Part No. 108 Flush Bushing');
+  assert.equal(sectionOf(named, '03285'), title.join(' '));
+  assert.equal(sectionOf(named, '03391'), 'Part No. 110 Cleanout Plug');
+  const [ended] = await page(['The adapters below fit pipes of both kinds', 'and are sold by the piece. Ask the office', 'for the date of the next delivery before you', 'order more than one pallet, and tell us the', 'place where the truck can stop']);
+  assert.notEqual(sectionOf(ended, '03285'), 'Part No. 108 Flush Bushing');
+  if (!sectionOf(ended, '03285')) assert.match(ended.notes.join(' '), /rows below it have no section/);
+});

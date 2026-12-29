@@ -17,6 +17,8 @@ interface Row {
   cells: string[]; top: number; bottom: number; h: number; orders: number[];
   /** A title that stands between two parts of a table. */
   label?: boolean;
+  /** A blank label: text stands here that is not a title, so the title above does not hold for the rows below. */
+  end?: boolean;
   /** The space between two borders that the row is in. */
   band?: number;
   /** The last column of a cell that covers more than one. */
@@ -35,7 +37,7 @@ interface Block {
 }
 interface Settled { rows: Row[]; header?: 'first' | 'none' }
 /** `header` tells if the first row holds the names of the columns, if that is certain. */
-export interface PageTable { top: number; rows: string[][]; orders: Set<number>; header?: 'first' | 'none' }
+export interface PageTable { top: number; rows: string[][]; orders: Set<number>; header?: 'first' | 'none'; ends: number[] }
 
 const MIN_TABLE_LINES = 3;
 const MAX_MEAN_CELL_CHARS = 40;
@@ -1311,7 +1313,8 @@ function stack(block: Block, part: Block, titles: Line[], cuts: Rule[], inside: 
   const named = joined.ruled ? [] : titles.flatMap(line => { const parts = nameLine(line, columns); return parts ? [{ line, row: lineRow(parts, columns) }] : []; });
   for (const { row } of named) joined.rows.push(row);
   if (named.length) joined.rows.sort((a, b) => b.top - a.top);
-  const label = titleRow(titles.filter(line => !named.some(item => item.line === line)), columns.length);
+  const loose = titles.filter(line => !named.some(item => item.line === line));
+  const label = titleRow(loose, columns.length) ?? (loose.length && !loose.every(line => /^[*†‡¹²³]/.test(line.segments[0]!.text)) ? { cells: columns.map(() => ''), top: loose[0]!.y, bottom: loose.at(-1)!.y, h: loose[0]!.h, label: true, end: true, orders: [] } : null);
   if (label) joined.rows.splice(joined.rows.findIndex(row => row.top < label.top + 0.01) < 0 ? joined.rows.length : joined.rows.findIndex(row => row.top < label.top + 0.01), 0, label);
   return joined;
 }
@@ -2135,9 +2138,10 @@ function detectTables(fragments: Fragment[], turned: Turned[], rules: PageRules,
       const divided = (upper: Row, lower: Row): boolean => cuts.some(cut => cut.at < upper.bottom && cut.at > lower.top && upper.cells.every((cell, column) => !cell || (cut.from < block.columns[column]!.x1 && cut.to > block.columns[column]!.x0)));
       const all = nameByTurned(settleHeader(block.rows, divided), block.columns, turned);
       return all.header === 'first' ? splitAtNames(all.rows).map(rows => ({ rows, header: all.header })) : [all];
-    }).map(settled => {
-      const rows = joinCurrency(settled.rows, settled.header === 'first');
-      return { top: settled.rows[0]!.top + settled.rows[0]!.h, rows: settled.header === 'first' ? foldRepeats(rows) : rows, orders: new Set(settled.rows.flatMap(row => row.orders)), header: settled.header };
+    }).map(({ rows: all, header }) => {
+      const kept = all.filter(row => !row.end), rows = joinCurrency(kept, header === 'first');
+      const ends = all.flatMap((row, index) => row.end ? [index - all.slice(0, index).filter(({ end }) => end).length] : []);
+      return { top: kept[0]!.top + kept[0]!.h, rows: header === 'first' ? foldRepeats(rows) : rows, orders: new Set(kept.flatMap(row => row.orders)), header, ends };
     });
   };
   for (let zone = 0; zone + 1 < edges.length; zone++) {
@@ -2192,7 +2196,7 @@ function textLines(items: TextItem[], skip: Set<number>): { text: string; y: num
 const NO_RULES: PageRules = { across: [], down: [] };
 
 /** `previous` describes the last table of the page before this one. */
-export function pageToMarkdown(items: TextItem[], previous: { header: string; width: number } | null = null, rules: PageRules = NO_RULES): { text: string; tableCount: number; heads: { rows: number; header?: 'first' | 'none' }[]; unread: number; last: { header: string; width: number } | null } {
+export function pageToMarkdown(items: TextItem[], previous: { header: string; width: number } | null = null, rules: PageRules = NO_RULES): { text: string; tableCount: number; heads: { rows: number; header?: 'first' | 'none'; ends: number[] }[]; unread: number; last: { header: string; width: number } | null } {
   const printed = toFragments(items), copies = findCopies(printed);
   const fragments = clip(printed.filter(fragment => !copies.has(fragment)));
   const tables = detectTables(fragments, turnedTexts(items), rules, previous?.header);
@@ -2214,7 +2218,7 @@ export function pageToMarkdown(items: TextItem[], previous: { header: string; wi
   const last = tables.at(-1);
   // Lines with as many parts as the table before them can be rows that were read as text.
   const unread = previous && !tables.length ? groupLines(fragments).filter(line => line.segments.length >= 2 && line.segments.length === previous.width).length : 0;
-  return { text, tableCount: tables.length, heads: ordered.map(table => ({ rows: table.rows.length, header: table.header })), unread, last: last ? { header: headerKey(last.rows[0]!), width: last.rows[0]!.length } : null };
+  return { text, tableCount: tables.length, heads: ordered.map(table => ({ rows: table.rows.length, header: table.header, ends: table.ends })), unread, last: last ? { header: headerKey(last.rows[0]!), width: last.rows[0]!.length } : null };
 }
 
 /** The lines of a page from top to bottom. Each segment is a run of text with its x range. */
