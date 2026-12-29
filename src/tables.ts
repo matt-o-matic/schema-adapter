@@ -268,6 +268,27 @@ function startsWithHeader(rows: Cell[][]): boolean {
   });
 }
 
+/**
+ * Lines up two headers with the same names in the same order. A column without a name, such as a
+ * column of marks, can be missing in one of them. Gives the source columns for each joined column.
+ */
+export function alignHeaders(a: string[], b: string[]): { a: number; b: number }[] | null {
+  const names = (header: string[]): number[] => header.flatMap((name, column) => name ? [column] : []);
+  const left = names(a), right = names(b);
+  if (left.length < 2 || left.length !== right.length || new Set(left.map(column => a[column])).size < left.length) return null;
+  if (left.some((column, index) => a[column] !== b[right[index]!])) return null;
+  const joined: { a: number; b: number }[] = [];
+  for (let index = 0; index <= left.length; index++) {
+    const fromA = index ? left[index - 1]! + 1 : 0, fromB = index ? right[index - 1]! + 1 : 0;
+    const toA = left[index] ?? a.length, toB = right[index] ?? b.length;
+    const blankA = toA - fromA, blankB = toB - fromB;
+    if (blankA !== blankB && blankA && blankB) return null;
+    for (let blank = 0; blank < Math.max(blankA, blankB); blank++) joined.push({ a: blank < blankA ? fromA + blank : -1, b: blank < blankB ? fromB + blank : -1 });
+    if (index < left.length) joined.push({ a: toA, b: toB });
+  }
+  return joined;
+}
+
 /** Joins tables on consecutive pages. Only repeated header rows are skipped, never data. */
 export function joinPages(tables: RawTable[]): RawTable[] {
   const joined: (RawTable & { lastPage: number | null; firstPage: number | null; width: number })[] = [];
@@ -279,15 +300,23 @@ export function joinPages(tables: RawTable[]): RawTable[] {
     const start = (): void => {
       joined.push({ ...table, notes: [...(table.notes ?? [])], problems: table.rows.map((_, index) => table.problems?.[index]), rows: [...table.rows], rowNumbers: [...(table.rowNumbers ?? table.rows.map((_, index) => index + 1))], pages: table.rows.map(() => page), lastPage: page, firstPage: page, width });
     };
-    if (!previous || page === null || previous.lastPage === null || page !== previous.lastPage + 1 || width !== previous.width) { start(); continue; }
+    if (!previous || page === null || previous.lastPage === null || page !== previous.lastPage + 1) { start(); continue; }
+    let next = table.rows;
+    if (width !== previous.width) {
+      const columns = previous.header === 'first' && table.header === 'first' ? alignHeaders(previous.rows[0]!.map(text), table.rows[0]!.map(text)) : null;
+      if (!columns) { start(); continue; }
+      if (columns.some(column => column.a < 0)) previous.rows = previous.rows.map(row => columns.map(({ a }) => row[a] ?? ''));
+      next = table.rows.map(row => columns.map(({ b }) => row[b] ?? ''));
+      previous.width = columns.length;
+    }
     const lines = previous.rows.map((cells, rawIndex) => ({ cells, rawIndex })).filter(line => countFilled(line.cells));
     const { header } = findHeader(lines, previous, undefined);
     let skip = 0;
-    while (skip < header.length && skip < table.rows.length && sameRow(table.rows[skip]!, header[skip]!.cells)) skip += 1;
+    while (skip < header.length && skip < table.rows.length && sameRow(next[skip]!, header[skip]!.cells)) skip += 1;
     if (!skip && (known ? table.header === 'first' : startsWithHeader(table.rows))) { start(); continue; }
     if (previous.firstPage === previous.lastPage) previous.notes!.push('Tables on consecutive pages were joined. Check the first row of each page.');
     // normalizeTable skips the repeated header, unless the caller says that there is no header.
-    previous.rows.push(...table.rows);
+    previous.rows.push(...next);
     previous.problems!.push(...table.rows.map((_, index) => table.problems?.[index]));
     previous.rowNumbers!.push(...(table.rowNumbers ?? table.rows.map((_, index) => index + 1)));
     previous.pages!.push(...table.rows.map(() => page));

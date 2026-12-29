@@ -16,14 +16,22 @@ Error.stackTraceLimit = 0;
 type MappingInput = { schema: TableSchema; table: Table; fields: Record<string, SuggestedField> };
 
 async function extract({ bytes, format, limits, headerRows }: { bytes: Uint8Array; format: string; limits: Limits; headerRows?: HeaderRows }) {
-  const { tables: direct, ...document } = await convert({ bytes, format, limits });
+  const { tables: direct, heads, ...document } = await convert({ bytes, format, limits });
   let raw: RawTable[] = direct;
   let listReason: string | null = null;
   if (format === 'json') {
     // JSON records name their own columns, so the names go in as a header row.
     raw = direct.map((table: RawTable & { keys: string[] }) => ({ ...table, header: 'first' as const, rows: [table.keys, ...table.rows], rowNumbers: [0, ...table.rows.map((_, index) => index + 1)] }));
   } else if (!['csv', 'tsv', 'xlsx', 'xlsm'].includes(format)) {
-    const found = parseMarkdownTables(document.markdown, { inline: format === 'md' || format === 'txt' });
+    const found: Omit<RawTable, 'kind'>[] = parseMarkdownTables(document.markdown, { inline: format === 'md' || format === 'txt' });
+    // The PDF reader saw which rows are headers. Its tables are in the same order as in the text.
+    let next = 0;
+    for (const table of found) {
+      const head = heads[next] as { page: number; rows: number; header?: 'first' | 'none' } | undefined;
+      if (head?.page !== table.page || head?.rows !== table.rows.length) continue;
+      if (head.header) table.header = head.header;
+      next += 1;
+    }
     checkTableLimits(found.map(table => ({ ...table, kind: 'document' as const })), limits);
     raw = joinPages(found.map(table => ({ ...table, kind: 'document' as const })));
     // The text layer of a scan is a guess of the scanner.

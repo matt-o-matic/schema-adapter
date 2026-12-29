@@ -1,0 +1,150 @@
+// Finds the drawn lines of a PDF page: table borders, underlines of rows, and the edges of
+// shaded cells. A PDF draws them as strokes, as thin filled boxes, or as rows of dots.
+
+/** A line parallel to an axis. `at` is its x or y, and `from` to `to` is its extent on the other axis. */
+export interface Rule { at: number; from: number; to: number }
+export interface PageRules { across: Rule[]; down: Rule[] }
+
+type Matrix = readonly [number, number, number, number, number, number];
+const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
+const multiply = (m: Matrix, n: Matrix): Matrix => [
+  m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
+  m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+  m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]
+];
+
+/** The thickest box that still counts as a line, in points. */
+const THIN = 3;
+/** Lines are often drawn cell by cell, or as dots. Smaller gaps are closed. */
+const GAP = 3.5;
+const MOST_CORNERS = 60;
+/** A page with more pieces than this is a drawing and not a table. */
+const MOST_PIECES = 200_000;
+
+/** The points of each part of a path. A curve is kept as null, so that its part is not read as a box. */
+function partsOf(path: ArrayLike<number>): ([number, number][] | null)[] {
+  const parts: ([number, number][] | null)[] = [];
+  let points: [number, number][] | null = [];
+  const flush = (): void => { if (points === null || points.length > 1) parts.push(points); points = []; };
+  for (let at = 0; at < path.length;) {
+    const kind = path[at]!;
+    if (kind === 0 || kind === 1) {
+      if (kind === 0) flush();
+      (points as [number, number][] | null)?.push([path[at + 1]!, path[at + 2]!]);
+      at += 3;
+    } else if (kind === 2 || kind === 3) { points = null; at += kind === 2 ? 7 : 5; }
+    else if (kind === 4) { const first: [number, number] | undefined = (points as [number, number][] | null)?.[0]; if (first) points!.push(first); at += 1; }
+    else break;
+  }
+  flush();
+  return parts;
+}
+
+interface Operators { fnArray: ArrayLike<number>; argsArray: ArrayLike<any> }
+
+interface Box { x0: number; x1: number; y0: number; y1: number }
+const isWhite = (color: unknown): boolean => typeof color === 'string' && /^#f[a-f]f[a-f]f[a-f]$/i.test(color);
+
+/** Reads the lines from the drawing commands. `toPage` turns the coordinates of the page the right way up, and `area` is the size of the page. */
+export function collectRules({ fnArray, argsArray }: Operators, OPS: Record<string, number>, toPage: Matrix = IDENTITY, area = Infinity): PageRules {
+  const across: Rule[] = [], down: Rule[] = [];
+  const shades: Box[] = [];
+  let color: unknown = '#000000';
+  const colors: unknown[] = [];
+  const strokes = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
+  const fills = new Set([OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
+  const stack: Matrix[] = [];
+  let matrix = toPage;
+  const segment = (x0: number, y0: number, x1: number, y1: number): void => {
+    if (Math.abs(y0 - y1) <= 0.7) across.push({ at: (y0 + y1) / 2, from: Math.min(x0, x1), to: Math.max(x0, x1) });
+    else if (Math.abs(x0 - x1) <= 0.7) down.push({ at: (x0 + x1) / 2, from: Math.min(y0, y1), to: Math.max(y0, y1) });
+  };
+  for (let index = 0; index < fnArray.length && across.length + down.length < MOST_PIECES; index++) {
+    const fn = fnArray[index], args = argsArray[index];
+    if (fn === OPS.save) { stack.push(matrix); colors.push(color); }
+    else if (fn === OPS.restore) { matrix = stack.pop() ?? matrix; color = colors.length ? colors.pop() : color; }
+    else if (fn === OPS.setFillRGBColor) color = args?.[0];
+    else if (fn === OPS.setFillTransparent) color = '#ffffff';
+    else if (fn === OPS.setFillColorN) color = '#000000';
+    else if (fn === OPS.transform) matrix = multiply(matrix, args as Matrix);
+    else if (fn === OPS.paintFormXObjectBegin) { stack.push(matrix); colors.push(color); if (args?.[0]) matrix = multiply(matrix, args[0] as Matrix); }
+    else if (fn === OPS.paintFormXObjectEnd) { matrix = stack.pop() ?? matrix; color = colors.length ? colors.pop() : color; }
+    else if (fn === OPS.constructPath && args?.[1]?.[0]) {
+      const stroked = strokes.has(args[0]), filled = fills.has(args[0]);
+      if (!stroked && !filled) continue;
+      const place = ([x, y]: [number, number]): [number, number] => [matrix[0] * x + matrix[2] * y + matrix[4], matrix[1] * x + matrix[3] * y + matrix[5]];
+      for (const part of partsOf(args[1][0] as ArrayLike<number>)) {
+        if (!part) continue;
+        const points = part.map(place);
+        if (stroked) for (let i = 1; i < points.length; i++) segment(...points[i - 1]!, ...points[i]!);
+        if (!filled || points.length < 4 || points.length > MOST_CORNERS) continue;
+        const xs = points.map(point => point[0]), ys = points.map(point => point[1]);
+        const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+        if (points.length > 6 || !points.every(([x, y]) => (x - x0 < 0.7 || x1 - x < 0.7) && (y - y0 < 0.7 || y1 - y < 0.7))) {
+          // The borders of a cell can be one filled shape, such as an L or a frame with thin sides.
+          const straight = points.every(([x, y], i) => { const [px, py] = points[i ? i - 1 : points.length - 1]!; return Math.abs(x - px) <= 0.7 || Math.abs(y - py) <= 0.7 || Math.hypot(x - px, y - py) <= THIN; });
+          if (straight && !stroked && !isWhite(color)) for (let i = 1; i < points.length; i++) segment(...points[i - 1]!, ...points[i]!);
+          continue;
+        }
+        // A white box on white paper cannot be seen, and a box as large as the page is a background.
+        if (!stroked && isWhite(color) && !shades.some(shade => shade.x0 <= x0 + 1 && shade.x1 >= x1 - 1 && shade.y0 <= y0 + 1 && shade.y1 >= y1 - 1)) continue;
+        if (!isWhite(color) && shades.length < 500 && y1 - y0 > THIN && x1 - x0 > THIN) shades.push({ x0, x1, y0, y1 });
+        if (!stroked && (x1 - x0) * (y1 - y0) > area * 0.35) continue;
+        if (y1 - y0 <= THIN) across.push({ at: (y0 + y1) / 2, from: x0, to: x1 });
+        if (x1 - x0 <= THIN) down.push({ at: (x0 + x1) / 2, from: y0, to: y1 });
+        if (y1 - y0 > THIN && x1 - x0 > THIN && !stroked) {
+          segment(x0, y0, x1, y0); segment(x0, y1, x1, y1); segment(x0, y0, x0, y1); segment(x1, y0, x1, y1);
+        }
+      }
+    }
+  }
+  return { across: join(across), down: join(down) };
+}
+
+/** Joins the pieces of each line. Pieces that stay shorter than a line of text are not lines. */
+function join(pieces: Rule[]): Rule[] {
+  const lines: Rule[] = [];
+  const sorted = pieces.filter(piece => [piece.at, piece.from, piece.to].every(Number.isFinite)).sort((a, b) => a.at - b.at);
+  for (let start = 0; start < sorted.length;) {
+    let end = start + 1;
+    while (end < sorted.length && sorted[end]!.at - sorted[end - 1]!.at <= 1 && sorted[end]!.at - sorted[start]!.at <= 2.5) end += 1;
+    const group = sorted.slice(start, end).sort((a, b) => a.from - b.from);
+    const at = group.reduce((sum, piece) => sum + piece.at, 0) / group.length;
+    let line: Rule | null = null;
+    for (const piece of group) {
+      if (line && piece.from - line.to <= GAP) line.to = Math.max(line.to, piece.to);
+      else { line = { at, from: piece.from, to: piece.to }; lines.push(line); }
+    }
+    start = end;
+  }
+  return lines.filter(line => line.to - line.from >= 6);
+}
+
+/** Lines that touch each other and make at least two columns. */
+export interface Grid { x: number[]; across: Rule[]; down: Rule[]; left: number; right: number; top: number; bottom: number }
+
+const MOST_PAIRS = 4_000_000;
+const NEAR = 3;
+
+export function findGrids({ across, down }: PageRules): Grid[] {
+  if (across.length * down.length > MOST_PAIRS) return [];
+  const parent = Array.from({ length: across.length + down.length }, (_, index) => index);
+  const root = (index: number): number => { while (parent[index] !== index) { parent[index] = parent[parent[index]!]!; index = parent[index]!; } return index; };
+  down.forEach((v, i) => across.forEach((h, j) => {
+    if (v.at >= h.from - NEAR && v.at <= h.to + NEAR && h.at >= v.from - NEAR && h.at <= v.to + NEAR) parent[root(across.length + i)] = root(j);
+  }));
+  const groups = new Map<number, { across: Rule[]; down: Rule[] }>();
+  const group = (index: number) => { const key = root(index); if (!groups.has(key)) groups.set(key, { across: [], down: [] }); return groups.get(key)!; };
+  across.forEach((h, j) => group(j).across.push(h));
+  down.forEach((v, i) => group(across.length + i).down.push(v));
+  const grids: Grid[] = [];
+  for (const { across, down } of groups.values()) {
+    if (!across.length || down.length < 3) continue;
+    const x: number[] = [];
+    for (const at of down.map(line => line.at).sort((a, b) => a - b)) if (!x.length || at - x.at(-1)! > 4) x.push(at);
+    if (x.length < 3) continue;
+    const ys = [...across.map(line => line.at), ...down.flatMap(line => [line.from, line.to])];
+    grids.push({ x, across: across.sort((a, b) => b.at - a.at), down, left: x[0]!, right: x.at(-1)!, top: Math.max(...ys), bottom: Math.min(...ys) });
+  }
+  return grids.sort((a, b) => b.top - a.top);
+}

@@ -4,7 +4,8 @@ import { posix as path } from 'node:path';
 import unzipper from 'unzipper';
 import { wordXmlToMarkdown, markdownTable, stripInertOfficeXml, decodeEntities } from './office-markdown.js';
 import { dropPrefix, parseSharedStrings, parseStyles, readWorksheet } from './xlsx.js';
-import { pageLines, pageToMarkdown } from './pdf-tables.js';
+import { pageLines, pageToMarkdown } from '../pdf-tables.js';
+import { collectRules } from '../pdf-rules.js';
 import { splitRow } from './markdown-tables.js';
 import { detectEmbeddedMedia } from './officeMedia.js';
 
@@ -160,26 +161,57 @@ async function openPdf(bytes, limits, options, use) {
   } finally { await task.destroy(); }
 }
 
-const pdf = (bytes, limits, warnings) => openPdf(bytes, limits, {}, async document => {
+/** Turns page coordinates the right way up, with y from the bottom. A page can be stored on its side. */
+function upright(page) {
+  const { transform: [a, b, c, d, e, f], height } = page.getViewport({ scale: 1 });
+  return [a, -b, c, -d, e, height - f];
+}
+
+function uprightItems(items, [a, b, c, d, e, f]) {
+  const scale = Math.hypot(a, b) || 1;
+  return items.map(item => {
+    if (!Array.isArray(item.transform)) return item;
+    const [p, q, r, s, x, y] = item.transform;
+    return { ...item, width: item.width * scale, height: item.height * scale, transform: [a * p + c * q, b * p + d * q, a * r + c * s, b * r + d * s, a * x + c * y + e, b * x + d * y + f] };
+  });
+}
+
+/** The drawn lines of each page, and the pages with invisible text. Large images are left out, so this pass reads only the drawing commands. */
+const drawnPages = (bytes, limits) => openPdf(bytes, limits, { stopAtErrors: false, maxImageSize: 1 }, async (document, { OPS }) => {
+  const pages = [];
+  for (let number = 1; number <= document.numPages; number++) {
+    const page = await document.getPage(number);
+    const operators = await page.getOperatorList();
+    const { fnArray, argsArray } = operators;
+    const { width, height } = page.getViewport({ scale: 1 });
+    pages.push({ rules: collectRules(operators, OPS, upright(page), width * height), hidden: fnArray.some((fn, index) => fn === OPS.setTextRenderingMode && [3, 7].includes(argsArray[index]?.[0])) });
+    page.cleanup();
+  }
+  return pages;
+});
+
+const pdf = (bytes, limits, warnings, drawn) => openPdf(bytes, limits, {}, async document => {
   const pages = [];
   const tablePages = [];
+  const heads = [];
   const blankPages = [];
   let total = 0;
   let previous = null;
   for (let number = 1; number <= document.numPages; number++) {
     const page = await document.getPage(number);
     const content = await page.getTextContent();
-    const { text, tableCount, unread, last } = pageToMarkdown(content.items, previous);
+    const { text, tableCount, heads: found, unread, last } = pageToMarkdown(uprightItems(content.items, upright(page)), previous, drawn[number - 1]?.rules);
     previous = last;
     if (unread) warnings.push(`Page ${number} has ${unread} lines in columns that were not read as a table. Compare it with the original.`);
     if (tableCount) tablePages.push(number);
+    heads.push(...found.map(head => ({ ...head, page: number })));
     if (text) pages.push(`## Page ${number}\n\n${text}`);
     else blankPages.push(number);
     if ((total += Buffer.byteLength(text)) > limits.maxMarkdownBytes) fail('LIMIT_EXCEEDED', 'The extracted text exceeds the output limit.');
     page.cleanup();
   }
   if (tablePages.length) warnings.push(`Tables on ${tablePages.length === 1 ? 'page' : 'pages'} ${tablePages.join(', ')} were rebuilt from text positions. Check them against the original.`);
-  return { markdown: pages.join('\n\n'), blankPages, tablePages, pageCount: document.numPages };
+  return { markdown: pages.join('\n\n'), blankPages, tablePages, heads, pageCount: document.numPages };
 });
 
 /**
@@ -414,13 +446,15 @@ export async function convert({ bytes, format, limits }) {
   let inspection = null;
   let blankPages = [];
   let scannedPages = [];
+  let heads = [];
   let clipped = false;
   let pageCount = null;
   if (['docx', 'xlsx', 'xlsm', 'pptx'].includes(format)) ({ markdown, tables, inspection } = await office(bytes, format, limits, warnings));
   else if (format === 'pdf') {
     let tablePages;
-    ({ markdown, blankPages, tablePages, pageCount } = await pdf(bytes, limits, warnings));
-    scannedPages = await hiddenPages(bytes, limits, tablePages);
+    const drawn = await drawnPages(bytes, limits);
+    ({ markdown, blankPages, tablePages, heads, pageCount } = await pdf(bytes, limits, warnings, drawn));
+    scannedPages = tablePages.filter(number => drawn[number - 1]?.hidden);
   }
   else {
     let text = decodeText(bytes, warnings);
@@ -450,7 +484,7 @@ export async function convert({ bytes, format, limits }) {
     clipped = true;
     warnings.push('The Markdown preview was shortened. The table rows are complete.');
   }
-  return { markdown, format, warnings, tables, inspection, blankPages, scannedPages, clipped, pageCount };
+  return { markdown, format, warnings, tables, inspection, blankPages, scannedPages, heads, clipped, pageCount };
 }
 
 export { sniffDelimiter };
