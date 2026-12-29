@@ -627,7 +627,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   function isLastNet(place: Place): boolean {
     const label = labelAt(outside, place.index, place.segment, place.start, 'money')!;
     const value = flow.valueAt(place);
-    return /\bnett?\s+total\b/i.test(label.text) && value !== null && !flow.between(place).some(item => item.value !== 0 && !near(item.value, value) && ['tax', 'tip', 'fee', 'shipping', 'rounding', 'discount', 'total', 'due'].includes(item.concept ?? ''));
+    // "Net Total 22.25" above "Please Pay 22.25" is the subtotal. The second one is the total, and not a balance.
+    const own = money.some(spot => (spot.concept === 'total' || spot.concept === 'due') && spot.index > place.index && !/\bnett?\s+total\b/i.test(labelAt(outside, spot.index, spot.segment, spot.start, 'money')?.text ?? '') && flow.valueAt(spot) === value);
+    return /\bnett?\s+total\b/i.test(label.text) && value !== null && !own && !flow.between(place).some(item => item.value !== 0 && !near(item.value, value) && ['tax', 'tip', 'fee', 'shipping', 'rounding', 'discount', 'total', 'due'].includes(item.concept ?? ''));
   }
 
   function spotsOf(kind: Kind, concept: string | null): Spot[] {

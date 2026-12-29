@@ -558,3 +558,15 @@ test('a misread letter in the label of a proven subtotal is corrected', async ()
   const answer = { ...facts, subtotal: '20.00', total: '$23.50', rows: [rows[0]] };
   assert.deepEqual((await one(page, answer)).review, []);
 });
+
+test('a net total above the amount to pay is the subtotal, and the amount to pay is not a balance', async () => {
+  const page = `${head}\nQuantity | Description | Unit Price | Amount\n2 | Copper pipe | 10.00 | 20.00\n3 | Pump seal kit | 5.00 | 15.00\nNet Total | | | 35.00\nPlease Pay | | | $35.00`;
+  for (const subtotal of ['35.00', null]) {
+    const record = await one(page, { ...facts, subtotal, tax: null, total: '$35.00', balance_due: '$35.00' });
+    assert.deepEqual([record.data.total, record.data.balance_due], [35, null]);
+    assert.deepEqual(reasons(record, 'total'), []);
+  }
+  // Without a second amount, the net total is the total.
+  const alone = await one(page.replace('\nPlease Pay | | | $35.00', ''), { ...facts, subtotal: null, tax: null, total: '35.00' });
+  assert.deepEqual([alone.data.total, reasons(alone, 'total')], [35, []]);
+});
