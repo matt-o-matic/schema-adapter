@@ -12,7 +12,7 @@ const GIVEN = /tender|receiv|accept|given|gegeben|\bcash\b|entregue|entregad|rec
 const ONLY_TOTAL = /(?:^|[^\p{L}])(?:grand\s*)?total\W*$/iu;
 /** "Total paid 20.00, Change 5.00" is the cash, and "Total paid 15.00" without a change is the total. */
 const PAID = /(?<!\p{L})(?:paid|pago|pagado|pagato|pay[ée]|bezahlt|betaald)(?!\p{L})/iu;
-const CHANGE = word('change\\w*', 'chn?g', 'cg', 'cash\\s?back', 'due\\s+back', 'rendu', 'return(?:ed)?', 'cambio', 'r[uü]ckgeld', 'kembali\\w*', 'vuelto', 'wisselgeld', 'wechselgeld', 'zur[uü]ck', 'resto', 'reszta', 'monnaie', 'tr\\p{L}co', 'v[aä]xel', 'byttepenge', 'vekslepenger', 'vaihtoraha', 'tagasi', 'visszaj[aá]r[oó]', 'vr[aá]ceno', 'para\\s[uü]st[uü]', 'сдача', 'ρ[εέ]στα', '找零', 'お釣り?', '거스름돈', 'balance', 'bal');
+const CHANGE = word('change\\w*', 'chn?g', 'cg', 'cash\\s?back', 'due\\s+back', 'rendu', 'return(?:ed)?', 'cambio', 'r[uü]ckgeld', 'kembali\\w*', 'vuelto', 'wisselgeld', 'wechselgeld', 'zur[uü]ck', 'ti\\s?l?bage', 'resto', 'reszta', 'monnaie', 'tr\\p{L}co', 'v[aä]xel', 'byttepenge', 'vekslepenger', 'vaihtoraha', 'tagasi', 'visszaj[aá]r[oó]', 'vr[aá]ceno', 'para\\s[uü]st[uü]', 'сдача', 'ρ[εέ]στα', '找零', 'お釣り?', '거스름돈', 'balance', 'bal');
 const SAVED = /saving|\bsaved?\b|coupons?|\bcpns?\b|points?\b|rewards?|year\s*to\s*date|\bytd\b|could|would|earned|\bwin(?:ner)?\b|\bwas\b|reg(?:ular)?\s*price|normal\s*price|\blimit|\bnext\b|\bper\b|price\s*\/|\/\s*(?:gal|l\b|lb|kg|ltr)|\bvalue\b|\bup\s*to\b|\bmore\b|\bover\b|\bunder\b|\boff\b|\bmin|poupan|poupou|ahorr|risparmi|[ée]conomi[es]|ersparnis|hemat|\bsaldo\b|ganhou|acumulad/i;
 /** "$500 gift card" is a prize, and "$2.00 off" is a price that is not paid. */
 const PRIZE = /^\s*(?:\p{L}+\s)?(?:gift|reward|\boff\b|coupon|voucher|prize|bonus)/iu;
@@ -23,10 +23,14 @@ const DAMAGED = /(?<!\p{L})(?:\p{L}?otal|t\p{L}?tal|to\p{L}?al|tot\p{L}?l|tota\p
 const EXCLUDED = /\b(?:excl\w*|ex|before|without|net\s*sales?|vatable|taxable|ohne|hors|sin|h\.?t)\b/i;
 const SUB = /s[uo][bdh][\s.-]{0,2}t[ot]|\bsubt/i;
 const TIP = /tips?\b|gratuity|gorjeta|trinkgeld|propina|pourboire|mancia/i;
-const ROUND = /round|\brnd\b|\badj/i;
+const ROUND = /round|\bound|\brnd\b|\badj/i;
 const TOTALS = new Set(['total', 'due']);
 const PARTS = new Set(['tax', 'tip', 'fee', 'discount', 'rounding', 'savings', 'subtotal', 'total', 'due']);
 const OTHERS = new Set(['savings', 'discount', 'change', 'count', 'tax', 'tax-included', 'part', 'previous', 'rounding', 'tip', 'fee', 'shipping']);
+/** "TOTAL EFTPOS 13.05" is what one card paid. */
+const CARD_TOTAL = /total\W{0,3}(?:eft|visa|master|amex|debit|credit|card|cash)/i;
+/** "Total number of items sold = 23" */
+const COUNTED = /number|items?|qty|quantity|art[ií]c/i;
 /** A receipt without cents can print these as "500". */
 const SMALL = new Set(['tax', 'change', 'discount', 'rounding', 'fee', 'tip']);
 const WHOLE_LABEL = new Set(['total', 'due', 'subtotal']);
@@ -58,6 +62,10 @@ export interface Candidate {
   /** Another amount is this one with the tip. */
   tip: boolean;
   given: boolean; rest: boolean; leads: boolean; less: boolean; round: boolean; saved: boolean;
+  /** A payment of this value stands above a change of 0.00. */
+  exact: boolean;
+  /** Labeled totals that differ from this one in one digit, while the arithmetic shows this one. OCR misread them. */
+  misread: number[];
 }
 
 /** True for a label in the header of a column, above an item with its own words and numbers. */
@@ -68,7 +76,7 @@ function farLabel(lines: Line[], index: number, label: number): boolean {
 export function amountsOf(lines: Line[], mark: '.' | ',' | 'mixed' | null): Amount[] {
   // "Total 2545" has no cents. In a receipt that prints no cents at all, the last whole number of a line can be an amount.
   const bareDocument = !lines.some(line => line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)));
-  const found = lines.flatMap((line, index) => {
+  let found = lines.flatMap((line, index) => {
     let from = '';
     return line.segments.flatMap(({ text }, segment) => {
       let at = 0;
@@ -79,7 +87,7 @@ export function amountsOf(lines: Line[], mark: '.' | ',' | 'mixed' | null): Amou
         const last = !/\d/.test(text.slice(amount.end)) && !line.segments.slice(segment + 1).some(item => /\d/.test(item.text));
         const concept = (): string => labelAt(lines, index, segment, amount.start, 'money')?.concept ?? '';
         const small = !amount.money && last && ((/^\d{1,3}$/.test(amount.number) && readsWhole() && (CHANGE.test(words) || SMALL.has(concept())))
-          || (/^\d{2,7}$/.test(amount.number) && WHOLE_LABEL.has(concept())) || (/^\d{3,7}$/.test(amount.number) && bareDocument));
+          || (/^\d{2,7}$/.test(amount.number) && WHOLE_LABEL.has(concept()) && !COUNTED.test(words)) || (/^\d{3,7}$/.test(amount.number) && bareDocument));
         const plain = amount.money || small ? plainNumber(amount.number, mark) : null;
         if (plain === null) { from = `${words} `; return []; }
         // The digits of a code or of a payment slip.
@@ -90,6 +98,9 @@ export function amountsOf(lines: Line[], mark: '.' | ',' | 'mixed' | null): Amou
       return amounts;
     });
   });
+  // OCR can lose the mark of an amount: "Total 165570" on a receipt with prices such as "8.45".
+  const priced = found.filter(item => item.cents), most = Math.max(0, ...priced.map(item => Math.abs(item.value)));
+  if (priced.length > 2) found = found.filter(item => item.cents || Math.abs(item.value) <= 20 * most || amountsIn(lines[item.line]!.text).some(amount => amount.money));
   const used = new Set(found.map(item => item.line));
   const wordsAt = (index: number): string => lines[index] && !used.has(index) ? lines[index]!.text : '';
   const list = found.map(({ words, behind, cents, ...item }) => {
@@ -109,6 +120,9 @@ export function amountsOf(lines: Line[], mark: '.' | ',' | 'mixed' | null): Amou
   // "Total cash 51.82" is the total if nothing else is, and no change follows.
   if (!list.some(item => item.total)) for (const [at, item] of list.entries()) if (item.given && !list.slice(at + 1, at + 4).some(other => other.change && other.value !== 0)) item.total = true;
   for (const [at, item] of list.entries()) if (item.total && item.paid && list.slice(at + 1, at + 4).some(other => other.change && other.value !== 0 && values.has(item.value - Math.abs(other.value)))) { item.total = false; item.cash = true; }
+  for (const item of list) if (item.total && CARD_TOTAL.test(item.words) && list.some(other => other.total && other.value > item.value && !CARD_TOTAL.test(other.words))) item.total = false;
+  // "Total 38.97 | 5.83 | 44.80": the net amount, the tax and the sum.
+  for (const [at, item] of list.entries()) if (at > 1 && item.bare && !item.saved && list[at - 1]!.line === item.line && list[at - 2]!.line === item.line && item.value > list[at - 2]!.value && item.value > list[at - 1]!.value && /total/i.test(list[at - 2]!.words) && !list[at - 2]!.sub) item.near = true;
   // "Capital" on the line above an amount. "23.00 | 4.88 | 1.12" has a tax rate in front of its base and its tax.
   const isRate = (at: number): boolean => { const [rate, base, tax] = [list[at]!, list[at + 1], list[at + 2]]; return tax !== undefined && rate.value > 0 && rate.value <= 3000 && rate.value % 25 === 0 && base!.line === rate.line && tax.line === rate.line && tax.value > 0 && Math.abs(base!.value * rate.value / 10000 - tax.value) <= 1; };
   return list.filter((item, at) => !(item.bare && item.concept === null && REGISTERED.test(wordsAt(item.line - 1))) && !isRate(at));
@@ -117,17 +131,23 @@ export function amountsOf(lines: Line[], mark: '.' | ',' | 'mixed' | null): Amou
 /** Cash, change and the total that they give. The three amounts can stand alone, one below the other. */
 function paymentsOf(list: Amount[]): Payment[] {
   const named = new Set(list.filter(item => item.total || item.sub).map(item => item.value));
+  const values = new Set(list.map(item => item.value));
+  /** Cash can be paid without the smallest coins: "Total 110.98, Cash 200.00, Change 89.00, Rounding 0.02". */
+  const unrounded = (paid: number): number => values.has(paid) ? paid : list.find(item => item.round && item.value !== 0 && Math.abs(item.value) <= 5 && (values.has(paid - item.value) || values.has(paid + item.value)))?.value ?? 0;
   const payments = list.flatMap((given, from) => {
     const found: Payment[] = [];
     let changes = 0;
     for (let at = from + 1; at < Math.min(list.length, from + REACH); at++) {
-      const back = list[at]!, paid = given.value - Math.abs(back.value);
+      const back = list[at]!, exact = given.value - Math.abs(back.value), coins = back.change && given.cash ? unrounded(exact) : exact;
+      const paid = coins === exact ? exact : values.has(exact - coins) ? exact - coins : exact + coins;
       const first = changes === 0;
       if (back.change) changes++;
       if (given.value <= 0 || paid <= 0 || back.value === 0 || (PARTS.has(back.concept ?? '') && !back.change && !back.shifted)) continue;
       const beside = at === from + 1 && back.bare;
       // "17.70 / Total 20.00 / Cash 2.30 / Change": each label is one line above its amount.
       const before = from > 0 && list[from - 1]!.value === paid;
+      // "42.98 | 3.87 | 46.85" is the row of a table of taxes.
+      if (from > 1 && list[from - 2]!.line === given.line && list[from - 2]!.value + list[from - 1]!.value === given.value) continue;
       if ((at <= from + 2 && back.shifted) || (at === from + 1 && before && back.cash && !back.change)) found.push({ cash: true, given: given.value, back: Math.abs(back.value), total: paid, at, from });
       else if ((back.change && first) || (beside && given.cash && !given.total) || (beside && (given.bare || given.change) && before)) found.push({ cash: !named.has(given.value) || (given.bare && given.cash && before && back.change), given: given.value, back: Math.abs(back.value), total: paid, at, from });
     }
@@ -141,7 +161,15 @@ function paymentsOf(list: Amount[]): Payment[] {
   // "52,000 / Cash 100,000 / Change 48,000": the change belongs to the cash.
   const cash = new Map<number, number>();
   for (const item of payments) if (list[item.from]!.cash) cash.set(item.at, Math.max(item.given, cash.get(item.at) ?? 0));
-  return payments.filter(item => list[item.from]!.cash || item.given >= (cash.get(item.at) ?? 0));
+  // "Total 63.05, Cash 50.00, Visa 13.05", and "Cash 200, Cash 100, Change 34" for a total of 266.
+  const pays = (item: Amount | undefined): boolean => item !== undefined && item.value > 0 && !item.total && !item.sub && !item.change && !item.saved && !PARTS.has(item.concept ?? '') && (item.cash || item.card);
+  const split = list.flatMap((item, from) => {
+    if (!pays(item) || !pays(list[from + 1]) || list[from + 1]!.line === item.line || (pays(list[from - 1]) && list[from - 1]!.line !== item.line)) return [];
+    const given = item.value + list[from + 1]!.value, back = list[from + 2];
+    const total = given - (back?.change ? Math.abs(back.value) : 0);
+    return list.slice(Math.max(0, from - REACH), from).some(other => other.value === total && (other.total || other.sub || other.near)) ? [{ cash: false, given, back: 0, total, at: from + 1, from }] : [];
+  });
+  return [...payments.filter(item => list[item.from]!.cash || item.given >= (cash.get(item.at) ?? 0)), ...split];
 }
 
 /** True if the amounts between two amounts lead from the first to the second. A tax can be printed twice, or beside a rate. */
@@ -204,7 +232,7 @@ export function rankTotals(lines: Line[], mark: '.' | ',' | 'mixed' | null): Can
       value: value / 100, points: 0, paid: paid.map(item => item.given / 100), label: own.some(item => item.total && (value > 0 || item.concept !== 'due')), nearLabel: own.some(item => item.near || item.above), above: own.some(item => item.above), sum: false, split: false, change: paid.length > 0, items: at.some(index => addsUp(rows, index) || addsUp(priced, index)),
       card: own.some(item => item.card), lines: new Set(own.map(item => item.line)).size, larger: 0, other: !paid.length && !own.some(item => item.above) && own.every(item => OTHERS.has(item.concept ?? '') && !item.total), sub: own.some(item => item.sub) && !own.some(item => item.total),
       only: value > 0 && values.every(other => (other === 0 && !places.get(other)!.some(index => list[index]!.total || list[index]!.sub)) || other === value || places.get(other)!.every(index => list[index]!.unit || (other < value && list[index]!.saved))), amount: own.some(item => item.amount), early: at.at(-1)! < summary - 1, tip: tips.some(tip => places.has(value + tip)),
-      given: payments.some(item => item.cash && item.given === value && places.has(item.total)), rest: own.some(item => item.due || item.concept === 'due' || item.concept === 'balance') && rests.has(value), leads: false, less: value > 0 && list.some((item, index) => item.value === -value && !item.cash && !item.card && list[index + 1]?.value === 0 && (list[index + 1]!.total || list[index + 1]!.sub)), round: false, saved: own.every(item => item.saved) || (!refund && own.every(item => item.value < 0))
+      given: payments.some(item => item.cash && item.given === value && places.has(item.total)), rest: own.some(item => item.due || item.concept === 'due' || item.concept === 'balance') && rests.has(value), leads: false, less: value > 0 && list.some((item, index) => item.value === -value && !item.cash && !item.card && list[index + 1]?.value === 0 && (list[index + 1]!.total || list[index + 1]!.sub)), round: false, misread: [], exact: at.some(index => (list[index]!.cash || list[index]!.card) && list.slice(index + 1, index + 3).some(item => item.change && item.value === 0 && item.concept === 'change')), saved: own.every(item => item.saved) || (!refund && own.every(item => item.value < 0))
     };
     const rounded = list.slice(Math.max(0, first - 4), first).some((item, from, all) => item.value !== value && Math.abs(item.value - value) <= 5 && (list[first]!.round || all.slice(from).some(other => other.round)));
     for (const i of at) {
@@ -228,9 +256,21 @@ export function rankTotals(lines: Line[], mark: '.' | ',' | 'mixed' | null): Can
     // A table of taxes below the total: "S 6% | 42.45 | 2.55".
     result.split = list.some((item, index) => { const next = list[index + 1]; return next !== undefined && index > first && next.line - item.line < 2 && next.value > 0 && next.value < item.value && item.value + next.value === value; });
     result.larger = values.filter(other => other > value + 5 && !paid.some(item => item.given === other || item.back === other) && !places.get(other)!.every(index => list[index]!.saved || list[index]!.value < 0)).length;
+    // "Balance 32.60, Cash 32.60": without a change, the cash pays the total.
+    if (!result.card && result.larger === 0 && !list.some(item => item.change && item.value !== 0)) result.card = own.some(item => item.cash) && own.some(item => !item.cash && !item.card && !item.bare && !item.change);
     result.points = pointsOf(result);
     return result;
   });
+  const digits = (value: number): string => value.toFixed(2);
+  if (lines.some(line => line.fromImage)) for (const item of candidates) if (item.sum && item.card && !item.label && item.value > 0) {
+    const text = digits(item.value);
+    for (const other of candidates) if (other.label && other.lines === 1 && !other.sum && !other.items && !other.card && !other.change && digits(other.value).length === text.length && [...digits(other.value)].filter((digit, at) => digit !== text[at]).length === 1) {
+      item.misread.push(other.value);
+      if (other.value > item.value) item.larger = Math.max(0, item.larger - 1);
+      other.points = -99;
+      item.points = pointsOf(item);
+    }
+  }
   return candidates.sort((a, b) => b.points - a.points);
 }
 
@@ -253,7 +293,7 @@ export function checkTotal(candidates: Candidate[], value: number): 'proven' | '
 
 function pointsOf(item: Candidate): number {
   if (item.saved || item.given || item.rest || (!item.change && (item.leads || item.less || item.round))) return -99;
-  return (item.label ? 6 : 0) + (item.items ? 4 : 0) + (item.change ? 3 : 0) + (item.sum ? 2 : 0) + (item.card ? 2 : 0) + (item.split ? 1 : 0) + (item.above ? 3 : item.nearLabel ? 1 : 0) + (item.only && !item.other ? 3 : 0) + (item.amount ? 2 : 0) - (item.early ? 3 : 0) + (item.value === 0 ? 2 : 0)
+  return (item.label ? 6 : 0) + (item.items ? 4 : 0) + (item.change ? 3 : 0) + (item.sum ? 2 : 0) + (item.card ? 2 : 0) + (item.split ? 1 : 0) + (item.above ? 3 : item.nearLabel ? 1 : 0) + (item.only && !item.other ? 3 : 0) + (item.amount ? 2 : 0) - (item.early ? 3 : 0) + (item.value === 0 ? 2 : 0) + (item.exact ? 2 : 0)
     + 1.5 * (item.lines > 4 && !item.label ? 0 : Math.min(item.lines, 4)) - 2 * Math.min(item.larger, 4) - (item.other ? 1 : 0) - (item.sub ? 1 : 0)
     // The sum of a few amounts can be a small amount by chance.
     - (item.larger > 1 && !item.label && !item.change ? 2 : 0);

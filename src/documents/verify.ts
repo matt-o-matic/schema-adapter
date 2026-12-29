@@ -6,11 +6,11 @@ import { normalizeName, similarity } from '../names.js';
 import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, TableSchema, TotalCheck } from '../types.js';
 import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, joinMarks, labelAt, labelFor, labelIn, namedDate, notSale, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
-import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isIntro, isRegistration, isRivalName, letters, notName, sameBrand, withoutIntro } from './parties.js';
+import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isIntro, isRegistration, isRivalName, isScrap, letters, notName, sameBrand, withoutIntro } from './parties.js';
 import { tableHeader } from './table-header.js';
 import { checkPart, pairsOf } from './parts.js';
 import { checkTotal, rankTotals } from './totals.js';
-import { TOP, leadOf, rankNames } from './vendors.js';
+import { TOP, depthOf, leadOf, rankNames } from './vendors.js';
 
 export interface Assume {
   /** The order of a date such as 03/04/2026. */
@@ -171,7 +171,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     return /(?:^|[\s(])[-−–(]\s*(?:\p{L}{1,3}\.?)?$|\bcr\W*$|\bcredit\W*$/iu.test(before) || /^[-−–]\W*(?:$|\s{2})|\bcr\b/i.test(after) || /^\W*credit\b(?!\s*(?:cards?|terms?|sales?|purchases?)\b)/i.test(after);
   };
   /** What stands next to a total and can change its meaning, such as "credit" or "per month". The words are not in a list of harmless words. */
-  const unclearWords = ({ index, segment, start, end }: Place, concept: string | null, negative: boolean): string | null => {
+  const unclearWords = ({ index, segment, start, end }: Place, concept: string | null, negative: boolean, proof?: { certain: boolean }): string | null => {
     const line = lines[index]!;
     const own = line.segments[segment]!.text;
     const [before, after] = [own.slice(0, start), own.slice(end)];
@@ -193,15 +193,17 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       return otherAmount(label ? `${label.lead.trim().split(/\s+/).slice(-3).join(' ')}  ${label.rest}` : before) ?? otherAmount(behind, true) ?? [shortNext, ...under].filter(text => !/\d/.test(text) && text.split(/\s+/).length <= 3).map(text => otherAmount(text, true)).find(Boolean) ?? null;
     }
     // In the cells of the label and the amount, each word must be known. In the cells next to them, only a few words count.
-    const around = label ? `${label.lead}  ${label.rest}` : before;
+    const around = label ? `${label.concept === 'rounding' ? label.lead.replace(/\bafter\W*$/i, ' ') : label.lead}  ${label.rest}` : before;
     const cell = label ? lines[label.index]!.segments[label.segment]! : null;
     const left = label && label.index === index && !label.lead.trim() ? lines[index]!.segments[label.segment - 1]?.text ?? '' : '';
     const heading = cell && lines[label!.index - 1] && !/\d/.test(lines[label!.index - 1]!.text) && !headers.has(label!.index - 1) ? cellsAt(lines, label!.index - 1, cell, line.page) : [];
     // A dash behind a label above the amount can be its sign.
     if (label && ((label.index !== index && /[-−–]\s*$/.test(label.text)) || /\(\s*[-−–]\s*\)/.test(`${left} ${label.text}`))) return '-';
-    return unknownWord(negative ? around.replace(/\bcredit\b/i, ' ') : around) ?? unknownWord(wordsBehind(after))
-      ?? (!/\d/.test(shortNext) && shortNext.trim().split(/\s+/).length <= 3 && !(['money', 'date', 'code'] as const).some(kind => labelIn(shortNext, kind)) ? unknownWord(wordsBehind(shortNext.replace(HARMLESS_NEXT, ' '))) : null)
-      ?? (negative ? null : [left, ...heading, ...[shortNext, ...under].filter(text => !/^\W*(?:past\s+due|overdue|unpaid)\W*$/i.test(text))].map(qualifier).find(Boolean) ?? null);
+    // OCR reads the table, the hand or the shadow beside a receipt as words of one to three letters.
+    const read = (text: string): string => proof && line.fromImage ? text.replace(/(?<![\p{L}\p{N}])\p{L}{1,3}(?![\p{L}\p{N}])/gu, word => qualifier(word) ?? creditWord(word) ?? CHANGES_TOTAL.exec(word) ? word : ' ') : text;
+    return unknownWord(read(negative ? around.replace(/\bcredit\b/i, ' ') : around)) ?? unknownWord(read(wordsBehind(after)))
+      ?? (!/\d/.test(shortNext) && shortNext.trim().split(/\s+/).length <= 3 && !(['money', 'date', 'code'] as const).some(kind => labelIn(shortNext, kind)) ? unknownWord(read(wordsBehind(shortNext.replace(HARMLESS_NEXT, ' ')))) : null)
+      ?? (negative ? null : [left, ...(proof?.certain ? [] : heading), ...[shortNext, ...(proof?.certain ? [] : under)].filter(text => !/^\W*(?:past\s+due|overdue|unpaid)\W*$/i.test(text))].map(qualifier).find(Boolean) ?? null);
   };
   const convertAmount = (amount: Amount): string => {
     const plain = plainNumber(amount.number, mark);
@@ -552,7 +554,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   const money = spots(outside, 'money');
   const dates = spots(outside, 'date');
   const flow = amountFlow(outside, mark);
-  let ranks: ReturnType<typeof rankTotals> | undefined;
+  let ranks: ReturnType<typeof rankTotals> | undefined, depths: number[] | undefined;
+  /** The line of a name at the top, counted without the scraps of OCR. */
+  const depthAt = (item: Place): number => (depths ??= depthOf(lines))[item.index] ?? Infinity;
   let shops: ReturnType<typeof rankNames> | undefined;
   let pairs: ReturnType<typeof pairsOf> | undefined;
   /** A company such as "Alder Freight" is not the label of the freight. */
@@ -681,10 +685,11 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const label = labelFor(outside, place.index, place.segment, place.start, kind);
       return { place, label: label === 'balance' && balance && sameValue(balance.text, value, kind) ? 'due' : concept === 'total' && label === 'subtotal' && isLastNet(place) ? 'total' : label };
     });
-    let place = places[0]!;
+    let place = places[0]!, amountOf: number | null = null;
     const printedAmount = kind === 'money' ? amountsIn(value)[0] : undefined;
     const whole = printedAmount && /^\d+$/.test(printedAmount.number) ? Number(printedAmount.number) : null;
     const amount = kind === 'money' && ['total', 'subtotal', 'tax'].includes(concept ?? '') ? flow.valueAt(place) ?? whole : null;
+    amountOf = amount;
     // The arithmetic of a receipt can prove a total that has no clear label, or show that it is another amount.
     const proof = amount === null || concept !== 'total' ? undefined : checkTotal(ranks ??= rankTotals(outside, mark), amount);
     if (proof === 'other') return refuse('conflict', 'The other amounts of the document show another total.');
@@ -699,10 +704,10 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const other = concept === 'vendor' ? 'customer' : 'vendor';
       const named = labeled.filter(({ place, label }) => accepts(concept!).includes(label ?? '') && labelFor(outside, place.index, place.segment, place.start, kind, true) === label);
       // "Checks payable to Alder Electric LLC" does not cut the name "Alder Electric" at the top.
-      const good = named.find(item => complete(item.place, kind)) ?? (places.some(item => item.index < 5 && complete(item, kind)) ? undefined : named[0]);
+      const good = named.find(item => complete(item.place, kind)) ?? (places.some(item => depthAt(item) < 5 && complete(item, kind)) ? undefined : named[0]);
       // The top of a receipt has no label for the shop, so the signs of all names there are compared.
       const lead = concept === 'vendor' && !good ? leadOf(shops ??= rankNames(lines), value, places.flatMap(item => (item.joined?.cells ?? [item]).map(cell => ({ ...cell, whole: complete(item, kind) || surrounded(item) })))) : null;
-      const clear = lead !== null && lead.exact >= CLEAR && !places.some(item => item.index < TOP && underLabel(item));
+      const clear = lead !== null && lead.exact >= CLEAR && !places.some(item => depthAt(item) < TOP && underLabel(item));
       const reason = notName(value);
       if (reason) return refuse('label-mismatch', reason);
       const bad = labeled.find(item => (item.label === other || item.label === 'ship-to') && (!clear || complete(item.place, kind)));
@@ -710,16 +715,20 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       if (bad && good && bad.label !== 'ship-to') return refuse('label-mismatch', 'The document uses this name for both parties.');
       if (!good) {
         if (concept !== 'vendor') return refuse('no-label', 'Nothing in the document shows that this is the customer.');
-        const top = places.filter(item => item.index < (clear ? TOP : 5));
+        const top = places.filter(item => depthAt(item) < (clear ? TOP : 5));
         const first = top.find(item => complete(item, kind)) ?? top[0];
-        if (!first) return refuse('no-label', 'The name has no label and is not at the top of the document.');
+        // OCR makes words from a logo or a fold. A name that looks like that needs another sign, such as "Ltd" or its web address.
+        const shop = shops?.find(item => item.index === first?.index && item.segment === first.segment)?.signs;
+        const signed = shop !== undefined && Boolean(shop.company || shop.registered || shop.trade || shop.again);
+        const noisy = first !== undefined && lines[first.index]!.fromImage && first.index - depthAt(first) > 1;
+        if (!first || (shop?.scrap && !signed) || (noisy && !signed && !shop?.address) || (first.index > 4 && (lead?.points ?? 0) <= 0)) return refuse('no-label', 'The name has no label and is not at the top of the document.');
         if (lead && lead.points <= WEAK && !registered(first)) return refuse('conflict', `"${squash(lead.rival!).slice(0, 60)}" has more signs of the name of the vendor.`);
         const own = lines[first.index]!.segments[first.segment]!;
-        const above = clear || registered(first) ? undefined : lines.slice(0, first.index).flatMap(line => line.segments.filter(({ text, x0, x1 }) => (line.segments.length === 1 || (x0 < own.x1 && x1 > own.x0)) && isRivalName(text, value)))[0];
+        const above = clear || registered(first) ? undefined : lines.slice(0, first.index).flatMap(line => line.segments.filter(({ text, x0, x1 }) => (line.segments.length === 1 || (x0 < own.x1 && x1 > own.x0)) && !(line.fromImage && isScrap(text)) && isRivalName(text, value)))[0];
         if (above) return refuse('no-label', `"${squash(above.text).slice(0, 60)}" is above this name, and the document does not show which one is the vendor.`);
         const cells = [...lines[first.index]!.segments.slice(0, first.segment).map(item => item.text), own.text.slice(0, first.start)];
         // OCR reads a part of a logo as "oo".
-        const front = clear ? undefined : cells.find(text => !isIntro(text) && !(lines[first.index]!.fromImage && letters(text).length < 3));
+        const front = clear ? undefined : cells.find(text => !isIntro(text) && !(lines[first.index]!.fromImage && (letters(text).length < 3 || isScrap(text))));
         if (front) return refuse('no-label', `The words "${squash(front).slice(0, 60)}" are in front of this name.`);
         place = first;
       } else place = good.place;
@@ -773,7 +782,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const pointsAt = (value: number | null): number => value === null ? Infinity : ranks!.find(item => near(item.value, Math.abs(value)))?.points ?? -Infinity;
       const rival = label ? spotsOf(kind, label).find(spot => !sameValue(spot.text, value, kind) && (kind !== 'date' || possibleDate(spot.text)) && !(target && cents && /^\d+$/.test(spot.text)) && !isPart(spot)) : undefined;
       // "Total 84.50, Total includes GST of 7.68": a small amount with the same label is a part of the total.
-      const explained = rival && proof && best && (pointsAt(flow.valueAt(rival)) < (proven ? best.points - 8 : -98) || proven && (best.change || (flow.valueAt(rival) ?? 0) <= best.value) || (best.larger === 0 && (flow.valueAt(rival) ?? best.value) < best.value / 4));
+      const explained = rival && proof && best && (pointsAt(flow.valueAt(rival)) < (proven ? best.points - 8 : -98) || proven && (best.change || best.misread.includes(flow.valueAt(rival) ?? 0) || (flow.valueAt(rival) ?? 0) <= best.value) || (best.larger === 0 && (flow.valueAt(rival) ?? best.value) < best.value / 4));
       if (rival && !explained) return refuse('conflict', `The document also has "${rival.text}" with the same label, on page ${rival.line.page}.`);
       const better = label !== concept ? own.find(spot => !sameValue(spot.text, value, kind) && !(label === 'due' && isPart(spot) && !flow.between(spot, place).some(item => item.value && ['tip', 'fee', 'shipping', 'discount'].includes(item.concept ?? '')))) : undefined;
       if (better && !proven) return refuse('conflict', `The document has "${better.text}" with the label for this field.`);
@@ -797,10 +806,12 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
         if (next && next.value > 0 && !near(next.value, target.value)) return refuse('ambiguous', `The line has more than one amount. The next one is ${next.value}.`);
       }
       const negative = kind === 'money' && amountsIn(lines[place.index]!.segments[place.segment]!.text).find(item => item.start === place.start)!.negative;
-      let unclear = kind === 'money' ? unclearWords(place, label ?? null, negative) : null;
+      // The items or the parts add up to this total, and no amount is larger. A word above or below it is not about it.
+      const support = concept === 'total' && proof ? { certain: proven && best!.larger === 0 && (best!.items || best!.sum || best!.change || best!.lines > 1) } : undefined;
+      let unclear = kind === 'money' ? unclearWords(place, label ?? null, negative, support) : null;
       // "Sub total (incl. tax) 18.80, Total 18.80": the second label is clear.
       if (unclear && kind === 'money' && !creditWord(unclear)) {
-        const clear = fit.find(item => item.label === label && item.place !== place && unclearWords(item.place, item.label, negative) === null);
+        const clear = fit.find(item => item.label === label && item.place !== place && unclearWords(item.place, item.label, negative, support) === null);
         if (clear) { place = clear.place; unclear = null; }
       }
       // "Credit 9.93" below "Total 9.93" is a payment with a card.
@@ -826,9 +837,11 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
 
     let text = value;
     const printed = lines[place.index]!.segments[place.segment]!.text;
+    /** OCR reads the edge of the paper as a dash. The same total without it, in another place, shows that it is not a sign. */
+    const unsigned = (own: Place): boolean => concept === 'total' && lines[own.index]!.fromImage && ranks !== undefined && amountOf !== null && checkTotal(ranks, amountOf) === 'proven' && places.some(item => item !== own && !signApart(item, amountsIn(lines[item.index]!.segments[item.segment]!.text).find(other => other.start === item.start)!));
     try {
       if (kind === 'date') text = dateText(column, place, value);
-      if (kind === 'money' && signApart(place, amountsIn(printed).find(item => item.start === place.start)!)) throw new ConversionError('The amount has a sign or a credit mark that stands apart', value);
+      if (kind === 'money' && signApart(place, amountsIn(printed).find(item => item.start === place.start)!) && !unsigned(place)) throw new ConversionError('The amount has a sign or a credit mark that stands apart', value);
       if (kind === 'money') text = convertAmount(amountsIn(printed).find(item => item.start === place.start)!);
     } catch (error) {
       if (!(error instanceof ConversionError)) throw error;

@@ -7,10 +7,10 @@ import { only } from './record-helpers.js';
 const kinds = { total: 'number', subtotal: 'number', tax: 'number', issue_date: 'date', vendor: 'string' };
 
 /** Returns the pairs of a text and an answer that pass and must not, or the other way around. */
-async function wrong(wanted, column, cases) {
+async function wrong(wanted, column, cases, options = {}) {
   const found = [];
   for (const [text, ...answers] of cases) for (const answer of answers) {
-    const record = await only(text, { [column]: answer }, { schema: { name: 'sales', columns: [{ name: column, type: kinds[column] }] }, assume: { dollar: 'USD', century: 2000, dateOrder: 'DMY' } });
+    const record = await only(text, { [column]: answer }, { schema: { name: 'sales', columns: [{ name: column, type: kinds[column] }] }, assume: { dollar: 'USD', century: 2000, dateOrder: 'DMY' }, ...options });
     const passes = record.data[column] !== null && !record.review.some(item => item.path === column);
     if (passes !== (wanted === 'pass')) found.push(`${text} -> ${answer} ${record.review.map(item => item.message).join(' ')}`);
   }
@@ -214,4 +214,41 @@ test('the total proves its subtotal and its tax, if their labels are damaged, mi
     // The label shows the amount before the discount, and the sum is another one.
     [`${FOOD}Subtotal | 15.00\nLoyalty | -5.00\nTax | 0.70\nTotal | 10.70`, '10.00', '0.70'], [`${FOOD}15.00\nSubtotal | 1.05\nTax | 16.05\nTotal`, '1.05', '16.05']
   ]), []);
+});
+
+test('scraps of OCR beside a proven total are not a sign and not a word', async () => {
+  const image = { fromImage: true };
+  assert.deepEqual(await wrong('pass', 'total', [
+    [`${ITEMS}Total | 15.00 | -\nVisa | 15.00`, '15.00'], [`${ITEMS}Total | 15.00 | Ca | el Sl`, '15.00'], [`${ITEMS}ET] Total | 15.00`, '15.00'],
+    // A whole amount that lost its mark, and a label that is read wrong in one digit.
+    ['Harbor Kitchen\nSoup | 7.30\nBread | 8.45\nTOTAL | 165570\nCard | 15.75', '15.75'],
+    ['Harbor Kitchen\nSUBTOTAL | 46.08\nVAT | 9.22\nTOTAL | 85.30\nCard | 55.30\nCHANGE | 0.00', '55.30']
+  ], image), []);
+  assert.deepEqual(await wrong('review', 'total', [
+    ['Harbor Kitchen\nSUBTOTAL | 46.08\nVAT | 9.22\nTOTAL | 85.30\nCard | 55.30\nCHANGE | 0.00', '85.30'], [`${ITEMS}Total | 15.00 | CR`, '15.00'],
+    // Every amount of a refund has the sign.
+    ['Harbor Kitchen\nSoup | 15.00 | -\nTotal | 15.00 | -\nVisa | 15.00 | -', '15.00']
+  ], image), []);
+});
+
+test('two payments, the small coins and a table of taxes show the total', async () => {
+  assert.deepEqual(await wrong('pass', 'total', [
+    ['Harbor Post\nTotal | 63.05\nCash | 50.00\nEFTPOS | 13.05\nTotal EFTPOS | 13.05', '63.05'],
+    ['Harbor Shop\nLamp | 52.99\nShade | 57.99\nSE | 110.98\nTendered | 200.00\nChange | 89.00\nRounding | 0.02', '110.98'],
+    ['Harbor Cafe\nGrand Total |\nRate | Net | VAT | Gross\n9% | 42.98 | 3.87 | 46.85\n42.98 | 3.87 | 46.85', '46.85'],
+    ['Harbor Shop\nTea | 531.00\nLunch | 1,000.00\nAmount Due | R1531.00\n188.02 VAT 14% | 1531.00', 'R1531.00'],
+    ['Harbor Cafe\nTea | 6.00\nLunch | 13.42\nTotal: | 19.42\nRounding: | 0.02-\nAfter Rounding: | 19.40\nCash | 19.40', '19.40']
+  ]), []);
+  assert.deepEqual(await wrong('review', 'total', [
+    ['Harbor Post\nTotal | 63.05\nCash | 50.00\nEFTPOS | 13.05\nTotal EFTPOS | 13.05', '13.05'],
+    ['Harbor Cafe\nGrand Total |\nRate | Net | VAT | Gross\n9% | 42.98 | 3.87 | 46.85\n42.98 | 3.87 | 46.85', '3.87', '42.98']
+  ]), []);
+});
+
+test('scraps of OCR above the name of a shop do not compete with it', async () => {
+  const image = { fromImage: true }, foot = '\n12 Quay Road, Springfield, IL 62701\nSoup | 8.00\nTotal | 8.00';
+  assert.deepEqual(await wrong('pass', 'vendor', [
+    [`ORRRRRERR ERR RRR\nee TE Lp\n= ial\nHarbor Kitchen${foot}`, 'Harbor Kitchen'], [`Lp ae | aE\nrd Xd | jk\naT oe\nir hs\nbd il\nHarbor Hotel${foot}`, 'Harbor Hotel'], [`nt\nH&M${foot}`, 'H&M']
+  ], image), []);
+  assert.deepEqual(await wrong('review', 'vendor', [[`ORRRRRERR ERR RRR\nee TE Lp\n= ial\nHarbor Kitchen${foot}`, 'ORRRRRERR ERR RRR', 'ee TE Lp']], image), []);
 });

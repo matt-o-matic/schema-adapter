@@ -18,7 +18,7 @@ const INTRODUCED = /^\W*(?:welcome\s*to|(?:own(?:ed)?|operated|managed)\s*by|dim
 export const OWNER = /(?<!\p{L})(?:own(?:ed)?|operated|managed)\s*by\W*$|(?<!\p{L})dimiliki(?:\s+oleh)?\W*$/iu;
 export const withoutIntro = (name: string): string => name.replace(INTRODUCED, '');
 export const letters = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-const VENDOR_CELL = /^\W*(?:(?:vendor|seller|supplier|merchant|company|business|store|shop|restaurant|provider|contractor)(?:\s+name)?|page|(?:(?:customer|merchant|guest)\s*)?(?:copy\W*)+|posted|duplicate|reprint|original|purchase|sale|parcel|(?:dine|eat|seat|walk)[\s-]*in|take[\s-]*(?:out|away)|to\s*go|delivery|drive[\s-]*(?:thru|through)|(?:\p{L}+\s*)?(?:demo|training)\s*(?:system|mode)|[\p{L} ]*error)\W*\d*\W*$/iu;
+const VENDOR_CELL = /^\W*(?:(?:vendor|seller|supplier|merchant|company|business|store|shop|restaurant|provider|contractor)(?:\s+name)?|page|(?:(?:customer|merchant|guest)\s*)?(?:copy\W*)+|posted|duplicate|reprint|original|purchase|sale|parcel|(?:dine|eat|seat|walk)[\s-]*in|take[\s-]*(?:out|away)|to\s*go|delivery|drive[\s-]*(?:thru|through)|(?:transaction|customer|sales)\s*record|table|operator|#?\d*\s*operator|(?:\p{L}+\s*)?(?:demo|training)\s*(?:system|mode)|[\p{L} ]*error)\W*\d*\W*$/iu;
 
 /** "Thank you", "Your order number is", "Please come again": words to the customer. The name in "Welcome to Alder Cafe" is found with `greeted`. */
 const TO_CUSTOMER = /^\W*(?:thank\s*you|thanks\W*$|tq\s+for|welcome\W*$|welcome\s*to(?!\p{Ll})|terima\s*kasih|(?:merci|gracias|danke|grazie|obrigado|bienvenue|bienvenid[oa]s?|willkommen)\W*$|(?:please\s*)?(?:call|come)\s*again|keep\s*your\s*receipt|see\s*back\s*of|(?:please\s*)?visit\s*us|goods?\s*sold|no\s*(?:refund|exchange|purchase)|(?:this\s*is\s*)?your\s*(?:order|guest|table|check|ticket|receipt)\b|your(?:order|guest)number|have\s*a\s*(?:nice|good|great)\b)/iu;
@@ -62,6 +62,32 @@ export const isIntro = (text: string): boolean => (!/\p{L}{2,}/u.test(text) && !
 /** True for the text around a name that is not a part of it: "3768 Alder Cafe Mission Blvd", "Alder Cafe #0134", "Alder Cafe Phone 555-0100", "2026-01-02 Alder Cafe 12:48 PM". */
 export const isExtra = (before: string, after: string): boolean => (/^[^\p{L}]*$/u.test(before) || VENDOR_INTRO.test(before) || isAddress(before) || (/\d\W*$/.test(before) && FIELD.test(before)))
   && (/^[^\p{L}]*$/u.test(after) || /^\W*(?:#|\d|(?:tel|phone|ph|fax|store|branch|outlet|unit|lot|gst|vat|nif)(?!\p{Ll}))|^\s+[-–]\s/iu.test(after) || STREET_END.test(after) || isAddress(after) || TO_CUSTOMER.test(after));
+
+const VOWEL = /[aeiouy]/g;
+/** One word in capitals, in small letters or with one capital in front, also "McDonald" and "Baker's". */
+const CASED = /^(?:[A-Z]+(?:'[A-Z]*)?(?:'?s)?|[A-Z]+(?:[A-Z][a-z]{2,})+|[a-z]+(?:'[a-z]+)?|(?:Mc|Mac|De|La|Le|O')?[A-Z][a-z]+(?:'[A-Za-z]+)?|(?:[A-Z][a-z]{2,})+)$/;
+/** Short words that are a part of many names. */
+const LINK = /^(?:the|of|de|del|la|las|le|les|el|al|and|at|in|on|by|di|da|do|du|des|van|der|den|and|und|et|y|e|co|ltd|pte|pty|sdn|bhd|inc|llc|mr|mrs|dr|st|no)$/i;
+/** True for text that OCR makes from a logo, a fold, a hand or a table: "ee TE Lp", "ORRRRRER ERR", "laa". Use it only for text from an image. */
+export function isScrap(text: string): boolean {
+  // "Lp" behind other scraps is not a company.
+  if (text.length > 200 || (ENDS_AS_COMPANY.test(text) && /\p{L}{3}/u.test(text))) return false;
+  let good = 0, bad = 0;
+  for (const [read] of text.normalize('NFD').replace(/\p{M}/gu, '').replace(/[’‘`]/g, "'").matchAll(/[\p{L}\p{N}']+/gu)) {
+    // "Alder1184" is a name with the number of the store.
+    const word = read.replace(/^\d+(?=[A-Za-z']{3,}\d*$)|(?<=^\d*[A-Za-z']{3,})\d+$/g, '');
+    const size = word.length, vowels = word.toLowerCase().match(VOWEL)?.length ?? 0;
+    // A script that is not Latin has other rules.
+    if (/[^A-Za-z\d']/.test(word)) { good += size; continue; }
+    if (/\d/.test(word)) { if (/[A-Za-z]{2}/.test(word)) bad += size; continue; }
+    if (LINK.test(word) && CASED.test(word)) continue;
+    const sound = vowels > 0 && vowels < size && !/(.)\1\1/i.test(word) && (size > 12 ? vowels / size > 0.2 : !/[^aeiouy']{6}/i.test(word));
+    // "KFC" and "IGA" are names, "ERR" and "aa" are not.
+    if (CASED.test(word) && !/(.)\1$/.test(word.length < 4 ? word : '') && ((size > 3 && sound) || (size === 3 && /^[A-Z]/.test(word)))) good += size;
+    else bad += size;
+  }
+  return good < 3 || good <= 1.5 * bad || (good === 3 && !/[A-Z]{3}|\p{L}\s+\p{L}/u.test(text));
+}
 
 /** Why a text cannot be the name of a company, or null. */
 export function notName(text: string): string | null {
