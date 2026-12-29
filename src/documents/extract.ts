@@ -280,7 +280,8 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
   useUsualSpelling(schema, found, assume);
   await lookAgain(schema, found, byNumber, assume, signal);
   // A photo of a receipt needs more than one reading of the model. An invoice for a customer gets a closer look at single values.
-  const receipts = found.map(item => item && isInvoice(schema, item) ? null : item);
+  // The second page of a document whose first page is missing is no receipt, and another reading cannot complete it.
+  const receipts = found.map((item, index) => item && (isInvoice(schema, item) || (split.records[index]!.segments[0]?.position?.n ?? 1) > 1) ? null : item);
   const { settled, absorbed } = await compareReadings(schema, receipts, byNumber, assume, { provider, concurrency, signal, onUsage: count });
   for (const index of absorbed) found[index] = null;
   await confirmValues(schema, found.map(item => item && settled.has(item) ? null : item), byNumber, assume, { provider, concurrency, signal, onUsage: count });

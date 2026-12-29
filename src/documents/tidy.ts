@@ -75,8 +75,12 @@ function withOneSign(lines: Line[]): Line[] {
 /** How many lines a name in a narrow column can have. */
 const NAME_LINES = 3;
 
-const CONTACT = /[\s,;]+(?:c\/o|care\s+of|attn|attention|att|fao)\b[\s.:].*$/isu;
-/** "Ferris Logistics Inc c/o Dana Wells" is the name of a company and of the person who gets the letter. The field takes the company. */
+/** The person or the office that stands behind the name of a company. */
+export const CONTACT = /[\s,;]+(?:(?:c\/o|care\s+of|attn|attention|att|fao)\b[\s.:].*|(?:[-–]\s*)?(?:(?:accounts?\s+payable|a\/p)(?:\s+(?:dept\.?|department|team|office|division))?|(?:purchasing|procurement)\s+(?:dept\.?|department|team|office|division)|(?:dept\.?|department|suite|ste\.?)\s*#?\s*\d+\w?)\W*)$/isu;
+/**
+ * "Ferris Logistics Inc c/o Dana Wells" is the name of a company and of the person who gets the letter, and "Lakeview Schools
+ * Accounts Payable Dept." is a company and its office. The field takes the company.
+ */
 export function withoutContacts(schema: TableSchema, raw: RawRecord): RawRecord {
   const parties = schema.columns.filter(column => column.type === 'string' && conceptOf([column.name, ...(column.aliases ?? [])], 'party')).map(({ name }) => name);
   if (!parties.some(name => raw.fields[name]?.some(({ value }) => value && CONTACT.test(value)))) return raw;
@@ -109,16 +113,24 @@ export function withPrintedNames(schema: TableSchema, raw: RawRecord, lines: Lin
     const key = wordsOnly(text), known = numbered.get(key);
     numbered.set(key, known === undefined || (known !== null && bare(known) === bare(text)) ? text : null);
   };
+  // "Oak flooring, 22 sq" above "ft box" is complete in most answers for its rows, and one answer can stop at the end of the line.
+  const given = new Set(names.map(({ row, name }) => bare(row.cells[name]!)));
+  const completed = new Map<string, string | null>();
   lines.forEach((line, index) => {
     for (const segment of line.segments) {
-      let text = segment.text;
+      let text = segment.text, complete: string | null = null;
       show(text);
       for (const below of lines.slice(index + 1, index + NAME_LINES)) {
         const next = below.page === line.page ? below.segments.find(({ x0 }) => Math.abs(x0 - segment.x0) < 15) : undefined;
         if (!next) break;
         text += ` ${next.text}`;
         show(text);
+        if (given.has(bare(text))) complete = text;
       }
+      const start = bare(segment.text), known = completed.get(start), next = lines[index + 1];
+      // OCR can misread the second line. A line with one cell is not the next item.
+      const unsure = !complete && next?.page === line.page && next.segments.length === 1 && Math.abs(next.segments[0]!.x0 - segment.x0) < 15;
+      if (given.has(start) && !unsure) completed.set(start, known === undefined || (known !== null && complete !== null && bare(known) === bare(complete)) ? complete : null);
     }
   });
   const cells = new Map<object, Record<string, string | null>>();
@@ -127,8 +139,15 @@ export function withPrintedNames(schema: TableSchema, raw: RawRecord, lines: Lin
     const day = dated ? datesIn(value).find(({ start }) => start === 0) : undefined;
     const rest = day ? value.slice(day.text.length).trim() : '';
     if (/\p{L}{2}/u.test(rest)) cells.set(row, { ...(cells.get(row) ?? row.cells), [name]: value = rest });
+    const whole = completed.get(bare(value));
+    if (whole) cells.set(row, { ...(cells.get(row) ?? row.cells), [name]: value = whole.toLowerCase().startsWith(value.toLowerCase()) ? value + whole.slice(value.length) : whole });
     const own = printed.get(bare(value));
     if (!own) {
+      // The answer "Oak flooring, 22 sq ft" stops inside a printed name, and all printed names that start like it are "Oak flooring, 22 sq ft box".
+      const start = bare(value), longer = start.length > 5 ? [...printed.keys()].filter(key => key.startsWith(start)) : [];
+      const shortest = longer.reduce((best: string | undefined, key) => best === undefined || key.length < best.length ? key : best, undefined);
+      const full = shortest !== undefined && given.has(shortest) && longer.every(key => key.startsWith(shortest)) ? printed.get(shortest)! : null;
+      if (full?.toLowerCase().startsWith(`${value.toLowerCase()} `)) { cells.set(row, { ...(cells.get(row) ?? row.cells), [name]: value + full.slice(value.length) }); continue; }
       const complete = /\d/.test(value) ? null : numbered.get(bare(value));
       // The number stands inside the name. In front of it or behind it, it can be the quantity.
       const words = complete?.split(/\s+/) ?? [];

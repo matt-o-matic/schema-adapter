@@ -22,6 +22,21 @@ export const shape = (text: string): string => [...once(text)].map(sign => SHAPE
 export const hasExtraLetter = (model: string, ocr: string): boolean => ocr.length === model.length + 1
   && [...ocr].some((sign, at) => /\p{L}/u.test(sign) && /\d/.test(ocr[at + 1] ?? '') && (/\d/.test(ocr[at - 1] ?? '') || shape(sign) === ocr[at + 1]) && ocr.slice(0, at) + ocr.slice(at + 1) === model);
 
+/** True if OCR read one or two signs too many: "1060-94372" for "10-94372". */
+export function hasExtraSigns(number: string, ocr: string): boolean {
+  if (number.length < 5 || ocr.length <= number.length || ocr.length > number.length + 2) return false;
+  let at = 0;
+  for (const sign of ocr) if (sign === number[at]) at += 1;
+  return at === number.length;
+}
+/** True if one of the scanned pages shows the number with signs too many, and at least three other pages show it well. */
+export function isMisreadOnce(number: string, ocr: string, spots: { text: string; page: number }[]): boolean {
+  const key = (text: string): string => text.replace(/\s+/g, '').toUpperCase();
+  if (!hasExtraSigns(key(number), key(ocr))) return false;
+  const pagesWith = (wanted: string): number => new Set(spots.filter(({ text }) => key(text) === key(wanted)).map(({ page }) => page)).size;
+  return pagesWith(ocr) === 1 && pagesWith(number) >= 3;
+}
+
 /** The number with the letters of a form, if its digits look like these letters: "I0016219" for "10016219" and the form "I9999999". */
 export function withLetters(number: string, form: string): string | null {
   if (number.length !== form.length) return null;

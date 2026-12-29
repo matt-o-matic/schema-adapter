@@ -1264,3 +1264,94 @@ test('a long invoice that prints its number on each page is not checked again fo
   const [few, many] = [await checksOf(12), await checksOf(48)];
   assert.ok(many < few * 1.5, `${few} and ${many}`);
 });
+
+test('a sentence about a fee does not show the currency of the invoice', async () => {
+  const euros = `${head}\n${table.replace('$38.50', '€38.50')}`, answer = { ...facts, total: '€38.50', currency: '€' };
+  for (const sentence of ['Returned checks incur a $35.00 fee.', 'A $25 charge applies to orders below the minimum']) {
+    const record = await one(`${euros}\n${sentence}`, answer);
+    assert.deepEqual([record.data.currency, record.review], ['EUR', []], sentence);
+  }
+  for (const line of ['Total to pay in dollars with all fees is $41.00 today', 'Handling fee | $3.00']) assert.ok((await one(`${euros}\n${line}`, answer)).review.length > 0, line);
+});
+
+test('"Balance payable" is the final amount', async () => {
+  const page = `${head}\n${table}\nBalance Payable | | | $38.50`, answer = { ...facts, balance_due: '$38.50' };
+  const record = await one(page, answer);
+  assert.deepEqual([record.data.total, record.data.balance_due, record.review], [38.5, 38.5, []]);
+  assert.ok((await one(page.replace('Balance Payable', 'Prior Balance Payable'), answer)).review.length > 0);
+});
+
+test('a department or a suite behind the name of the customer is not a part of the name', async () => {
+  for (const office of ['Accounts Payable Dept.', 'Accounts Payable', 'Purchasing Department', 'Dept. 31', 'Suite 204']) {
+    const record = await one(`${head}\nBill To | Lakeview Schools ${office}\n${table}`, { ...facts, customer: `Lakeview Schools ${office}` });
+    assert.deepEqual([record.data.customer, record.review], ['Lakeview Schools', []], office);
+  }
+  const whole = await one(`${head}\nBill To | Lakeview Health Department\n${table}`, { ...facts, customer: 'Lakeview Health Department' });
+  assert.equal(whole.data.customer, 'Lakeview Health Department');
+});
+
+test('a decimal comma shows that the day comes first, if the due date fits', async () => {
+  const page = `${head.replace('2026-02-03', '06.12.2025')}\nDue Date: 05.01.2026\n${table.replaceAll('.', ',')}`;
+  const commas = text => text.replace('.', ',');
+  const answer = { ...facts, issue_date: '06.12.2025', due_date: '05.01.2026', subtotal: '35,00', tax: '3,50', total: '$38,50', rows: rows.map(row => ({ ...row, unit_price: commas(row.unit_price), amount: commas(row.amount) })) };
+  const record = await one(page, answer);
+  assert.deepEqual([record.data.issue_date, record.data.due_date, record.review], ['2025-12-06', '2026-01-05', []]);
+  // With a point, nothing shows the order.
+  const points = await one(`${head.replace('2026-02-03', '06.07.2025')}\n${table}`, { ...facts, issue_date: '06.07.2025' });
+  assert.deepEqual([points.data.issue_date, reasons(points, 'issue_date').length], [null, 1]);
+});
+
+test('a name that the answer cuts at the end of a line is complete, if all printed names that start like it agree', async () => {
+  const items = [['24', '7.00', '168.00'], ['8', '10.00', '80.00'], ['2', '5.00', '10.00']];
+  const page = (second = 'ft box') => `${head}\nQuantity | Description | Unit Price | Amount\n${items.map(([quantity, price, amount], at) => `${quantity} | Oak flooring, 22 sq | ${price} | ${amount}\n | ${at === 1 ? second : 'ft box'}`).join('\n')}\nSubtotal | | | 258.00\nTotal | | | $258.00`;
+  const answer = name => ({ ...facts, subtotal: '258.00', tax: null, total: '$258.00', rows: items.map(([quantity, unit_price, amount], at) => ({ quantity, description: at === 1 ? name : 'Oak flooring, 22 sq ft box', unit_price, amount })) });
+  for (const name of ['Oak flooring, 22 sq', 'Oak flooring, 22 sq ft']) {
+    const record = await one(page(), answer(name));
+    assert.deepEqual([record.children.lines[1].description, record.review], ['Oak flooring, 22 sq ft box', []], name);
+  }
+  // Another second line is another item.
+  assert.notEqual((await one(page('ft roll'), answer('Oak flooring, 22 sq'))).children.lines[1].description, 'Oak flooring, 22 sq ft box');
+});
+
+/** Three pages with a number on each, and a payment slip on the last one. */
+const longInvoice = (slip, { carried = '', page = at => `Page ${at} of 3` } = {}) => [1, 2, 3].map(at => `Alder Electric | Invoice No: 10-94372\n${at === 1 ? 'Date: 2026-02-03\n' : ''}Quantity | Description | Unit Price | Amount
+${at > 1 && carried ? `Brought forward | | | ${(at - 1) * 20}.00\n` : ''}2 | Copper pipe ${at} | 10.00 | 20.00\n${at === 3 ? `Subtotal | | | 60.00\nTotal Due | | | $60.00\n${slip}\n` : carried ? `Subtotal c/f | | | ${at * 20}.00\n` : ''}${page(at)}`);
+const longAnswer = { ...facts, invoice_number: '10-94372', subtotal: '60.00', tax: null, total: '$60.00', rows: [1, 2, 3].map(at => ({ quantity: '2', description: `Copper pipe ${at}`, unit_price: '10.00', amount: '20.00' })) };
+const long = async (pages, answer = longAnswer) => scan(pages, [answer], { numbers: pages.map(() => answer.invoice_number), roles: pages.map((_, at) => at ? 'continues' : 'start') });
+
+test('a number that OCR misreads on the payment slip is not a second number', async () => {
+  for (const number of ['1060-94372', '10-943 72', '10-994372']) {
+    const [record] = await long(longInvoice(`Invoice No: ${number} | Amount enclosed`));
+    assert.deepEqual([record.data.invoice_number, record.review], ['10-94372', []], number);
+  }
+  for (const number of ['10-94373', '10-94', '1060-94373']) assert.ok((await long(longInvoice(`Invoice No: ${number} | Amount enclosed`)))[0].review.length > 0, number);
+});
+
+test('a sum that a page takes over is no second subtotal and no earlier balance', async () => {
+  const [record] = await long(longInvoice('', { carried: 'yes' }));
+  assert.deepEqual([record.data.subtotal, record.data.total, record.review], [60, 60, []]);
+  // Behind the items it can be the balance of another month.
+  assert.ok((await long(longInvoice('Balance brought forward | | | 20.00')))[0].review.length > 0);
+});
+
+test('numbers that a tilted page moves to the next column are read in their order, if the row proves it', async () => {
+  const tilted = row => `${head}\nDescription | Qty | Unit Price | Amount\nCopper pipe | 2 | 10.00 | 20.00\n${row}\nSubtotal | | | 35.00\nTax | | | 3.50\nTotal | | | $38.50`;
+  const record = await one(tilted('Pump seal kit | 3~ | 5.00~ | 15.00'));
+  assert.deepEqual([record.children.lines[1].quantity, record.children.lines[1].unit_price, record.review], [3, 5, []]);
+  assert.ok((await one(tilted('Pump seal kit | 3~ | 5.10~ | 15.00'), { ...facts, rows: [rows[0], { ...rows[1], unit_price: '5.10' }] })).review.length > 0);
+});
+
+test('a second page without its first page goes to a person, and "Page: Tof 3" is the first page', async () => {
+  const page = `Alder Electric\nInvoice No: A-1\nPayment is due by 2026-03-05\n${table}\nPage 2`;
+  const [record] = await scan([page], [{ ...facts, issue_date: null, due_date: '2026-03-05' }], { numbers: ['A-1'], roles: ['continues'] });
+  assert.ok(reasons(record, null).includes('page-missing'));
+  const [complete] = await long(longInvoice('', { page: at => at === 1 ? 'Page: Tof 3' : `Page: ${at} of 3` }));
+  assert.deepEqual(complete.review, []);
+});
+
+test('an answer without items goes to a person, also if the title looks like a header and a tax number like a total', async () => {
+  const page = `Nutmeg Tree Service LLC | Tax Invoice\nInvoice No: A-1\nDate: 2026-02-03\nGST Reg. No. : 84-1564465\n${table}`;
+  const answer = { ...facts, vendor: 'Nutmeg Tree Service LLC' };
+  assert.deepEqual((await one(page, answer)).review, []);
+  assert.ok((await one(page, { ...answer, rows: [] })).review.some(entry => entry.reason === 'uncited-amount'));
+});

@@ -1,5 +1,5 @@
 // Settles what one record alone cannot show, with the other values of the record and with the other records of the file.
-import { conceptOf, datesIn, labelIn } from './labels.js';
+import { amountsIn, conceptOf, datesIn, decimalMark, labelIn } from './labels.js';
 import { normalizeName } from '../names.js';
 import { parseDate } from '../ops.js';
 import type { DateOrder, TableSchema } from '../types.js';
@@ -36,11 +36,19 @@ function orderFromTerms(schema: TableSchema, raw: RawRecord, dates: PrintedDate[
   return possible.length === 1 && impossible.length === 1 ? possible[0]! : null;
 }
 
-export interface Settled { raw: RawRecord; checked: CheckedRecord }
+export interface Settled { raw: RawRecord; checked: CheckedRecord; lines?: Line[] }
+
+/** Countries that write "1.250,00" print the day first. The due date must not be before the issue date then. */
+function hasDayFirst(schema: TableSchema, { raw, lines = [] }: Settled, dates: PrintedDate[]): boolean {
+  if (decimalMark(lines) !== ',' || !lines.some(line => line.segments.some(({ text }) => amountsIn(text).some(({ number, money }) => money && /,\d{2}$/.test(number))))) return false;
+  const [issue, due] = [dates.find(date => date.concept === 'issue' || date.concept === 'date'), dates.find(date => date.concept === 'due')].map(date => date && dayOf(date, 'DMY'));
+  return issue === undefined || due === undefined || (issue !== null && due !== null && due >= issue);
+}
 
 /**
  * The date order for the records with a date such as 03/04/2026. The terms or the due date can show it, and so can
- * another document of the same vendor in this file, because a company prints its dates in one form.
+ * another document of the same vendor in this file, because a company prints its dates in one form. If they show nothing,
+ * a decimal comma does.
  */
 export function dateOrders(schema: TableSchema, records: (Settled | null)[]): (DateOrder | null)[] {
   const vendorColumn = schema.columns.find(column => conceptOf([column.name], 'party') === 'vendor')?.name;
@@ -63,7 +71,7 @@ export function dateOrders(schema: TableSchema, records: (Settled | null)[]): (D
     if (!open.length || own[index] === 'both') return null;
     const others = vendors[index] ? known.get(`${vendors[index]} ${open[0]!.mark}`) : undefined;
     if (own[index]) return others && [...others].some(order => order !== own[index]) ? null : own[index] as DateOrder;
-    return others?.size === 1 && !others.has('both') ? [...others][0] as DateOrder : null;
+    return others ? others.size === 1 && !others.has('both') ? [...others][0] as DateOrder : null : hasDayFirst(schema, record!, dates[index]!) ? 'DMY' : null;
   });
 }
 

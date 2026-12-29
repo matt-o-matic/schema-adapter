@@ -4,7 +4,7 @@ import { AdapterError } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse } from '../types.js';
 import { amountsIn, codeSpots, CURRENCIES, hasWords, isMisreadPage, isSummary, labelIn, pageOf, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
-import { distance, hasExtraLetter, looksSame, shape } from './lookalike.js';
+import { distance, hasExtraLetter, isMisreadOnce, looksSame, shape } from './lookalike.js';
 import { DOCUMENT_TITLE } from './parties.js';
 import { tableHeader } from './table-header.js';
 import type { Line, Page } from './pages.js';
@@ -154,8 +154,8 @@ const positionIn = (text: string, image: boolean): { n: number; of: number | nul
     return `${lead}${+page > +of && page.endsWith('0') ? page.slice(0, -1) : page} of ${of}`;
   }) : text);
 
-/** True for "5015" and "lots" as the readings of "5 of 5" and "1 of 5". The other pages of the document must show which page this one is. */
-const looksLikePage = (text: string, { n, of }: { n: number; of: number }): boolean => new RegExp(`^${n}0[FT1]${of}$`).test(shape(text.replace(/[^\p{L}\p{N}]/gu, '')));
+/** True for "5015", "lots" and "Page: Tof 2" as the readings of "5 of 5", "1 of 5" and "Page: 1 of 2". The other pages of the document must show which page this one is. */
+const looksLikePage = (text: string, { n, of }: { n: number; of: number }): boolean => new RegExp(`^${n === 1 ? '[1T]' : n}0[FT1]${of}$`).test(shape(text.replace(/^\W*page\b/i, '').replace(/[^\p{L}\p{N}]/gu, '')));
 
 /** Dirt behind a number can look like a bracket: "5)" for "5". Two brackets make an amount negative. */
 const withoutBracket = (word: string): string => /^\(/.test(word) === /\)$/.test(word) ? word : word.replace(/^\(|\)$/g, '');
@@ -471,7 +471,8 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
     const image = record.segments.some(segment => segment.image);
     // OCR can read another letter, or one too many: "Al861" is "A1861", and "Al1872" is "A1872".
     const same = (text: string): boolean => image && Boolean(record.number) && (looksSame(record.number!, text) || hasExtraLetter(record.number!, text.replace(/\s+/g, '')));
-    const labeled = [...new Set(ownNumbers(textOf(record)).map(spot => same(spot.text) ? record.number! : oneForm(normal(spot.text), image)))];
+    const spots = ownNumbers(textOf(record)), printed = spots.map(({ text, line }) => ({ text, page: line.page }));
+    const labeled = [...new Set(spots.map(({ text }) => same(text) || (image && record.number && isMisreadOnce(record.number, text, printed)) ? record.number! : oneForm(normal(text), image)))];
     // OCR reads dirt behind the title as "Invoice 3".
     const own = image && record.number && record.number.length > 3 && labeled.includes(record.number) ? labeled.filter(number => number.length > 2) : labeled;
     if (own.length > 1 && !record.segments.some(segment => segment.unclear)) flag(record, 'several-documents', `The record has several document numbers: ${own.slice(0, 5).join(', ')}.`);
