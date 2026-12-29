@@ -45,7 +45,7 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
     ['paid', /(?:paid|payment)\s+(?:on|date|received)|date\s+paid/],
     ['birth', /birth\s*date|date\s+of\s+birth|dob/],
     ['issue', /(?:issued?|invoice|bill(?:ing)?|quote|quotation|estimate|receipt|transaction|purchase|sale|document|credit(?:\s+(?:note|memo))?|statement)\s+date|date\s+(?:of\s+(?:issue|invoice)|issued)|issued(?:\s+on)?|dated|rechnungsdatum/],
-    ['date', /(?:biz|bill)?\s?date|datum|fecha|data|tarih|(?:bill?\s?)?dt/]
+    ['date', /(?:biz|bill)?\s?date|datum|fecha|data|tarih|tarikh|tanggal|tgl|dato|p[aä]iv[aä]m[aä][aä]r[aä]|kelt|(?:bill?\s?)?dt/]
   ],
   code: [
     ['order', /(?:purchase\s+order|p\.?\s?o\.?\b|sales\s+order|order|work\s+order|job)(?:\s*(?:number|num|no|nbr|#|id|ref))?/],
@@ -141,8 +141,60 @@ export const CURRENCIES = new Set(Intl.supportedValuesOf('currency'));
 // Each optional part takes the spaces after it, so that a long run of spaces has one reading only.
 const AMOUNT = new RegExp(`(?<![\\p{L}\\p{N}.,/#-])(?:(?<open>\\()\\s*)?(?:(?<minus>[-−–﹣－])\\s*)?(?:(?<symbol>${SYMBOL})\\s*)?(?:(?<minus2>[-−–﹣－])\\s*)?(?<number>${NUMBER})\\s?(?:(?<after>${SYMBOL})(?!\\s?\\d[\\d,]*[.,]\\d{2}(?!\\d)))?(?<close>\\)|-(?![\\p{L}\\p{N}]))?(?!\\s*%|[\\p{N}/]|[.,:]\\d|-\\p{N}|-\\p{L})`, 'gu');
 // A minus directly in front of a number is part of it, also after a word and a space.
-const DATE = /(?<![\p{N}])(?:\d{4}(?<year>[-/.])\d{1,2}\k<year>\d{1,2}|\d{1,2}(?<day>[-/.])\d{1,2}\k<day>(?:\d{4}|\d{2})|\d{1,2}(?:st|nd|rd|th)?[\s-]+\p{L}{3,9}\.?,?[\s-]+\d{4}|\p{L}{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})(?![\p{N}])/gu;
-const MONTH = /jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec/i;
+const LETTERS = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+/** The names of the months in the languages of Europe, in Indonesian, Malay and Turkish, without accents. */
+const MONTHS = new Map([
+  'january januar januari janvier janv enero janeiro gennaio janner jaenner stycznia ocak jan ene',
+  'february februar februari fevrier fevr febrero fevereiro febbraio pebruari lutego subat feb fev',
+  'march marz maerz maart mars marzo marco maret marca mart mar mrz mrt',
+  'april avril abril aprile kwietnia nisan apr avr abr',
+  'may mai mayo maio maggio mei maj maja mayis mag',
+  'june juni juin junio junho giugno czerwca haziran jun giu',
+  'july juli juillet juil julio julho luglio julai lipca temmuz jul lug',
+  'august aout agosto augustus augusti agustus ogos sierpnia agustos aug ago agt ogo',
+  'september septembre septiembre setiembre setembro settembre wrzesnia eylul sept sep set',
+  'october oktober octobre octubre outubro ottobre pazdziernika ekim oct okt out ott',
+  'november novembre noviembre novembro nopember listopada kasim nov nop',
+  'december dezember decembre diciembre dezembro dicembre desember disember grudnia aralik dec dez dic des dis'
+].flatMap((names, index) => names.split(' ').map(name => [name, index + 1] as const)));
+/** These short names are words too: "1 SET 25" is a meal with its price. */
+const PLAIN_MONTH = new Set(['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec', 'okt', 'fev', 'avr', 'dez']);
+const DAY_PREFIX = /^(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?(?=\p{L}{3})|^(?:lun|mar|mer|jeu|ven|sam|dim)(?:di|anche)(?=\p{L}{3})/u;
+const APOSTROPHE = "['’‘´′`]";
+const YEAR = String.raw`(?:(?:19|20)\d{2}(?=\d{1,2}:\d{2}|(?!\d))|\d{2}(?=\d{2}:\d{2}|(?!\d|[.,:]\d|\s*(?:%|[ap]m)|\s?${APOSTROPHE}\s?\d{2}(?!\d)|[\s.,/-]{1,3}(?:19|20)\d{2}(?!\d))))`;
+const DATE = new RegExp([
+  String.raw`(?<!\p{N})\d{4}(?<year>[-/.])\d{1,2}\k<year>(?:\d{2}(?=\d{2}:\d{2})|\d{1,2}(?!\p{N}))`,
+  // OCR can join the year and the time: "4/4/20127:33AM".
+  String.raw`(?<!\p{N})\d{1,2}(?<day>[-/.])\d{1,2}\k<day>(?:(?:19|20)\d{2}(?=\d{1,2}:\d{2})|(?:19|20)\d{2}(?!\p{N})|\d{2}(?=\d{2}:\d{2})|\d{4}(?!\p{N})|\d{2}(?!\p{N}))`,
+  // "Date: 20180428"
+  String.raw`(?<=(?:date|datum|fecha|data|tarih|\bdt)\W{0,3})(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?!\p{N})`,
+  // "20180428/191204" has the time behind it.
+  String.raw`(?<=^\W*)(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=\s*[/T-]\s*(?:[01]\d|2[0-3])[0-5]\d[0-5]\d(?!\d)|\s+\d{1,2}:\d{2})`,
+  // "05 May 2018", "18AVR2014", "15Aug-2016", "01APR'17", "3 de mayo de 2018"
+  String.raw`(?<!\p{N}|\p{N}[.,/-])(?<d>\d{1,2})(?:st|nd|rd|th|er|\.)?(?<a>[\s\-/.,\\]{0,3})(?:(?:de|of)\s+)?(?<m>\p{L}{3,12})\.?,?(?<b>[\s\-/.,\\]{0,3})(?:(?:de|del|of)\s+)?${APOSTROPHE}?(?<y>${YEAR})`,
+  // "May 5, 2018", "Dec06'15", "MONMAY11.2015", "Jul-28-2015"
+  String.raw`(?<!\p{L})(?<m2>\p{L}{3,20})(?<a2>[\s\-/.,\\]{0,3})(?<d2>\d{2}(?=(?:19|20)\d{2}(?!\d))|\d{1,2})(?:st|nd|rd|th)?(?<b2>[\s\-/.,\\]{0,3})(?<q>\s?${APOSTROPHE}\s?)?(?<y2>${YEAR})`
+].join('|'), 'giu');
+
+/** Year, month and day of a date with the name of a month, or of "20180428". The year can have two digits. Null for all others. */
+export function namedDate(text: string): { year: string; month: number; day: number } | null {
+  const compact = /^(\d{4})(\d{2})(\d{2})$/.exec(text);
+  if (compact) return { year: compact[1]!, month: Number(compact[2]), day: Number(compact[3]) };
+  const [match] = text.matchAll(DATE);
+  return match ? monthOf(match) : null;
+}
+function monthOf(match: RegExpMatchArray): { year: string; month: number; day: number; skip: number } | null {
+  const { d, a, m, b, y, m2, a2, d2, b2, q, y2 } = match.groups!;
+  const word = LETTERS(m ?? m2 ?? '');
+  if (!word) return null;
+  const skip = m2 && !MONTHS.has(word) ? DAY_PREFIX.exec(word)?.[0].length ?? 0 : 0;
+  const name = word.slice(skip), month = MONTHS.get(name), day = Number(d ?? d2);
+  if (!month || day < 1 || day > 31) return null;
+  if ((y ?? y2)!.length === 2) {
+    if (m ? !PLAIN_MONTH.has(name) && name.length < 4 && !/[-/.]/.test(a! + b!) : !q && !(/[-/.]/.test(a2!) && a2 === b2) && !/^\s+\d{1,2}:\d{2}/.test(match.input!.slice(match.index! + match[0].length))) return null;
+  }
+  return { year: (y ?? y2)!, month, day, skip };
+}
 
 export const withoutCurrency = (text: string): string => text.replace(new RegExp(SYMBOL, 'gu'), ' ').replace(/\b[A-Z]{3}\b/g, word => CURRENCIES.has(word) ? ' ' : word);
 /** True if the text has a word. A currency such as "USD" is not a word. */
@@ -289,11 +341,24 @@ export interface Printed { start: number; end: number; text: string }
 export interface Amount extends Printed { number: string; negative: boolean; symbol: string | null; /** It has cents or a currency, so it is money and not a count. */ money: boolean }
 
 export function datesIn(text: string): Printed[] {
-  return [...text.matchAll(DATE)].filter(([value]) => !/\p{L}/u.test(value) || MONTH.test(value)).map(match => ({ start: match.index, end: match.index + match[0].length, text: match[0] }));
+  // A date has three digits or more.
+  if (text.length < 5 || text.replace(/\D+/g, '').length < 3) return [];
+  const found: Printed[] = [];
+  DATE.lastIndex = 0;
+  for (let match = DATE.exec(text); match; match = DATE.exec(text)) {
+    const named = match.groups!.m ?? match.groups!.m2 ? monthOf(match) : undefined;
+    // After "12 Marble 10", the search goes on behind the first number.
+    if (named === null) { DATE.lastIndex = match.index + (/^\d+|^\p{L}+/u.exec(match[0])?.[0].length ?? 1); continue; }
+    const start = match.index + (named?.skip ?? 0);
+    found.push({ start, end: match.index + match[0].length, text: text.slice(start, match.index + match[0].length) });
+  }
+  return found;
 }
 
-/** False for "41-52-24" and "91.1.15", which no order of day, month and year can explain. */
+/** False for "41-52-24", "2019-37-08" and "91.1.15", which no order of day, month and year can explain. */
 export function possibleDate(text: string): boolean {
+  const [, month, day] = (/^\d{4}\D(\d{1,2})\D(\d{1,2})$/.exec(text) ?? []).map(Number);
+  if (month !== undefined && day !== undefined) return month > 0 && month <= 12 && day > 0 && day <= 31;
   const [, a, b] = (/^(\d{1,2})\D(\d{1,2})\D\d+$/.exec(text) ?? []).map(Number);
   return a === undefined || b === undefined || (a > 0 && b > 0 && Math.min(a, b) <= 12 && Math.max(a, b) <= 31);
 }
@@ -395,7 +460,7 @@ export function plainNumber(number: string, mark: '.' | ',' | 'mixed' | null): s
 const WEEKDAY = 'mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?'
   + '|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo'
   + '|luned[iì]|marted[iì]|mercoled[iì]|gioved[iì]|venerd[iì]|sabato|domenica|maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag|zondag|isnin|selasa|rabu|khamis|jumaat|sabtu|ahad';
-const ISSUE_WORDS = `inv|vat|gst|hst|proforma|final|page|date|dated|datum|fecha|de|la|du|der|factura|facturation|rechnung|rechnungsdatum|of|on|the|this|our|your|is|and|time|issued?|issue|invoiced?|bill(?:ed|ing)?|quot(?:e|ed|ation)|estimated?|proposal|receipt|transaction|trans|purchase|sales?|commercial|document|doc|credit|note|memo|statement|tax|prepared|created|no|number|utc|gmt|[ecmp][sd]t|local|supply|pro|forma|${WEEKDAY}`;
+const ISSUE_WORDS = `inv|vat|gst|hst|proforma|final|page|date|dated|datum|fecha|de|la|le|du|der|del|vom|van|dal|factura|fatura|fattura|recibo|ricevuta|re[çc]u|ticket|cupom|vente|venta|venda|vendita|verkauf|opera[çc][aã]o|operaci[oó]n|e[mn]i[s5]{1,2}(?:[aãâáà][o0]|[oó]n|one)|e[mn]itid[oa]|ausgestellt|[ée]mise?|hora|heure|uhr|uhrzeit|zeit|ora|jam|masa|waktu|tijd|kelt|dnia|tanggal|tgl|tarikh|taggal|facturation|rechnung|rechnungsdatum|of|on|the|this|our|your|is|and|time|issued?|issue|invoiced?|bill(?:ed|ing)?|quot(?:e|ed|ation)|estimated?|proposal|receipt|transaction|trans|purchase|sales?|commercial|document|doc|credit|note|memo|statement|tax|prepared|created|no|number|utc|gmt|[ecmp][sd]t|local|supply|pro|forma|${WEEKDAY}`;
 const DUE_WORDS = `due|date|by|on|before|until|payments?|pay|payable|please|kindly|invoice|bill|total|amount|balance|net|in|full|is|are|the|this|your|no|later|than|or|latest|must|be|terms?|upon|receipt|days?|${WEEKDAY}`;
 const VALID_WORDS = `valid|until|through|till|to|thru|by|on|date|expir\\w+|good|quot(?:e|ation)|estimate|offer|ends?|proposal|prices?|pricing|is|are|this|the|our|your|for|days?|${WEEKDAY}`;
 const DATE_WORDS: Record<string, RegExp> = Object.fromEntries(([['issue', ISSUE_WORDS], ['date', ISSUE_WORDS], ['due', DUE_WORDS], ['valid', VALID_WORDS]] as const).map(([concept, words]) => [concept, new RegExp(`(?<!\\p{L})(?:${words})(?!\\p{L})`, 'giu')]));
@@ -407,6 +472,7 @@ const FORMAT_HINT = /[([]?\b(?:y{2,4}|m{1,3}|d{1,2})(?:[-/. ](?:y{2,4}|m{1,3}|d{
 export function dateLabel(text: string, label: Label): string {
   const known = DATE_WORDS[label.concept];
   if (!known) return label.concept;
+  text = letterO(text);
   // In "Cashier: VICKY P Date: 04/03/2017" the name belongs to the cashier.
   text = text.slice(0, label.start).replace(STAFF, staff => ' '.repeat(staff.length)) + text.slice(label.start);
   // The words in front of the label, back to the last mark. "Invoice no. A-1 Date" is the date of the invoice, and "Check #12 date" is not.
@@ -419,6 +485,12 @@ const OTHER_DATE = /\b(?:print\w*|report\w*|run|start\w*|begin\w*|end\w*|effecti
 const SALE = /\b(?:cashier|served\s?by|server|clerk|operator|register|reg|pos|till|slip|rcpt|receipt|invoice|rechnung|bill|memo|trans(?:action)?)(?!\p{L})/iu;
 const LAST_WEEKDAY = new RegExp(`(?<!\\p{L})(?:${WEEKDAY})[^\\p{L}\\d]*$`, 'iu');
 /** True for "Printed:" or "Start" directly in front of a date that has no label, or in the cell `beside` it. */
+/** Words of a date that is not the date of the sale: when something ends, when it is delivered, or when a law was made. */
+const NOT_SALE = /(?<!\p{L})(?:exp?i?r\w*|exp|valid\w*|due|venc\w*|valab\w*|g[uü]ltig\w*|ablauf|fecha\s+l[ií]mite|best\s+before|use\s+by|birth\w*|dob|born|appoint\w*|meeting|event|session|concert|flight|reserv\w*|book(?:ed|ing)|deliver\w*|ship\w*|dispatch\w*|schedul\w*|request\w*|requir\w*|renew\w*|install\w*|warrant\w*|guarant\w*|member\w*|since|until|through|thru|till|before|by|ends?|ending|offers?|promo\w*|return\w*|effective|next|last|previous|prior|period|report|updat\w*|revis\w*|version|law|act|decreto|lei|licen[cs]\w*|certif\w*|program\w*|regist\w*|mfg|manufact\w*|arriv\w*|depart\w*|travel\w*|signed|approv\w*|started|win\w*|draw\w*|survey|starts?|partir|desde|disp\w*|availab\w*|hasta|jusqu\w*|at[eé]|fino|dal|ab|bis|tot|hingga|sehingga)(?!\p{Ll})/iu;
+/** What happens at the sale, so that its day is the day of the receipt if the receipt shows no other day. */
+const SAME_DAY = /(?<!\p{L})(?:(?:re)?print\w*|start\w*|open\w*|clos\w*|creat\w*|settle\w*|suspend\w*|paid|pag[o0]|payment|entry|entrada|exit|sa[ií]da|orders?|ordered|drderdate|service|visit\w*|check\s?-?(?:in|out)|complet\w*|receiv\w*|in|out|time)(?!\p{Ll})/iu;
+export const notSale = (text: string): boolean => NOT_SALE.test(text);
+export const sameDay = (text: string): boolean => SAME_DAY.test(text);
 export const strangeDate = (text: string, beside: string[] = []): boolean => {
   // "Print time: Monday, 11 December" has its own word in front of the day of the week.
   const before = text.replace(LAST_WEEKDAY, ' ');

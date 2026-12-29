@@ -4,7 +4,7 @@ import { amountFlow, isBefore, near } from './flow.js';
 import { coerce, ConversionError, parseDate } from '../ops.js';
 import { normalizeName, similarity } from '../names.js';
 import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, TableSchema, TotalCheck } from '../types.js';
-import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, headerOf, isSummary, joinMarks, labelAt, labelFor, labelIn, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
+import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, headerOf, isSummary, joinMarks, labelAt, labelFor, labelIn, namedDate, notSale, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
 import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, VENDOR_INTRO, greeted, hasOwnLabel, isIntro, isRegistration, isRivalName, notName, sameBrand } from './parties.js';
 import { checkTotal, rankTotals } from './totals.js';
@@ -46,6 +46,12 @@ export interface CheckedRecord {
   review: RecordReview[];
   checks: TotalResult[];
 }
+
+interface Stamp { place: Place; day: string; label: string | null; time: boolean; other: boolean; event: boolean }
+/** The time of day. */
+const TIME = /(?<!\d)(?:[01]?\d|2[0-3])(?:[:h][0-5]\d(?!\d|[.,]\d)|\.[0-5]\d\s*(?:uhr|[ap]\.?m))/i;
+/** Words of a payment at a counter. */
+const RECEIPT = /(?<!\p{L})(?:cash|change|visa|master\s?card|amex|debit|tender\w*|eftpos|card|receipt|table|server|cashier|tips?|check|ticket|recibo|troco|multibanco|dinheiro|efectivo|tarjeta|ticket|bon|kassenbon|quittung|bilhete|park\w*|estacion\w*|parcheggio|tunai|kembali\w*|wechselgeld|r[uü]ckgeld|wisselgeld|scontrino|contanti)(?!\p{L})/iu;
 
 const ACCEPTS: Record<string, string[]> = {
   total: ['total', 'due'], due: ['due', 'balance', 'total'], balance: ['balance', 'due'], tax: ['tax', 'tax-included'],
@@ -117,6 +123,12 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   const order = assume.dateOrder ?? (orders.size === 1 ? [...orders][0] : undefined);
 
   const convertDate = (text: string): string => {
+    const named = namedDate(text);
+    if (named) {
+      if (named.year.length === 2 && assume.century === undefined) throw new ConversionError('The year has two digits. Set assume.century', text);
+      const year = named.year.length === 2 ? assume.century! + Number(named.year) : Number(named.year);
+      return parseDate(`${year}-${named.month}-${named.day}`)!;
+    }
     const short = /^(\d{1,2}[/.-]\d{1,2}[/.-])(\d{2})$/.exec(text);
     if (short) {
       if (!assume.dateOrder || assume.century === undefined) throw new ConversionError('The year has two digits. Set assume.dateOrder and assume.century', text);
@@ -219,7 +231,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const line = lines[index]!;
       line.segments.forEach(({ text }, segment) => {
         if (kind === 'money' || kind === 'date') {
-          const [target, ...others] = kind === 'money' ? amountsIn(wanted) : datesIn(wanted);
+          let [target, ...others] = kind === 'money' ? amountsIn(wanted) : datesIn(wanted);
+          // "20180428" and "Jun22 18" are dates because of the time behind them, which the answer can leave out.
+          if (!target && kind === 'date') target = { start: 0, end: wanted.length, text: wanted };
           if (!target || others.length) return;
           for (const item of kind === 'money' ? amountsIn(text) : datesIn(text)) {
             const same = kind === 'date' ? squash(item.text).toLowerCase() === squash(target.text).toLowerCase()
@@ -495,6 +509,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
 
   // --- Fields of the record. ---
   const outside = lines.map((line, index) => usedLines.has(index) || headers.has(index) ? { ...line, segments: line.segments.map(segment => ({ ...segment, text: '' })) } : line);
+  let stamps: Stamp[] | undefined;
   const money = spots(outside, 'money');
   const dates = spots(outside, 'date');
   const flow = amountFlow(outside, mark);
@@ -512,6 +527,38 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     const label = kind === 'date' ? labelIn(words, 'date') : null;
     const concept = kind === 'party' ? party : kind === 'code' ? code : kind === 'cell' || (label && dateLabel(words, label) === 'another') ? null : conceptOf(names, kind);
     checkField(column, kind, concept, names);
+  }
+
+  /** Every date of the document, with its day, and with the time of day that is printed beside it. */
+  function stampsOf(): Stamp[] {
+    return stamps ??= outside.flatMap((line, index) => {
+      const count = line.segments.reduce((sum, { text }) => sum + datesIn(text).length, 0);
+      return line.segments.flatMap(({ text }, segment) => datesIn(text).filter(item => possibleDate(item.text)).map((item, at, all): Stamp => {
+        const place = { index, segment, start: item.start, end: item.end };
+        const [front, back] = [text.slice(all[at - 1]?.end ?? 0, item.start), text.slice(item.end, all[at + 1]?.start)];
+        let day = squash(item.text);
+        try { day = convertDate(item.text); } catch { /* compared as text */ }
+        // The time stands beside the date, or alone on the line above or below it.
+        const beside = count === 1 ? line.segments.some((cell, other) => TIME.test(other === segment ? `${front} ${back}` : cell.text)) : TIME.test(back.slice(0, 24)) || TIME.test(front.slice(-24));
+        const near = [lines[index - 1], lines[index + 1]].some(other => other?.page === line.page && TIME.test(other.text) && !datesIn(other.text).length);
+        // The words in front of the date, or in the cells beside it and above it.
+        const words = /\p{L}{2}/u.test(front) ? front.split(/[;|()]|\s{3,}/).at(-1)!.slice(-40) : besides(place).filter(cell => cell.length <= 40 && !datesIn(cell).length).join(' ; ');
+        // "10/17/11-12/16/11" is a period.
+        const period = /^\s*(?:[-–]|to)\s*$/i.test(front) && at > 0 || /^\s*(?:[-–]|to)\s*$/i.test(back) && at < all.length - 1;
+        const label = labelFor(outside, index, segment, item.start, 'date');
+        return { place, day, label, time: beside || (count === 1 && near), other: period || notSale(words) || ['due', 'valid', 'ship', 'period', 'birth'].includes(label ?? ''), event: sameDay(words) };
+      }));
+    });
+  }
+  /** The place of the day of a sale: it has a time or a label, and no other day of the document has them. */
+  function saleDay({ index, segment, start }: Place): Place | undefined {
+    const day = stampsOf().find(({ place }) => place.index === index && place.segment === segment && place.start === start)?.day;
+    if (day === undefined) return undefined;
+    const labeled = ({ label }: Stamp): boolean => label === 'date' || label === 'issue';
+    const own = stampsOf().filter(item => item.day === day), rivals = stampsOf().filter(item => item.day !== day);
+    const clear = own.find(item => !item.event && !item.other && (item.time || labeled(item)));
+    if (clear) return rivals.every(item => item.other || (!item.time && !labeled(item))) ? clear.place : undefined;
+    return rivals.length ? undefined : own.every(item => item.other) ? undefined : own.find(item => !item.other && item.time && RECEIPT.test(outside.map(line => line.text).join('\n')))?.place;
   }
 
   function sameValue(a: string, b: string, kind: Kind): boolean {
@@ -636,6 +683,10 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       }
       const unnamed = !chosen;
       if (!chosen && (proven || proof === 'likely')) chosen = { place: places.findLast(item => !signApart(item, amountsIn(lines[item.index]!.segments[item.segment]!.text).find(other => other.start === item.start)!)) ?? places[0]!, label: 'total' };
+      if (!chosen && kind === 'date' && (concept === 'date' || concept === 'issue')) {
+        const sale = saleDay(places[0]!);
+        if (sale) chosen = { place: places.find(item => item.index === sale.index && item.segment === sale.segment) ?? places[0]!, label: 'date' };
+      }
       if (!chosen) {
         const wrong = labeled.find(item => item.label);
         // OCR can read "Date:" as "pate:".
@@ -664,7 +715,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       };
       /** The points of an amount as the total. An amount that the search for the total leaves out, such as a tax rate, has none. */
       const pointsAt = (value: number | null): number => value === null ? Infinity : ranks!.find(item => near(item.value, Math.abs(value)))?.points ?? -Infinity;
-      const rival = label ? spotsOf(kind, label).find(spot => !sameValue(spot.text, value, kind) && !(target && cents && /^\d+$/.test(spot.text)) && !isPart(spot)) : undefined;
+      const rival = label ? spotsOf(kind, label).find(spot => !sameValue(spot.text, value, kind) && (kind !== 'date' || possibleDate(spot.text)) && !(target && cents && /^\d+$/.test(spot.text)) && !isPart(spot)) : undefined;
       // "Total 84.50, Total includes GST of 7.68": a small amount with the same label is a part of the total.
       const explained = rival && proof && best && (pointsAt(flow.valueAt(rival)) < (proven ? best.points - 8 : -98) || proven && (best.change || (flow.valueAt(rival) ?? 0) <= best.value) || (best.larger === 0 && (flow.valueAt(rival) ?? best.value) < best.value / 4));
       if (rival && !explained) return refuse('conflict', `The document also has "${rival.text}" with the same label, on page ${rival.line.page}.`);

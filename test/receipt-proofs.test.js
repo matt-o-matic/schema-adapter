@@ -10,7 +10,7 @@ const kinds = { total: 'number', subtotal: 'number', tax: 'number', issue_date: 
 async function wrong(wanted, column, cases) {
   const found = [];
   for (const [text, ...answers] of cases) for (const answer of answers) {
-    const record = await only(text, { [column]: answer }, { schema: { name: 'sales', columns: [{ name: column, type: kinds[column] }] }, assume: { dollar: 'USD', century: 2000, dateOrder: 'dmy' } });
+    const record = await only(text, { [column]: answer }, { schema: { name: 'sales', columns: [{ name: column, type: kinds[column] }] }, assume: { dollar: 'USD', century: 2000, dateOrder: 'DMY' } });
     const passes = record.data[column] !== null && !record.review.some(item => item.path === column);
     if (passes !== (wanted === 'pass')) found.push(`${text} -> ${answer} ${record.review.map(item => item.message).join(' ')}`);
   }
@@ -92,4 +92,52 @@ test('amounts in groups of three digits are whole amounts, if the document print
     ['Farm Shop\nPears | 1.250 kg\nPlums | 10.500 kg\nTotal | 11.750', '11.750'],
     ['Farm Shop\nPears | 1.250 | 2.50\nPlums | 10.500 | 8.00\nTotal | 10.500', '10.500']
   ]) assert.ok(![1250, 13750, 1000, 11750, 10500].includes((await only(text, { total: answer }, { schema: { name: 'sales', columns: [{ name: 'total', type: 'number' }] } })).data.total), text);
+});
+
+/** The date that a receipt gives for a printed text, or the reason why it goes to review. */
+async function day(text, answer) {
+  const record = await only(text, { issue_date: answer }, { schema: { name: 'sales', columns: [{ name: 'issue_date', type: 'date' }] }, assume: { century: 2000, dateOrder: 'DMY' } });
+  return record.review.find(item => item.path === 'issue_date')?.reason ?? record.data.issue_date;
+}
+
+test('a date is read in the short and joined forms of tills, and with the months of other languages', async () => {
+  const forms = {
+    "Dec06'15": '2015-12-06', "Dec 06’15": '2015-12-06', "SEP.14'16": '2016-09-14', 'Aug08,2015': '2015-08-08', 'Mar10.2017': '2017-03-10', 'Jul-28-2015': '2015-07-28', JUL152013: '2013-07-15',
+    "01APR'17": '2017-04-01', '01Apr15': '2015-04-01', '05Oct2014': '2014-10-05', '15Aug-2016': '2016-08-15', '13-Feb-14': '2014-02-13', '14/JUN/2017': '2017-06-14', '21\\Feb\\2012': '2012-02-21', '05 MAY 18': '2018-05-05',
+    '18AVR2014': '2014-04-18', '20 novembre 2014': '2014-11-20', '3 de mayo de 2018': '2018-05-03', '27/dic/2016': '2016-12-27', '04.Okt.2019': '2019-10-04', '12 Mei 2019': '2019-05-12', '2 março 2019': '2019-03-02'
+  };
+  const read = {};
+  for (const form of Object.keys(forms)) read[form] = await day(`Harbor Kitchen\n${form}\nTotal | 5.00`, form);
+  assert.deepEqual(read, forms);
+  // The day of the week, the time and the label can be joined to it.
+  assert.equal(await day('Harbor Kitchen\nMONMAY11.2015 08:15PM\nTotal | 5.00', 'MAY11.2015'), '2015-05-11');
+  assert.equal(await day('Harbor Kitchen\n4/3/20127:33AM\nTotal | 5.00', '4/3/2012'), '2012-03-04');
+  assert.equal(await day('Bar Sol\n05.11.1318:30 Uhr\nSumme | 5,00', '05.11.13'), '2013-11-05');
+  assert.equal(await day('Harbor Kitchen\nDate: 20180428\nTotal | 5.00', '20180428'), '2018-04-28');
+  assert.equal(await day('Harbor Kitchen\nDate/Time | : 20180428/191204\nTotal | 5.00', '20180428'), '2018-04-28');
+});
+
+test('numbers and words beside each other are not a date', async () => {
+  for (const text of ['1 SET 25', '12 Marble 2012', 'Jul 15 10:22', '2 MAR 45.00', '05 MAY 18%', 'Suite 12 2015', 'MON 11 2015', '2018042', 'Invoice 20180428', 'MAR 10-12']) {
+    const record = await only(`Harbor Kitchen\n${text}\nTotal | 5.00`, { issue_date: text }, { schema: { name: 'sales', columns: [{ name: 'issue_date', type: 'date' }] }, assume: { century: 2000, dateOrder: 'DMY' } });
+    assert.equal(record.data.issue_date, null, text);
+  }
+});
+
+test('the date with the time of day is the date of a receipt, also beside words that are not known', async () => {
+  for (const text of [
+    'Table 6\nJARDO X 14:20\nTotal | 5.00\nCash | 5.00', 'Rcpt#: A18 | X 14:20\nTotal | 5.00', 'Original X | N. 12\n14:20:05\nTotal | 5.00', '09:20 X 577\nTotal | 5.00',
+    // The other dates are the end of the time to return, a law, and a day that does not exist.
+    'KIRI X 14:20\nReturns before 04/06/2018\nTotal | 5.00', 'KIRI X 14:20\nExpires 09/05/2019\nTotal | 5.00', 'KIRI X 14:20\nDate: 2018-37-05\nTotal | 5.00',
+    // One day only, and a payment.
+    'Entry time X 12:06\nPaid time X 13:51\nCash | 5.00', 'Created: X 14:17\nSettled: X 14:54\nVisa | 5.00',
+    'Data de Emissao: X\nTotal | 5,00', 'DATA/H0RA: X\nTotal | 5,00', 'Rechnung vom X\nSumme | 5,00'
+  ]) assert.equal(await day(`Harbor Kitchen\n${text.replaceAll('X', '04/05/2018')}`, '04/05/2018'), '2018-05-04', text);
+  for (const text of [
+    'Expires X 14:20\nTotal | 5.00', 'Delivery X 14:20\nTotal | 5.00\nCash | 5.00', 'Next visit X 14:20\nTotal | 5.00', 'Valid from 01/05/2018 to X 14:20\nTotal | 5.00',
+    // Two days with a time, and nothing that shows which one is right.
+    'KIRI X 14:20\nMORO 05/05/2018 09:10\nTotal | 5.00',
+    // The time without a payment, and the payment without a time.
+    'Entry time X 12:06\nHall 4', 'Entry X\nCash | 5.00'
+  ]) assert.match(await day(`Harbor Kitchen\n${text.replaceAll('X', '04/05/2018')}`, '04/05/2018'), /^(?:no-label|label-mismatch)$/, text);
 });
