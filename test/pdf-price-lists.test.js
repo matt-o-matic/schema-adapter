@@ -39,3 +39,56 @@ test('keeps a name of two lines in one cell if each line has a shade of its own 
     ['Sun lotion factor 50', '100', '990'], ['Lip balm', '5', '120']
   ]);
 });
+
+test('gives each article in a box its own row, with the name that they share', async () => {
+  const xs = [50, 230, 310, 380, 440], text = [55, 235, 315, 385];
+  const ys = [100, 120, 146, 172, 210];
+  const [table] = await read([
+    ...ruled(xs, ys), ...line(113, text, ['Product', 'Item', 'Pack', 'Case']),
+    ...line(136, text, ['Garlic salt']), ...line(131, text, ['', '140058', '9 LB', '4']), ...line(141, text, ['', '146506', '30 LB', '1']),
+    ...line(162, text, ['Onion salt', '141359', '2 LB', '12']),
+    // A bold name with a text of two lines under it, beside three articles.
+    ...line(181, text, ['', '4002CM', '4 OZ', '30']), ...line(191, text, ['', '4202CM', '2 OZ', '30']), ...line(201, text, ['', '4302CM', '1 OZ', '24']),
+    ['t', 55, 181, 'Berry tea', 8, true], ['t', 55, 191, 'Green tea with the taste of'], ['t', 55, 201, 'blackberries and flowers.']
+  ]);
+  const tea = 'Berry tea Green tea with the taste of blackberries and flowers.';
+  assert.deepEqual(table.columns, ['Product', 'Item', 'Pack', 'Case']);
+  assert.deepEqual(cells(table), [
+    ['Garlic salt', '140058', '9 LB', '4'], ['Garlic salt', '146506', '30 LB', '1'], ['Onion salt', '141359', '2 LB', '12'],
+    [tea, '4002CM', '4 OZ', '30'], [tea, '4202CM', '2 OZ', '30'], [tea, '4302CM', '1 OZ', '24']
+  ]);
+});
+
+test('repeats a merged cell on rows with a border in one column only, and keeps a list with commas in one cell', async () => {
+  const xs = [50, 150, 250, 400, 480], text = [55, 155, 255, 405];
+  const [table] = await read([
+    ...[100, 120, 150, 170, 260, 280].map(y => ['l', 50, y, 480, y]), ...[200, 220, 240].map(y => ['l', 150, y, 250, y]), ...xs.map(x => ['l', x, 100, x, 280]),
+    ...line(113, text, ['Family', 'Groups', 'Remark', 'Valid from']),
+    ...line(133, text, ['Clamps', 'AB, AC, AD,', 'List 6 plus 8%', '01.02.2022']), ...line(143, text, ['', 'AE, AF', 'List 7 plus 9%', '01.05.2022']),
+    ...line(163, text, ['Tools', 'WK', 'List 9', '01.03.2023']),
+    ...line(217, text, ['Plastic', '', 'List 11', '01.06.2023']), ...[184, 212, 232, 252].flatMap((y, index) => line(y, text, ['', `pipe ${'PQRS'[index]}`])),
+    ...line(273, text, ['Covers', 'HX', 'List 12', '01.07.2023'])
+  ]);
+  assert.deepEqual(table.columns, ['Family', 'Groups', 'Remark', 'Valid from']);
+  assert.deepEqual(cells(table), [
+    ['Clamps', 'AB, AC, AD, AE, AF', 'List 6 plus 8% List 7 plus 9%', '01.02.2022 01.05.2022'], ['Tools', 'WK', 'List 9', '01.03.2023'],
+    ...['P', 'Q', 'R', 'S'].map(letter => ['Plastic', `pipe ${letter}`, 'List 11', '01.06.2023']), ['Covers', 'HX', 'List 12', '01.07.2023']
+  ]);
+});
+
+test('does not read colored bars at the edges of a page as a table', async () => {
+  const xs = [250, 330, 420, 500], sizes = Array.from({ length: 14 }, (_, index) => [String(index + 1), `${20 + index * 9}.110`, index < 6 ? 'R100' : 'M100']);
+  const list = (top, rows) => [
+    // The box of a title touches the side of the table.
+    ['b', 60, top + 14, 188, 14, 0.8], ...line(top + 24, [64], ['Cable 450/750 V']), ...line(top + 41, [64], ['Two wires, no halogen,']), ...line(top + 51, [64], ['with a copper core']), ...line(top + 65, [64], ['EN 50525']),
+    ...ruled(xs, Array.from({ length: rows.length + 2 }, (_, index) => top + index * 14)), ...line(top + 10, [254, 334, 424], ['Size', 'Price', 'Unit']),
+    ...rows.flatMap((row, index) => line(top + 24 + index * 14, [254, 334, 424], row))
+  ];
+  const tables = await read([
+    ['b', 0, 0, 30, 700, 0.5], ['b', 582, 0, 30, 700, 0.5], ['b', 0, 0, 612, 20, 0.2],
+    ...list(60, sizes.slice(0, 3)), ...list(130, sizes), ...list(360, sizes.slice(0, 2)), ...list(420, sizes)
+  ]);
+  const rows = tables.flatMap(cells).map(row => row.slice(-3)).filter(row => row[0]);
+  assert.deepEqual(rows, [...sizes.slice(0, 3), ...sizes, ...sizes.slice(0, 2), ...sizes]);
+  assert.deepEqual(tables[0].columns.slice(-3), ['Size', 'Price', 'Unit']);
+});

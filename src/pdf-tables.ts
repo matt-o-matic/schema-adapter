@@ -257,6 +257,35 @@ function itemsInBox(lines: Line[], columnOf: (fragment: Fragment) => number): Li
   return null;
 }
 
+const ITEM_CODE = /^(?=.*\d)[\p{L}\d][\p{L}\d./*-]{2,}$/u;
+const DATE_LIKE = /^\d{1,4}[./-]\d{1,2}[./-]\d{1,4}$/;
+/** The text of a cell with one item code or value is not longer than this. */
+const MAX_VALUE_CHARS = 25;
+
+/**
+ * One box can hold a name and several articles with that name: the columns with the codes and the
+ * prices have a line for each article, and the name stands beside the middle of them. Gives the
+ * records, with the name in each one. Null if the box does not look so.
+ */
+function sharedName(cells: Fragment[][], h: number): Fragment[][][] | null {
+  const columns = cells.map(list => groupLines(list));
+  const aligned = (a: Line[], b: Line[]): boolean => a.length === b.length && a.every((line, index) => Math.abs(line.y - b[index]!.y) <= h * 0.3);
+  const isShort = (lines: Line[]): boolean => lines.every(line => joinText(line.fragments).length <= MAX_VALUE_CHARS);
+  const codes = columns.find(lines => {
+    const texts = lines.map(line => joinText(line.fragments));
+    return lines.length > 1 && lines.length <= 12 && new Set(texts).size === texts.length && texts.every(text => ITEM_CODE.test(text) && !DATE_LIKE.test(text));
+  });
+  if (!codes) return null;
+  const own = columns.map(lines => isShort(lines) && aligned(lines, codes));
+  if (own.filter(Boolean).length < 2) return null;
+  const centre = (lines: Line[]): number => (lines[0]!.y + lines.at(-1)!.y) / 2;
+  const shared = columns.flatMap((lines, column) => !own[column] && lines.length ? [lines] : []);
+  // The lines of a text that goes on: the first one has another font, or a later one starts in lower case.
+  const goesOn = (lines: Line[]): boolean => lines.slice(1).some(line => line.fragments[0]!.font !== lines[0]!.fragments[0]!.font || /^\p{Ll}/u.test(line.fragments[0]!.text));
+  if (!shared.length || shared.length >= own.length - 1 || shared.some(lines => Math.abs(centre(lines) - centre(codes)) > h * 0.8 || (lines.length > 1 && (isShort(lines) || aligned(lines, codes)) && !goesOn(lines)))) return null;
+  return codes.map((code, index) => cells.map((list, column) => own[column] ? columns[column]![index]!.fragments : list));
+}
+
 /** The rows between two borders. Without a border between them, lines are rows if several of them are full. `dividers` are shorter lines between records. */
 function rowsInBand(cells: Fragment[][], top: number, bottom: number, dividers: number[] = []): Row[] {
   const all = cells.flat();
@@ -274,6 +303,11 @@ function rowsInBand(cells: Fragment[][], top: number, bottom: number, dividers: 
     for (const fragment of own.flatMap(line => line.fragments)) parts[columnOf.get(fragment)!]!.push(fragment);
     return { cells: parts.map(joinText), top: own[0]!.y, bottom: own.at(-1)!.y, h: own[0]!.h, orders: own.flatMap(line => line.fragments.map(fragment => fragment.order)) };
   };
+  const articles = sharedName(cells, h);
+  if (articles) return articles.map(parts => {
+    const own = groupLines(parts.flat());
+    return { cells: parts.map(joinText), top: own[0]!.y, bottom: own.at(-1)!.y, h, orders: parts.flat().map(fragment => fragment.order) };
+  });
   const items = itemsInBox(lines, fragment => columnOf.get(fragment)!);
   if (items) return items.map(rowOf);
   const rows = lines.map(line => rowOf([line]));
@@ -287,7 +321,9 @@ function rowsInBand(cells: Fragment[][], top: number, bottom: number, dividers: 
     // The same words under each other, such as "On request", are the cells of two records too. A long text does not repeat its lines.
     const repeats = alike.some((row, index) => index && row.cells.some((cell, column) => cell && cell === alike[index - 1]!.cells[column]))
       && rows.every(row => filled(row.cells) < 2 || row.cells.filter((cell, column) => cell && fullest.cells[column]).length >= 3);
-    if (alike.length >= 2 && alike.length > full.length * 0.5 && (data.length >= 2 || full.length > 4 || repeats)) return joinWrappedLines(joinCenteredLines(rows), cells.length);
+    // A text that ends with a comma goes on in the next line, so a few lines without amounts are one record.
+    const goesOn = rows.length <= 4 && !full.every(row => row.cells.some(cell => VALUE.test(cell) && !DATE_LIKE.test(cell))) && rows.some((row, index) => row.cells.some((cell, column) => /\p{L}.*,$/u.test(cell) && rows[index + 1]?.cells[column]));
+    if (!goesOn && alike.length >= 2 && alike.length > full.length * 0.5 && (data.length >= 2 || full.length > 4 || repeats)) return joinWrappedLines(joinCenteredLines(rows), cells.length);
   }
   return [{ cells: cells.map(joinText), top, bottom, h, orders: all.map(fragment => fragment.order) }];
 }
@@ -372,11 +408,18 @@ function gridBlock(drawnGrid: Grid, fragments: Fragment[], firstBand: number, ac
     const level = levels.at(-1);
     if (level && level.y - line.at <= 3) level.lines.push(line); else levels.push({ y: line.at, lines: [line] });
   }
-  const wide = levels.filter(level => {
-    let covered = 0, end = -Infinity;
-    for (const line of [...level.lines].sort((a, b) => a.from - b.from)) { covered += Math.max(0, line.to - Math.max(end, line.from)); end = Math.max(end, line.to); }
-    return covered >= width * 0.5;
+  const covered = levels.map(level => {
+    let sum = 0, end = -Infinity;
+    for (const line of [...level.lines].sort((a, b) => a.from - b.from)) { sum += Math.max(0, line.to - Math.max(end, line.from)); end = Math.max(end, line.to); }
+    return sum;
   });
+  // The box of a title can touch the side of a table. The borders of the rows then have the length of the table only.
+  const usual = levels.length >= 4 ? percentile(covered, 0.5) : width;
+  // A short border that goes from one side of a column to the other divides the rows beside a merged cell.
+  // In the names of the columns, such a border stands under the label of a group.
+  const firstValue = inside.reduce((most, fragment) => VALUE.test(fragment.text) ? Math.max(most, fragment.y) : most, -Infinity);
+  const atColumn = (x: number): boolean => grid.x.some(edge => Math.abs(edge - x) <= 3);
+  const wide = levels.filter((level, index) => covered[index]! >= Math.min(width * 0.5, Math.max(usual * 0.95, width * 0.3)) || (level.y < firstValue && covered[index]! >= width * 0.2 && level.lines.every(line => atColumn(line.from) && atColumn(line.to))));
   const wideAt = new Set(wide.map(level => Math.round(level.y)));
   const dividers = across.filter(line => line.from > grid.left - 3 && line.to < grid.right + 3 && line.to - line.from >= width * 0.25 && !wideAt.has(Math.round(line.at))).map(line => line.at).sort((a, b) => b - a);
   const borders = [grid.top + 1, ...wide.map(level => level.y).filter(y => y < grid.top - 3 && y > grid.bottom + 3), grid.bottom - 1];

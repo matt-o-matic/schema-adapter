@@ -208,5 +208,17 @@ export function findGrids({ across, down }: PageRules): Grid[] {
     const kept = inner.length ? across.filter(line => !(isInner(line.from) && isInner(line.to))) : across;
     grids.push({ x: borders, across: kept.sort((a, b) => b.at - a.at), down: down.filter(line => !isInner(line.at)), left: borders[0]!, right: borders.at(-1)!, top, bottom });
   }
-  return grids.sort((a, b) => b.top - a.top);
+  return withoutPageFrames(grids).sort((a, b) => b.top - a.top);
+}
+
+/** Colored bars at the edges of a page can look like a table as large as the page. The tables of the page then stand in one of its columns. */
+function withoutPageFrames(grids: Grid[]): Grid[] {
+  const area = (grid: Grid): number => (grid.right - grid.left) * (grid.top - grid.bottom);
+  const largest = [...grids].sort((a, b) => area(b) - area(a)).slice(0, 3);
+  const frames = new Set(largest.filter(frame => {
+    const inner = grids.filter(grid => grid !== frame && grid.top <= frame.top + 1 && grid.bottom >= frame.bottom - 1
+      && frame.x.some((x, index) => index + 1 < frame.x.length && grid.left >= x - 1 && grid.right <= frame.x[index + 1]! + 1));
+    return inner.reduce((sum, grid) => sum + area(grid), 0) >= area(frame) * 0.2;
+  }));
+  return grids.filter(grid => !frames.has(grid));
 }
