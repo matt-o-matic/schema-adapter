@@ -27,6 +27,14 @@ const sizeOf = async (png: Uint8Array): Promise<{ width: number; height: number 
   const { width = 1, height = 1 } = await sharp(png).metadata().catch(() => ({}) as { width?: number; height?: number });
   return { width, height };
 };
+/** A small picture in the largest size that a model sees in full, for the first reading. A model misreads digits that have only some pixels. */
+const PIXELS = 1_500_000, LEAST_GROWTH = 1.4;
+export async function enlarged(png: Uint8Array): Promise<Uint8Array> {
+  const { width, height } = await sizeOf(png);
+  const scale = Math.min(MOST_SCALE, Math.sqrt(PIXELS / (width * height)));
+  if (Math.min(width, height) < 32 || scale < LEAST_GROWTH) return png;
+  return new Uint8Array(await sharp(png).resize({ width: Math.round(width * scale), height: Math.round(height * scale), fit: 'fill', kernel: 'lanczos3' }).png().toBuffer());
+}
 async function partsOf(png: Uint8Array): Promise<Uint8Array[]> {
   const { width, height } = await sizeOf(png);
   if (width < 2 || height < 2) return [png];

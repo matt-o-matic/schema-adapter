@@ -25,7 +25,7 @@ async function read({ png = SMALL, ocr = PAPER, copy = PAPER, first = {}, second
   const calls = [];
   const provider = { name: 'fake', async complete({ task, images, input, responseSchema }) {
     const { properties } = responseSchema, kind = task !== 'extract' ? task : properties.lines ? 'second' : !properties.fields ? 'first' : 'third';
-    calls.push({ kind, images: images.length, input });
+    calls.push({ kind, images: images.length, input, data: images[0]?.data });
     if (task === 'split') return { output: { pages: [{ page: 1, segments: split }] } };
     if (task === 'look') return { output: { answers: [] } };
     const change = { first, second, third }[kind], single = kind === 'third';
@@ -50,6 +50,14 @@ test('a second reading proves what OCR could not read', async () => {
   const second = requests.find(({ kind }) => kind === 'second');
   assert.ok(second.images > 2);
   for (const { input } of requests) assert.doesNotMatch(input, /Alder|16\.05|03\/14/);
+});
+
+test('the first reading gets a small picture in a larger size, and a large picture as it is', async () => {
+  const sizeOf = async png => { const { width, height } = await sharp(png).metadata(); return [width, height]; };
+  const firstOf = async png => { const { requests } = await read({ png }); return sizeOf(requests.find(({ kind }) => kind === 'first').data); };
+  const [width, height] = await firstOf(SMALL);
+  assert.ok(width > 700 && Math.abs(height / width - 700 / 300) < 0.02 && width * height < 1_600_000, `${width} x ${height}`);
+  assert.deepEqual(await firstOf(LARGE), [800, 1600]);
 });
 
 test('a clear receipt gets two readings, and a date that only the model sees gets three', async () => {
@@ -102,6 +110,16 @@ test('the sums choose between two totals', async () => {
   const slip = 'Alder Kitchen\n03/14/2026\nTotal | 16.05';
   const { data, open } = await read({ ocr: 'Alder Kitchen\n03/14/2026\n~ . =', copy: slip, first: { subtotal: null, tax: null, total: '18.05' }, second: { subtotal: null, tax: null }, third: { subtotal: null, tax: null } });
   assert.deepEqual([data.total, open], [null, ['total']]);
+});
+
+test('the sums prove a total against two readings and OCR, if one digit differs', async () => {
+  const items = 'Alder Kitchen\n12 Mill Road\n03/14/2026 18:20\nSoup | 8.00\nBread | 7.00\nTea | 1.05\nTotal | 16.05\nCash | 16.05\nThank you', none = { subtotal: null, tax: null };
+  const readWith = total => read({ ocr: items.replaceAll('16.05', total), copy: items, first: { ...none, total }, second: none, third: { ...none, total } });
+  const less = await readWith('16.03');
+  assert.deepEqual([less.data.total, less.open], [16.05, []]);
+  // A larger amount can have a tip in it, so a person decides.
+  const more = await readWith('16.08');
+  assert.deepEqual([more.data.total, more.open], [null, ['total']]);
 });
 
 test('a brand, a shop and a company are names of one business', async () => {

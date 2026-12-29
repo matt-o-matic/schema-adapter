@@ -17,6 +17,7 @@ import { lookAgain, useUsualSpelling, type Reading } from './second-look.js';
 import { clearTerms, dateOrders } from './settle.js';
 import { areScansOfOne, pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
 import { tidyLines, withPrintedNames } from './tidy.js';
+import { enlarged } from './transcript.js';
 import { checkRecord, type Assume, type CheckedRecord, type Cited, type CitedRow, type RawRecord, type RecordReview, type TotalResult, type ValueSource } from './verify.js';
 
 export interface ExtractProgress { stage: 'read' | 'split' | 'extract'; done: number; total: number }
@@ -250,7 +251,8 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
     const numbers = [...new Set(record.segments.map(segment => segment.page))];
     try {
       const { request, fields, children } = extractRequest(schema, part);
-      const { output, usage: used } = await ask<RawAnswer>(provider, { ...request, signal });
+      const images = request.images && await Promise.all(request.images.map(async image => ({ ...image, data: await enlarged(image.data) })));
+      const { output, usage: used } = await ask<RawAnswer>(provider, { ...request, ...(images ? { images } : {}), signal });
       count(used);
       answers[index]![position] = () => readAnswer(output, part, fields, children, raw);
       if (broken.has(index) || Object.keys(answers[index]!).length < parts[index]!.length) return;

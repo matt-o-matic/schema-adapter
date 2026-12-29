@@ -163,6 +163,14 @@ class Votes {
     const number = plainNumber(amountsIn(value)[0]?.number ?? '', decimalMark(lines));
     return number ? Number(number) : null;
   }
+  /** The sums are a better proof than the number of readings. If they prove a total that differs in one digit, and not the chosen one, the proven total counts. */
+  bySums(column: SchemaColumn, decision: Decision, lines: Line[]): Decision {
+    const { value, rivals, misread } = decision;
+    if (!value || !misread || !isTotal(column) || this.proof(column, value, lines) === 'proven') return decision;
+    const proven = rivals.find(rival => this.proof(column, rival, lines) === 'proven');
+    if (proven === undefined) return decision;
+    return { ...decision, agreed: false, value: this.settles(proven, [value], column, lines) ? proven : undefined, rivals: [value, ...rivals.filter(rival => !this.same(column, rival, proven))] };
+  }
   /** True if the sums prove this total and not the total of the other reading. A larger amount is a tip, a fee or cash, and only cash gives change. */
   settles(value: string, rivals: string[], column: SchemaColumn, lines: Line[]): boolean {
     if (this.proof(column, value, lines) !== 'proven') return false;
@@ -223,7 +231,7 @@ function compare(columns: SchemaColumn[], readings: Map<string, Answer[]>, item:
     const fields: RawRecord['fields'] = {};
     for (const column of columns) {
       const own = readings.get(column.name)!;
-      let decision = votes.decide(column, own);
+      let decision = votes.bySums(column, votes.decide(column, own), lines);
       const { value, rivals, misread } = decision;
       let text = value ? plain(column, value) : null;
       if (value && text) {
