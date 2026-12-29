@@ -140,7 +140,7 @@ test('text and lines outside the page are left out', async () => {
   const rows = [['Code', 'Description', 'Price'], ['A1', 'Bucket', '4.00'], ['A2', 'Ladder', '59.00'], ['A3', 'Rope', '12.00']];
   const marks = [...ruled(xs, range(5, index => 100 + index * 14)), ...rows.flatMap((cells, index) => row(110 + index * 14, xs.map(x => x + 2), cells)),
     // The page is a part of a larger sheet, with the prices of last year beside this list.
-    ...range(4, index => ['t', 640, 110 + index * 14, `${index}.99`]), ...ruled([400, 636, 700], range(5, index => 100 + index * 14))];
+    ...range(4, index => row(110 + index * 14, [642, 702], index ? [`A${index}`, `${index}.99`] : ['Code', 'Old price'])).flat(), ...ruled([640, 700, 760], range(5, index => 100 + index * 14))];
   assert.deepEqual(await read(marks), [{ columns: rows[0], rows: rows.slice(1) }]);
 });
 
