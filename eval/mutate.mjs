@@ -25,6 +25,7 @@ export const MUTATIONS = {
   'issue and due date swapped': swap('issue_date', 'due_date'), 'due date as issue date': copy('due_date', 'issue_date'), 'valid until as quote date': copy('valid_until', 'quote_date'),
   'order number as invoice number': copy('po_number', 'invoice_number'), 'invoice number as order number': copy('invoice_number', 'po_number'),
   ...Object.fromEntries(['invoice_number', 'quote_number', 'issue_date', 'quote_date', 'date', 'due_date', 'subtotal', 'tax', 'total', 'balance_due', 'shipping'].flatMap(key => [[`one digit of ${key} is wrong`, set(key, digit)], [`${key} is left out`, set(key, value => value ? null : undefined)]])),
+  'all minus signs are lost': output => { let changed = false; const plain = value => { if (typeof value !== 'string' || !/^\W*[-−–(]\W*\d|\d\s*-\W*$/.test(value)) return value; changed = true; return value.replace(/[-−–()]/g, '').trim(); }; for (const [key, item] of Object.entries(output)) { if (Array.isArray(item)) for (const row of item) for (const name of ['quantity', 'unit_price', 'amount']) row[name] = plain(row[name]); else if (item && /total|tax|balance|paid/.test(key)) item.value = plain(item.value); } return changed; },
   'sign of the total is lost': set('total', value => value?.includes('-') ? value.replace('-', '') : undefined), 'total is made negative': set('total', value => value && !value.includes('-') ? `-${value}` : undefined),
   'first item is left out': rows(list => (list.shift(), true)), 'last item is left out': rows(list => (list.pop(), true)), 'middle item is left out': rows(list => list.length > 2 && (list.splice(1, 1), true)), 'all items are left out': rows(list => (list.length = 0, true)),
   'an item is repeated': rows(list => (list.push({ ...list[0] }), true)), 'items in another order': rows(list => list.length > 1 && (list.reverse(), true)),
@@ -60,6 +61,8 @@ for (const { file, schema: kind, answers } of documents.filter(item => item.file
       if (name && !used) continue;
       tried += used;
       result.records.forEach((record, index) => {
+        // One more record than the file has, such as a copy that differs now, must go to a person.
+        if (!answers[index]) { if (!record.review.length) { silent += 1; (totals[name ?? 'no mistake'] ??= []).push(`${path.basename(file)}[${index}] is one record too many`); } return; }
         const score = scoreRecord(schema, record, answers[index]);
         const wrong = score.silent.filter(item => item.critical
           // "Total due" is also a balance. It is right if only the total was damaged.

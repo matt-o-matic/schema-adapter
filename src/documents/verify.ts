@@ -674,11 +674,14 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
     const isTotal = (index: number): boolean => !headers.has(index) && lines[index]!.segments.some(({ text }) => { const label = labelIn(text, 'money'); return Boolean(label && TOTALS.has(label.concept) && !usedLines.has(index)); });
     let bottom = placed.length ? Math.max(...placed.map(span => span.end)) : top;
     while (bottom < lines.length && !(isTotal(bottom) && !usedLines.has(bottom))) bottom += 1;
+    const isSum = (index: number): boolean => isTotal(index) && lines[index]!.segments.some(({ text }) => amountsIn(text).some(amount => amount.money));
     // Without any item, each table can have the items. "Tax Invoice" at the top looks like a header, and "GST Reg. No." like a total.
     const tables = first < 0 ? [...headers].filter(([, cells]) => cells.some(cell => cell.concept === 'amount') && cells.some(cell => ['description', 'quantity', 'price'].includes(cell.concept))).map(([index]) => index) : [];
     const inTables = new Set<number>();
     let last = -1;
-    for (const table of tables) for (let index = Math.max(table, last + 1); index < lines.length && !(isTotal(index) && lines[index]!.segments.some(({ text }) => amountsIn(text).some(amount => amount.money))); index++) inTables.add(last = index);
+    for (const table of tables) for (let index = Math.max(table, last + 1); index < lines.length && !isSum(index); index++) inTables.add(last = index);
+    // Without a header, they stand anywhere above the last sum. "Payment due: March 5" is no sum.
+    if (first < 0 && !tables.length) bottom = Math.max(bottom, all.findLast(isSum) ?? 0);
     // The number of the document at the top of a page stands above the column of the amounts.
     const isOwnNumber = (text: string): boolean => number !== null && bareCode(text) === bareCode(number);
     let missed = 0;

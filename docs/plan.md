@@ -148,6 +148,7 @@ One reading of a picture is not enough. OCR misses many words of a phone photo, 
 
 - **Before OCR**, `scan-image.ts` takes out dark bands, punch holes, ruled lines, streaks and shadows, and enlarges small text.
 - **A misread word is corrected** only if something else proves it: the sums of the document, the form of the number, or the same value in another place (`repair.ts`, `second-look.ts`).
+- **A scanned page with open questions is read again**, as a page and in parts. A new reading counts only if fewer values need a review then. It must not lose the header of a table, a label, or an amount that no item uses, because a question can also disappear when OCR reads less (`second-look.ts`).
 - **A scanned invoice** gets a second question about each value that did not pass. The question does not show the first answer. If both answers agree, the known label or the correct word takes the place of the misread one, and all checks run again (`confirm.ts`).
 - **A receipt** is read again as a complete picture, if OCR and the sums do not prove the first reading. The model copies every line and answers the fields from these lines. A third reading looks at single fields (`transcript.ts`, `agreement.ts`).
 - **If the readings differ, a majority is not enough.** For a letter in the name of a shop, OCR or the web address on the receipt must show the same letter. For the open names of the practice receipts, the majority had the wrong letter in about one of three.
@@ -380,8 +381,11 @@ The reader is measured on public price lists that were not used to adjust it. Th
 | Second set, after the causes were fixed | 21 | 11 | 98.0% | 97.9% |
 | Third set, first run, without a model | 30 | 17 | 95.8% | 85.1% |
 | Third set, first run, with `readPages` | 30 | 17 | 100.0% | 100.0% |
+| First set, now, with `readPages` | 35 | 20 | 99.7% | 98.4% |
+| Second set, now, with `readPages` | 21 | 11 | 98.5% | 100.0% |
 
-The fourth line is not a test on unseen pages, because the fixes came from those pages. One list of the second set has a publisher whose other list was used before. In the second set, 17 of the 21 pages gave 90% or more of the cells in the first run. The other four gave 0% to 38%: a page of boxes with several items in each box, columns without borders beside drawn columns, and titles in another font between the rows.
+Each rate is the mean over the pages. For the names, only the pages that show column names count.
+The fourth line and the last two lines are no tests on unseen pages, because the fixes came from those pages. One list of the second set has a publisher whose other list was used before. In the second set, 17 of the 21 pages gave 90% or more of the cells in the first run. The other four gave 0% to 38%: a page of boxes with several items in each box, columns without borders beside drawn columns, and titles in another font between the rows.
 A page without a price list can still give a small table, for example from a block of bank details.
 
 ## Tables in images and scanned PDFs

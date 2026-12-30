@@ -114,12 +114,13 @@ export interface Label { concept: string; start: number; end: number }
 const letterO = (text: string): string => /\p{L}0\p{L}/u.test(text) ? text.replace(/(?<=\p{L})0(?=\p{L})/gu, 'O') : text;
 
 /** The labels and the amounts of the cells that one step read. Most steps read the same cells many times. */
-interface Memory { labels: Record<Kind, Map<string, Label | null>>; amounts: Map<string, readonly Amount[]>; whole: Map<string, readonly Amount[]> }
+export interface Memory { labels: Record<Kind, Map<string, Label | null>>; amounts: Map<string, readonly Amount[]>; whole: Map<string, readonly Amount[]> }
 let memory: Memory | null = null;
-/** Runs a step that reads each cell once. The step is synchronous, so no text of a document stays here after it. */
-export function remembering<T>(run: () => T): T {
+export const newMemory = (): Memory => ({ labels: { money: new Map(), date: new Map(), code: new Map(), party: new Map(), cell: new Map() }, amounts: new Map(), whole: new Map() });
+/** Runs a step that reads each cell once. The step is synchronous, so no text of a document stays here after it. Steps that read the same lines can share a memory. */
+export function remembering<T>(run: () => T, shared?: Memory): T {
   const before = memory;
-  memory ??= { labels: { money: new Map(), date: new Map(), code: new Map(), party: new Map(), cell: new Map() }, amounts: new Map(), whole: new Map() };
+  memory ??= shared ?? newMemory();
   try { return run(); } finally { memory = before; }
 }
 /** A fee for the way of the goods. Without another amount for the shipping, it is the shipping. */
@@ -338,6 +339,15 @@ const AMOUNT_WORD = String.raw`\b(?:all|the)?(?:amounts?|payable|payments?|price
 
 /** Every currency that a line declares, such as "Currency: eur (Euro)", "Prices in CHF" or "Total (EUR) 45.00". */
 export function declaredCurrencies(lines: Line[], index: number): string[] {
+  const line = lines[index]!, next = lines[index + 1], known = declared.get(line);
+  if (known && known.next === next && known.whole === whole) return known.found;
+  const found = findCurrencies(lines, index);
+  declared.set(line, { next, whole, found });
+  return found;
+}
+/** The currencies of a line depend on the line below it only. A document is checked many times, and most of its lines stay the same. */
+const declared = new WeakMap<Line, { next: Line | undefined; whole: boolean; found: string[] }>();
+function findCurrencies(lines: Line[], index: number): string[] {
   const found = new Set<string>();
   const line = lines[index]!;
   const { text, segments } = line;

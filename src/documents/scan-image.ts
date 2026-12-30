@@ -223,7 +223,7 @@ function lightestNear(from: Uint8Array, w: number): Uint8Array {
 function commonest(pixels: Uint8Array, places: number[] | null): number {
   const counts = new Uint32Array(256);
   if (places) for (const place of places) counts[pixels[place]!]!++;
-  else for (const value of pixels) counts[value]!++;
+  else for (let at = 0; at < pixels.length; at++) counts[pixels[at]!]!++;
   return Math.max(1, counts.indexOf(Math.max(...counts)));
 }
 const inverted = (from: Uint8Array): Uint8Array => from.map(value => 255 - value);

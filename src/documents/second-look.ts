@@ -4,13 +4,14 @@
 import { AdapterError, throwIfAborted } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse, TableSchema } from '../types.js';
-import { amountsIn, conceptOf, labelIn, readAmounts } from './labels.js';
+import { amountsIn, conceptOf, labelIn, newMemory, readAmounts, remembering } from './labels.js';
 import { foldLine, type Line, type Page } from './pages.js';
 import { joinReadings, lettersIn, rowsOf, visualLines, wantedWords, withParts, type AloneReading, type JoinedLine } from './reading.js';
 import { partsOfImage } from './scan-image.js';
 import { distance, looksSame, withLetters } from './lookalike.js';
 import { compact, formOf, repairLines, type Known } from './repair.js';
 import { pageText, type FoundRecord } from './split.js';
+import { tableHeader } from './table-header.js';
 import { tidyLines } from './tidy.js';
 import type { Assume, CheckedRecord, RawRecord } from './verify.js';
 
@@ -139,15 +140,16 @@ export async function lookAgain(schema: TableSchema, found: (Reading | null)[], 
   const open = found.filter((item): item is Reading => Boolean(item?.checked.review.length) && item!.lines.some(line => line.fromImage));
   // The names of items that passed the checks in any record.
   const items = new Set(open.length ? found.flatMap(item => Object.values(item?.checked.children ?? {}).flatMap(rows => rows.flatMap(row => Object.values(row).filter(value => typeof value === 'string').map(value => value.toLowerCase())))) : []);
-  const attempt = (item: Reading, lines: Line[]): void => {
+  const memory = newMemory();
+  const attempt = (item: Reading, lines: Line[]): void => remembering(() => {
     if (!item.checked.review.length) return;
     const known: Known = { names, items, numbers: said(item), forms: formsOf(item), series: numbersOf(item) };
     const repaired = readAmounts(lines, () => repairLines(schema, item.raw, lines, known));
     for (const { raw, lines: within, number } of [...(lines === item.lines ? [] : [{ raw: item.raw, lines, number: item.number }]), ...(repaired ? [repaired] : [])]) {
       const checked = item.check(assume, within, raw, number);
-      if (checked.review.length < item.checked.review.length && !losesValue(schema, item, checked, within)) Object.assign(item, { checked, raw, number, lines: within });
+      if (checked.review.length < item.checked.review.length && !losesValue(schema, item, checked, within) && !losesItems(item, within)) Object.assign(item, { checked, raw, number, lines: within });
     }
-  };
+  }, memory);
   for (const item of found) if (item?.checked.review.length) { changeOver(schema, item, assume); changeSums(schema, item, assume); }
   for (const item of open) {
     attempt(item, item.lines);
@@ -190,6 +192,18 @@ function losesValue(schema: TableSchema, { checked: { review }, lines: before }:
     });
     return !placesIn(after).length || (isLabeled(before) && !isLabeled(after));
   });
+}
+/**
+ * True if the new reading lost names of a table, or the amounts of a line that no item uses. A missed item then looks like a note, and the
+ * question about it is gone only because OCR read less.
+ */
+function losesItems({ checked: { review }, lines: before }: Reading, after: Line[]): boolean {
+  const names = (lines: Line[]): number => lines.reduce((sum, line) => sum + (tableHeader(line)?.filter(({ concept }) => concept !== 'unknown').length ?? 0), 0);
+  if (names(after) < names(before)) return true;
+  const open = new Set(review.filter(({ reason }) => reason === 'uncited-amount').map(({ candidate }) => candidate));
+  if (!open.size) return false;
+  const amounts = (line: Line | undefined): number => line ? amountsIn(line.text).length : 0;
+  return readAmounts(before, () => before.some(line => open.has(line.text.replace(/\s+/g, ' ').trim()) && amounts(after.find(({ id }) => id === line.id)) < amounts(line)));
 }
 /** The number of pages of one document that are tried alone. */
 const MOST_PAGES = 24;

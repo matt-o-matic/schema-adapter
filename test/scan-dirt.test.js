@@ -16,16 +16,16 @@ const texts = words => visualLines([{ words }]).map(cells => cells.map(({ text }
 let id = 0;
 const lineOf = (content, page, fromImage = true) => { const segments = content.split('|').map((cell, at) => ({ text: cell.trim(), x0: at * 200, x1: at * 200 + 180 })).filter(({ text }) => text); return { id: ++id, page, segments, text: segments.map(({ text }) => text).join('  '), fromImage }; };
 const linesOf = (content, page = 1, fromImage = true) => { id = page === 1 ? 0 : id; return content.trim().split('\n').map(line => lineOf(line, page, fromImage)); };
-const wordsOf = content => content.trim().split('\n').map((line, row) => ({ words: line.split('|').flatMap((cell, at) => cell.trim().split(' ').filter(Boolean).map((text, place) => ({ text, x0: at * 200 + place * 14, x1: at * 200 + place * 14 + 10, y0: row * 20, y1: row * 20 + 10, confidence: 95 }))) }));
+const wordsOf = (content, confidence = 95) => content.trim().split('\n').map((line, row) => ({ words: line.split('|').flatMap((cell, at) => cell.trim().split(' ').filter(Boolean).map((text, place) => ({ text, x0: at * 200 + place * 14, x1: at * 200 + place * 14 + 10, y0: row * 20, y1: row * 20 + 10, confidence }))) }));
 
 const items = [{ quantity: '2', description: 'Copper pipe', unit_price: '10.00', amount: '20.00' }, { quantity: '3', description: 'Pump seal kit', unit_price: '5.00', amount: '15.00' }];
 const facts = { vendor: 'Alder Electric', invoice_number: 'AE-20417', issue_date: '2026-02-03', subtotal: '35.00', tax: '3.50', total: '$38.50', currency: '$', rows: items };
 const head = 'Alder Electric\nInvoice No: AE-20417\nDate: 2026-02-03';
 const body = (names = ['Copper pipe', 'Pump seal kit'], end = 'Tax | | | 3.50\nTotal | | | $38.50') => `Quantity | Description | Unit Price | Amount\n2 | ${names[0]} | 10.00 | 20.00\n3 | ${names[1]} | 5.00 | 15.00\nSubtotal | | | 35.00\n${end}`;
 /** `segments` has the answers of the split stage for each page, and `again` the ones for a page that is asked alone. */
-async function read(pages, answers, { segments = [[start(null, { number: 'AE-20417' })]], again = {}, second, fromImage = true } = {}) {
+async function read(pages, answers, { segments = [[start(null, { number: 'AE-20417' })]], again = {}, second, confidence, fromImage = true } = {}) {
   let next = 0;
-  const list = pages.map((content, at) => ({ page: at + 1, lines: linesOf(content, at + 1, fromImage), ...(fromImage ? { images: [blank], words: [wordsOf(content)], ...(second ? { reread: async () => [wordsOf(second)] } : {}) } : {}) }));
+  const list = pages.map((content, at) => ({ page: at + 1, lines: linesOf(content, at + 1, fromImage), ...(fromImage ? { images: [blank], words: [wordsOf(content, confidence)], ...(second ? { reread: async () => [wordsOf(second)] } : {}) } : {}) }));
   let asked = 0;
   const provider = { name: 'fake', async complete({ task, input, responseSchema }) {
     if (task === 'split') { asked += 1; return { output: { pages: list.filter(({ page }) => asked === 1 || new RegExp(`\\b[Pp]age ${page}\\b`).test(input)).map(({ page }) => ({ page, segments: (asked > 1 && again[page]) || segments[page - 1] })) } }; }
@@ -92,6 +92,24 @@ test('a second reading that repairs one line does not damage the others', async 
   assert.deepEqual(await both(['Mqqgold Fxxxts', right], ['Marigold Events', wrong]), ['Marigold Events', right, []]);
   // If both readings have another name, a person must look.
   assert.deepEqual((await both(['Mqqgold Fxxxts', wrong], ['Marigold Events', wrong]))[2], ['lines[0].description not-found']);
+});
+
+test('a second reading that loses the header or an open amount clears no question', async () => {
+  const page = body().replace(/^/, `${head}\nPayment due: | 2026-03-05\n`), due_date = '2026-03-05', missing = { due_date, rows: [] };
+  const opens = async (first, second, answer = missing) => (await one(first, answer, { second, confidence: 20 })).open;
+  // Without the header, nothing shows where the items begin, so the lines would look like notes.
+  for (const line of ['OO | OO | OO | OO', 'OO | OO | OO OO | OO']) assert.ok((await opens(page, page.replace(/^Quantity.*$/m, line))).includes('lines uncited-amount'), line);
+  // The model left out one item, the new reading lost its amount, and no sum shows it.
+  const short = page.replace(/\nSubtotal[^]*$/, ''), last = { due_date, subtotal: null, tax: null, total: null, currency: null, rows: [items[0]] };
+  for (const line of ['3 | Pump seal kit | 5.00 | 15.00', '3 | Pump seal kit | OO | OO']) assert.ok((await opens(short, short.replace(/3 \| Pump.*$/m, line), last)).includes('lines uncited-amount'), line);
+});
+
+test('an answer without items goes to a person, also if no header can be read', async () => {
+  const page = `${head}\nPayment due: | 2026-03-05\n${body().replace(/^Quantity.*$/m, '—')}`;
+  for (const fromImage of [true, false]) {
+    assert.deepEqual((await one(page, { due_date: '2026-03-05' }, { fromImage })).open, []);
+    assert.ok((await one(page, { due_date: '2026-03-05', rows: [] }, { fromImage })).open.includes('lines uncited-amount'));
+  }
 });
 
 test('a charge for the way between the subtotal and the total is the shipping, if the sums prove it', async () => {
