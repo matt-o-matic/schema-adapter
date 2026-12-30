@@ -34,7 +34,7 @@ export interface SheetAnswer {
     fill: string;
     continued: string;
     leftOut: { rows: string; why: Why }[];
-    spread: { options: { label: string; columns: string }[]; values: { name: string; proposed: string }[]; of: { name: string; proposed: string } };
+    spread: { options: { label: string; columns: string }[]; labels: string; values: { name: string; proposed: string }[]; of: { name: string; proposed: string } };
   }[];
   outside: string;
 }
@@ -51,7 +51,7 @@ export const SHEET_RESPONSE = object({
     fill: TEXT,
     continued: TEXT,
     leftOut: listOf(object({ rows: TEXT, why: { type: 'string', enum: ['total', 'names', 'note', 'form'] } })),
-    spread: object({ options: listOf(object({ label: TEXT, columns: TEXT })), values: listOf(NAMED), of: NAMED })
+    spread: object({ options: listOf(object({ label: TEXT, columns: TEXT })), labels: TEXT, values: listOf(NAMED), of: NAMED })
   })),
   outside: TEXT
 });
@@ -64,7 +64,7 @@ Marks in the rows: "[bold, shade a]" after a row number holds for all cells of t
 Tables
 - A table is a list of records of one kind, such as articles, plants, parts or devices, with two columns or more. Take each such list on the sheet, also a small one and one without names of the columns.
 - Lists that stand side by side are separate tables, also if they have the same names. The test: does the text at the right say something about the thing at the left in the same row? If yes, it is one table, also with an empty column between. If each side names things of its own, there are more tables. The records of each of them can start and end at other rows.
-- A list that goes on below itself with the same columns is one table, also if the names come again, or if a title or blank rows stand between. If the names below are other ones, or if the columns get another meaning, a new table starts there.
+- A list that goes on below itself with the same columns is one table, also if the names come again, or if a title or blank rows stand between. If the names below are other ones, or if the columns get another meaning, a new table starts there. But if only the sizes or other forms above the prices change from group to group, it stays one table: see spread.
 - Letterheads, addresses, terms and instructions are no table.
 
 title: the cells of the title of the whole table, such as "B1". Use "" if there is none.
@@ -89,6 +89,7 @@ leftOut: the other rows inside the table that are no record. why is "total" for 
 
 spread: only if one row offers the same thing in several forms, and each form has a price of its own or a number of pieces of its own in its own column, such as the price for a small, a medium and a large pot. A form can be a size, a length, a color, a finish, a material, a pack or an ordered quantity. The program then makes one row for each form.
 - options: one entry for each form: label has the cell with its name, such as "C2", or the cells "C1 C2" if two labels above each other tell it, and columns the column with its value, such as "C". If each form has two columns, such as its own item code and its price, give both: "C D".
+- labels: the rows below the first labels that hold labels for the records below them, such as "30 37", if the forms come again or change from group to group. Such a row can hold the title of its group too: then name that cell in titles as well. The options are then all columns with a value for a form in some group, and label is the first cell where such a column has a label. The program takes the label of each value from the last of these rows above it. Use "" if the labels stand there one time only.
 - values: what the columns hold, one entry for each column of an option. name has the cells with this name, such as a label "Price" over all of these columns, or "", and then proposed has a name.
 - of: what the labels are, such as "Size" or "Finish", in the same way.
 - Different kinds of price for the same form are no spread, such as cost and retail price, regular and sale price, or prices with and without tax. Neither are shops, places, months, years and measurements. Then use empty lists and "".
@@ -248,7 +249,13 @@ interface Address { row: number; column: number }
 /** A name from cells of the file, or one that the model proposes because the file has none. */
 interface Name { text: string; cells: Address[]; proposed: boolean }
 interface Column extends Name { at: number }
-interface Spread { options: { label: string; columns: number[] }[]; values: Name[]; of: Name }
+interface Spread {
+  options: { label: string | null; columns: number[] }[];
+  /** The rows with labels for the records below them, by index. Null if a column has none in this group. `options` has the first labels. */
+  labels: Map<number, (string | null)[]>;
+  values: Name[];
+  of: Name;
+}
 export interface Placed {
   title: string;
   /** The title of this list, if the other lists of the sheet have the same names and titles of their own. It holds for each record. */
@@ -269,6 +276,8 @@ export interface Placed {
   namesAt: number;
   /** Rows between the first and the last one that the answer calls no part of the table, and the rows of its title. */
   away: Set<number>;
+  /** Rows that the model did not see and that can be a title, so the records below them have no certain title. */
+  unsure: Set<number>;
 }
 
 /** `problems` are reasons to refuse the answer. `loose` are rows and cells without a role, and `doubts` are only questions. */
@@ -360,7 +369,8 @@ export function placeTables(answer: SheetAnswer, view: View): Checked {
   const tables: Placed[] = [];
   answer.tables.forEach((table, number) => {
     const place = `tables[${number}]`;
-    const spread = placeSpread(table.spread, `${place}.spread`, read.columns, nameOf, problems);
+    const rowsOf = (text: string, part: string): number[] => read.span(text, part).flatMap(([from, to]) => Array.from({ length: to - from + 1 }, (_, at) => from + at)).filter(row => rows[row]!.some(cell => !isBlank(cell)));
+    const spread = placeSpread(table.spread, `${place}.spread`, sheet, read.columns, rowsOf, nameRow, nameOf, problems);
     const taken = new Set(spread?.options.flatMap(({ columns }) => columns));
     const columns = table.columns.flatMap(({ column, name, proposed }, index): Column[] => {
       const at = read.column(column.trim(), `${place}.columns[${index}]`);
@@ -403,7 +413,10 @@ export function placeTables(answer: SheetAnswer, view: View): Checked {
     const names = [...columns, ...(spread ? [...spread.values, spread.of] : [])].flatMap(({ cells }) => cells), labels = spread ? read.cells(table.spread.options.map(({ label }) => label).join(' '), `${place}.spread.options`) : [];
     const title = read.cells(table.title, `${place}.title`);
     for (const { row, column } of [...names, ...labels, ...title]) used.add(key(row, column));
-    const nameRows = [...new Set([...names, ...labels].map(({ row }) => row))];
+    const inside = spread?.labels ?? new Map<number, unknown>(), options = [...taken];
+    for (const row of inside.keys()) for (const column of options) used.add(key(row, column));
+    const nameRows = [...new Set([...[...names, ...labels].map(({ row }) => row).filter(row => row < first || !inside.has(row)), ...[...inside.keys()].filter(row => row < first)])];
+    if (spread) checkLabels(spread, { place, roles, titles, names: nameRows, first, columns }, sheet, nameRow, show, problems);
     for (const row of nameRows) {
       if (row >= first) problems.push(`${place}: row ${nameRow(row)} holds names of columns, so it must stand above the first record, row ${nameRow(first)}.`);
       else if (!titles.has(row)) roles.set(row, 'names');
@@ -411,7 +424,7 @@ export function placeTables(answer: SheetAnswer, view: View): Checked {
     const numbers = names.filter(({ row, column }) => ['n', 'd'].includes(typeOf(rows[row]![column])));
     if (numbers.length) doubts.push(`${place}: ${numbers.slice(0, 5).map(show).join(', ')} is a value and no name of a column. If the file has no names, use "" and propose names.`);
     const all = [...roles.keys()];
-    tables.push({ title: title.map(textAt).join(' '), over: null, columns, roles, titles, apart, fill: [...new Set(read.columns(table.fill, `${place}.fill`))], spread, from: Math.min(...all), to: Math.max(...all), namesAt: Math.max(-1, ...nameRows), away: new Set([...outsideRows, ...title.map(({ row }) => row)]) });
+    tables.push({ title: title.map(textAt).join(' '), over: null, columns, roles, titles, apart, fill: [...new Set(read.columns(table.fill, `${place}.fill`))], spread, from: Math.min(...all), to: Math.max(...all), namesAt: Math.max(-1, ...nameRows), away: new Set([...outsideRows, ...title.map(({ row }) => row)]), unsure: new Set() });
   });
   nameLists(tables);
   // A head with a value where the row below has its own one is the first record of its group.
@@ -484,19 +497,52 @@ function nameLists(tables: Placed[]): void {
 
 const distance = (columns: Set<number>, column: number): number => Math.min(...[...columns].map(at => at < column ? column - at : (at - column) + 0.5));
 
-function placeSpread({ options, values, of }: SheetAnswer['tables'][number]['spread'], place: string, columnsOf: (text: string, place: string) => number[], nameOf: (cells: string, proposed: string, place: string) => Name, problems: string[]): Spread | null {
+function placeSpread({ options, labels, values: entries, of }: SheetAnswer['tables'][number]['spread'], place: string, { rows }: Sheet, columnsOf: (text: string, place: string) => number[], rowsOf: (text: string, place: string) => number[], nameRow: (index: number) => number, nameOf: (cells: string, proposed: string, place: string) => Name, problems: string[]): Spread | null {
   if (!options.length) return null;
-  const found = options.map(({ label, columns }, index) => ({ label: nameOf(label, '', `${place}.options[${index}].label`).text, columns: columnsOf(columns, `${place}.options[${index}].columns`) }));
+  const again = new Set(rowsOf(labels, `${place}.labels`));
+  const named = options.map(({ label, columns }, index) => ({ ...nameOf(label, '', `${place}.options[${index}].label`), columns: columnsOf(columns, `${place}.options[${index}].columns`) }));
+  // An option can have its first label in a group further down.
+  const found = named.map(({ text, cells, columns }) => ({ label: cells.some(({ row }) => again.has(row)) ? null : text, columns }));
+  const inside = new Map([...again].sort((a, b) => a - b).map(row => [row, labelsIn(found, rows[row]!)]));
   const size = found[0]!.columns.length;
+  // Some answers name the same values again for each option.
+  const values = entries.length > size ? [...new Map(entries.map(entry => [JSON.stringify(entry), entry])).values()] : entries;
   if (found.length < 2) problems.push(`${place} has only one option. Use empty lists if the table has no such columns.`);
   if (!size || found.some(({ columns }) => columns.length !== size)) problems.push(`${place}: each option needs the same number of columns.`);
   if (values.length !== size) problems.push(`${place}: values needs one entry for each column of an option, so ${size}.`);
-  if (found.some(({ label }) => !label)) problems.push(`${place}: each option needs the cell with its label.`);
-  if (new Set(found.map(({ label }) => label)).size < found.length) problems.push(`${place}: two options have the same label.`);
+  if (named.some(({ text }) => !text)) problems.push(`${place}: each option needs the cell with its label.`);
+  for (const [row, texts] of [[null, found.map(({ label }) => label)] as const, ...inside]) {
+    const own = texts.filter(text => text !== null), where = row === null ? '' : ` in row ${nameRow(row)}`;
+    if (new Set(own).size < own.length) problems.push(`${place}: two options have the same label${where}.`);
+    if (row !== null && !own.length) problems.push(`${place}.labels: there is no label${where} in the columns of the options.`);
+  }
   if (new Set(found.flatMap(({ columns }) => columns)).size < found.length * size) problems.push(`${place}: a column is in two options.`);
   if (problems.length) return null;
-  const named = values.map(({ name, proposed }, index) => nameOf(name, proposed, `${place}.values[${index}].name`));
-  return { options: found, values: named.map((value, index) => value.text ? value : { ...value, text: named.length > 1 ? `Value ${index + 1}` : 'Value' }), of: ((name: Name) => name.text ? name : { ...name, text: 'Option' })(nameOf(of.name, of.proposed, `${place}.of.name`)) };
+  const parts = values.map(({ name, proposed }, index) => nameOf(name, proposed, `${place}.values[${index}].name`));
+  return { options: found, labels: inside, values: parts.map((value, index) => value.text ? value : { ...value, text: parts.length > 1 ? `Value ${index + 1}` : 'Value' }), of: ((name: Name) => name.text ? name : { ...name, text: 'Option' })(nameOf(of.name, of.proposed, `${place}.of.name`)) };
+}
+
+/** The label of each option in a row. An option with two columns has its label above one of them. */
+const labelsIn = (options: Spread['options'], cells: Cell[]): (string | null)[] => options.map(({ columns }) => { const at = columns.find(column => !isBlank(cells[column])); return at === undefined ? null : plain(cells[at]); });
+
+/** The labels of the options can change from group to group. No row with other labels can be passed over, and no other value of such a row can be lost. */
+function checkLabels(spread: Spread, table: { place: string; roles: Map<number, Role>; titles: Map<number, string>; names: number[]; first: number; columns: Column[] }, { rows }: Sheet, nameRow: (index: number) => number, show: (address: Address) => string, problems: string[]): void {
+  const { place, roles, titles, names, first, columns } = table;
+  for (const row of spread.labels.keys()) {
+    if (titles.has(row)) continue;
+    const lost = columns.filter(({ at }) => !isBlank(rows[row]![at]) && !names.some(name => name !== row && plain(rows[name]![at]) === plain(rows[row]![at])) && !columns.some(({ cells }) => cells.some(cell => cell.row === row && cell.column === at)));
+    if (lost.length) problems.push(`${place}.spread.labels: row ${nameRow(row)} has another value too: ${lost.slice(0, 4).map(({ at }) => show({ row, column: at })).join(', ')}. If it is the title of the records below, name the cell in titles. If the row is a record, it holds no labels.`);
+    roles.set(row, 'names');
+  }
+  const known = new Map(spread.options.flatMap(({ columns: own }) => own).map(column => [column, new Set(names.map(row => plain(rows[row]![column])))]));
+  let now = known;
+  for (const [row, role] of [...roles].sort((a, b) => a[0] - b[0])) {
+    if (spread.labels.has(row)) now = new Map([...known.keys()].map(column => [column, new Set([plain(rows[row]![column])])]));
+    else if (role === 'names' && row > first) {
+      const other = [...now].filter(([column, texts]) => !isBlank(rows[row]![column]) && !texts.has(plain(rows[row]![column])));
+      if (other.length) problems.push(`${place}: row ${nameRow(row)} has other labels than the row of labels above it: ${other.slice(0, 4).map(([column]) => show({ row, column })).join(', ')}. If they hold for the records below, name the row in spread.labels.`);
+    }
+  }
 }
 
 const median = (values: number[]): number => [...values].sort((a, b) => a - b)[values.length >> 1] ?? 0;
@@ -516,6 +562,8 @@ function doubtsOf(table: Placed, number: number, { sheet, shown }: View, kinds: 
   for (const row of records) count.set(kinds[row]!, (count.get(kinds[row]!) ?? 0) + 1);
   const alike = inside.filter(row => ['note', 'form', 'total'].includes(table.roles.get(row)!) && filled(row).length >= 2 && (count.get(kinds[row]!) ?? 0) >= Math.max(3, records.length * 0.1));
   if (alike.length) doubts.push(`${place}: ${list(alike)} ${alike.length === 1 ? 'is' : 'are'} left out, but the same cells are filled there as in the records: ${alike.slice(0, 6).map(first).join(', ')}. Are they records?`);
+  const labels = table.spread ? inside.filter(row => row > table.namesAt && ['note', 'form', 'total'].includes(table.roles.get(row)!) && labelsIn(table.spread!.options, rows[row]!).filter(text => text && !NUMBER.test(text)).length > 1) : [];
+  if (labels.length) doubts.push(`${place}: ${list(labels)} ${labels.length === 1 ? 'has' : 'have'} texts in the columns of the options: ${labels.slice(0, 6).map(first).join(', ')}. If they are labels for the records below, name the row in spread.labels.`);
   const names = new Map(table.columns.flatMap(({ at, cells }) => cells.length ? [[at, plain(rows[cells.at(-1)!.row]![cells.at(-1)!.column]).toLowerCase()] as const] : []));
   const again = records.filter(row => { const cells = filled(row); return cells.length >= 2 && cells.filter(column => names.get(column) === plain(rows[row]![column]).toLowerCase()).length >= Math.max(2, cells.length * 0.6); });
   if (again.length) doubts.push(`${place}: ${list(again)} ${again.length === 1 ? 'repeats' : 'repeat'} the names of the columns, so they are no records.`);
@@ -524,8 +572,9 @@ function doubtsOf(table: Placed, number: number, { sheet, shown }: View, kinds: 
   if (empty.length) doubts.push(`${place}: ${list(empty)} ${empty.length === 1 ? 'is a head' : 'are heads'} without a record below: ${empty.slice(0, 6).map(first).join(', ')}. If such a row names one thing with its values, it is a record.`);
   const bare = of('title').filter(row => next(row) === undefined);
   if (bare.length) doubts.push(`${place}: ${list(bare)} ${bare.length === 1 ? 'is a title' : 'are titles'} without a record below.`);
-  const more = inside.filter(row => ['title', 'subtitle'].includes(table.roles.get(row)!) && !titleTakesAll(table, rows[row]!, row, filled(row)));
-  if (more.length) doubts.push(`${place}: ${list(more)} ${more.length === 1 ? 'is a title' : 'are titles'}, but ${more.length === 1 ? 'it has' : 'they have'} other values too: ${more.slice(0, 6).map(row => filled(row).slice(0, 4).map(column => show({ row, column })).join(' ')).join('; ')}. The other values are lost. If such a row names one thing with its values, it is a record or a head.`);
+  const beside = (row: number): number[] => { const labels = table.spread && (row <= table.namesAt || table.spread.labels.has(row)) ? new Set(table.spread.options.flatMap(({ columns }) => columns)) : null; return labels ? filled(row).filter(column => !labels.has(column)) : filled(row); };
+  const more = inside.filter(row => ['title', 'subtitle'].includes(table.roles.get(row)!) && !titleTakesAll(table, rows[row]!, row, beside(row)));
+  if (more.length) doubts.push(`${place}: ${list(more)} ${more.length === 1 ? 'is a title' : 'are titles'}, but ${more.length === 1 ? 'it has' : 'they have'} other values too: ${more.slice(0, 6).map(row => beside(row).slice(0, 4).map(column => show({ row, column })).join(' ')).join('; ')}. The other values are lost. If such a row names one thing with its values, it is a record or a head.${table.spread ? ' If they are labels for the records below, name the row in spread.labels.' : ' If they are the sizes or other forms of the prices below them, use spread, and name the row in spread.labels.'}`);
   return doubts;
 }
 
@@ -554,13 +603,15 @@ export function settleHidden(table: Placed, { sheet, width, isShown, shown, kind
     const types = own.map(column => typeOf(rows[row]![column])), at = types.findIndex(type => type !== '.');
     return types.join('') + (looks && at >= 0 && looks[row * width + own[at]!]! & BOLD ? '*' : '');
   };
-  const roles = new Map<string, Role | null>(), records: number[] = [];
+  const roles = new Map<string, Role | null>(), labels = table.spread?.labels.size ? table.spread.labels : null, labelled = new Set<string>(), titled = new Set<string>(), records: number[] = [];
   for (const row of shown) {
     const role = table.roles.get(row);
     if (!role) continue;
     if (role === 'record') records.push(row);
-    const kind = kindOf(row);
-    roles.set(kind, roles.has(kind) && roles.get(kind) !== role ? null : role);
+    const kind = kindOf(row), isLabels = labels !== null && (labels.has(row) || (row <= table.namesAt && table.spread!.options.some(({ columns }) => columns.some(column => !isBlank(rows[row]![column])))));
+    if (role === 'title' || role === 'subtitle') titled.add(kind);
+    roles.set(kind, roles.has(kind) && (roles.get(kind) !== role || labelled.has(kind) !== isLabels) ? null : role);
+    if (isLabels) labelled.add(kind);
   }
   const types = own.map(column => { const seen: string[] = records.map(row => typeOf(rows[row]![column])), some = seen.filter(type => type !== '.'); return some.length >= seen.length * 0.95 ? new Set(some) : null; });
   const unknown: number[] = [], main = types.filter(Boolean).length, spare = Math.floor(main / 5);
@@ -569,17 +620,25 @@ export function settleHidden(table: Placed, { sheet, width, isShown, shown, kind
   const isRecord = (row: number): boolean => { let other = 0; return main > 0 && own.every((column, index) => !types[index] || types[index]!.has(typeOf(rows[row]![column])) || ++other <= spare); };
   for (let row = table.from; row <= table.to; row++) {
     if (isShown.has(row)) continue;
-    let role = roles.get(kindOf(row));
+    const kind = kindOf(row), isLabels = labelled.has(kind);
+    let role = roles.get(kind);
     table.roles.delete(row);
     // Names have the kind of any row of texts, so only the same texts are names again.
-    if (role !== 'names') role = role ?? (isNames(row) ? 'names' : null); else if (!isNames(row)) role = null;
+    if (role !== 'names') role = role ?? (isNames(row) ? 'names' : null); else if (!isNames(row) && !isLabels) role = null;
     if (role === 'title' || role === 'subtitle') {
       const column = own.find(at => !isBlank(rows[row]![at]));
       if (column !== undefined) table.titles.set(row, plain(rows[row]![column]));
     }
+    if (labels && role && (isLabels || role === 'names')) labels.set(row, labelsIn(table.spread!.options, rows[row]!));
     if (role) table.roles.set(row, role);
-    else if (isRecord(row)) table.roles.set(row, 'record');
-    else if (own.some(column => !isBlank(rows[row]![column]))) unknown.push(row);
+    // Sizes such as 1, 3 and 5 can look like prices, so a kind that has both labels and records stays without a role.
+    else if (!isLabels && isRecord(row)) table.roles.set(row, 'record');
+    else if (own.some(column => !isBlank(rows[row]![column]))) {
+      unknown.push(row);
+      if (titled.has(kind)) table.unsure.add(row);
+      // The row can hold labels, so those above it do not count any more.
+      if (labels && table.spread!.options.some(({ columns }) => columns.some(column => !isBlank(rows[row]![column])))) labels.set(row, table.spread!.options.map(() => null));
+    }
   }
   return unknown;
 }
@@ -588,17 +647,19 @@ export function settleHidden(table: Placed, { sheet, width, isShown, shown, kind
 export function toRawTable(table: Placed, sheet: Sheet, place: string, count: number, maxRows: number, marks = new Map<number, string>()): RawTable {
   const { rows, rowNumbers } = sheet, { columns, spread } = table;
   const all = columns.map(({ at }) => at), options = spread?.options ?? [], given = new Set<number>();
-  type Line = { index: number; own: Cell[]; options: Cell[][]; problem?: string; sections: (string | null)[] };
+  type Line = { index: number; own: Cell[]; options: Cell[][]; labels?: (string | null)[]; problem?: string; sections: (string | null)[] };
   const lines: Line[] = [];
   const beside = table.apart.size ? [...table.apart].flatMap(([row, cells]) => [...cells].map(column => `${letters(column)}${rowNumbers[row]}`)) : [];
-  let sections: (string | null)[] = [table.over, null], head: Cell[] = [], last: Cell[] = [], heads = 0, joined = 0, again = 0, filled = 0, record: Line | null = null;
+  let sections: (string | null)[] = [table.over, null], head: Cell[] = [], last: Cell[] = [], heads = 0, joined = 0, again = 0, filled = 0, record: Line | null = null, labels = options.map(({ label }) => label), unsure = 0;
   const start = (): void => { head = []; last = []; record = null; };
   for (let index = table.from; index <= table.to; index++) {
     const role = table.roles.get(index), aside = table.apart.get(index), source = aside ? rows[index]!.map((cell, at) => aside.has(at) ? null : cell) : rows[index]!, own = all.map(at => source[at] ?? null), values = options.map(option => option.columns.map(at => source[at] ?? null));
+    labels = spread?.labels.get(index) ?? labels;
     if (role === 'names') { if (index > table.namesAt) again += 1; continue; }
     // A warning names the rows outside of the tables.
     if (!role && table.away.has(index)) continue;
     if (role === 'title' || role === 'subtitle') {
+      if (role === 'title') unsure = 0;
       sections = role === 'title' ? [table.titles.get(index)!, null] : [sections[0]!, table.titles.get(index)!];
       start();
       if (index > table.namesAt) lines.push({ index, own, options: [], problem: TITLE_ROW, sections: [null, null] });
@@ -632,10 +693,11 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
       }
       own.forEach((cell, at) => { if (isBlank(cell) && !isBlank(head[at])) own[at] = head[at]!; });
       last = [...own];
-      record = { index, own, options: values, sections, ...(marks.has(index) ? { problem: marks.get(index)! } : {}) };
+      record = { index, own, options: values, labels, sections, ...(marks.has(index) ? { problem: marks.get(index)! } : unsure ? { problem: `Row ${unsure} above it can be its title, but the provider did not see that row` } : {}) };
       lines.push(record);
       continue;
     }
+    if (table.unsure.has(index)) unsure = rowNumbers[index]!;
     lines.push({ index, own, options: [], problem: role && role in REASONS ? REASONS[role as Why] : role === 'continued' ? 'The row belongs to a record above it, but there is none' : NO_ROLE, sections: [null, null] });
   }
   const shifted = sheet.kind === 'delimited' && table.namesAt >= 0 ? shiftedRows(rows[table.namesAt]!, lines.filter(line => !line.problem).map(line => rows[line.index]!)) : new Map<Cell[], string>();
@@ -654,7 +716,12 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
     if (!spread) { out.push({ line, cells: line.own }); continue; }
     const row = (label: string | null, values: Cell[]): void => { out.push({ line, cells: [...line.own.slice(0, at), label, ...values, ...line.own.slice(at)] }); };
     const before = out.length;
-    line.options.forEach((values, index) => { if (values.some(cell => !isBlank(cell))) row(options[index]!.label, values); });
+    line.options.forEach((values, index) => {
+      if (values.every(isBlank)) return;
+      const label = line.labels![index]!;
+      if (label === null) line.problem ??= `The row has a value in the column ${letters(options[index]!.columns[values.findIndex(cell => !isBlank(cell))]!)}, but there is no label for it above`;
+      row(label, values);
+    });
     if (out.length === before) row(null, spread.values.map(() => null));
     if (out.length > maxRows) throw new AdapterError('LIMIT_EXCEEDED', `The file has more than ${maxRows} table rows.`);
   }

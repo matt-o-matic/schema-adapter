@@ -6,7 +6,7 @@ import { sample, text, workbook as zipped } from './helpers.js';
 
 const workbook = (...sheets) => ({ bytes: new Uint8Array(zipped(...sheets)), fileName: 'book.xlsx' });
 
-const NONE = { options: [], values: [], of: { name: '', proposed: '' } };
+const NONE = { options: [], labels: '', values: [], of: { name: '', proposed: '' } };
 /** An answer for one table. A column is "A A1" (its letter and the cells of its name), or "A =Size" for a proposed name. */
 const layout = ({ columns, title = '', records, titles = '', subtitles = '', heads = '', fill = '', continued = '', leftOut = {}, spread = NONE }) => ({
   title, records, titles, subtitles, heads, fill, continued, spread,
@@ -115,7 +115,7 @@ test('a second line of a head belongs to the head, and a total beside a record i
 
 test('one price column for each size becomes one row for each price, if two answers say so', async () => {
   const rows = [['Plant', 'Price', null, null, 'Light'], [null, 'Small', 'Medium', 'Large'], ['Fern', 4, 7, null, 'shade'], ['Moss', null, null, 9, 'shade'], ['Ivy', null, null, null, 'any']];
-  const spread = { options: [['B', 'B2'], ['C', 'C2'], ['D', 'D2']].map(([columns, label]) => ({ columns, label })), values: [{ name: 'B1', proposed: '' }], of: { name: '', proposed: 'Size' } };
+  const spread = { options: [['B', 'B2'], ['C', 'C2'], ['D', 'D2']].map(([columns, label]) => ({ columns, label })), labels: '', values: [{ name: 'B1', proposed: '' }], of: { name: '', proposed: 'Size' } };
   const provider = model(sheet({ columns: ['A A1', 'E E1'], records: '3-5', spread }));
   const { tables: [table] } = await read(workbook({ Plants: rows }), provider);
   assert.equal(provider.seen.length, 2);
@@ -130,6 +130,67 @@ test('one price column for each size becomes one row for each price, if two answ
   const more = [...rows, ['Palm', 1, 2, 3, 'sun']], large = model(sheet({ columns: ['A A1', 'E E1'], records: '3-6', spread }));
   assert.equal((await readDocument(workbook({ Plants: more }), { limits: { maxRows: 6 } })).tables.length, 1);
   await assert.rejects(read(workbook({ Plants: more }), large, { limits: { maxRows: 6 } }), { code: 'LIMIT_EXCEEDED' });
+});
+
+/** The sizes stand in the row of the title of each group, and each group has its own ones. */
+const GROUPS = [['Plant list'], ['Ferns', 'Small', 'Medium'], ['Lady fern', 4, 7], ['Tree fern', null, 9], ['Palms', '#7', '#15', '#30'], ['Date palm', 28, 65, null], ['Fan palm', 25, null, 140], ['Moss', null, 'Tray'], ['Star moss', null, 12]];
+const forms = (labels, items = [['B', 'B2'], ['C', 'C2'], ['D', 'D5']]) => ({ options: items.map(([columns, label]) => ({ columns, label })), labels, values: [{ name: '', proposed: 'Price' }], of: { name: '', proposed: 'Size' } });
+const PLANTS = [[3, 'Lady fern', 'Small', 4, 'Ferns'], [3, 'Lady fern', 'Medium', 7, 'Ferns'], [4, 'Tree fern', 'Medium', 9, 'Ferns'], [6, 'Date palm', '#7', 28, 'Palms'], [6, 'Date palm', '#15', 65, 'Palms'], [7, 'Fan palm', '#7', 25, 'Palms'], [7, 'Fan palm', '#30', 140, 'Palms'], [9, 'Star moss', 'Tray', 12, 'Moss']];
+
+test('sizes that change from group to group stay in one table, and each price has the size above it', async () => {
+  // Some answers name the values once for each size.
+  const sizes = forms('5 8'), groups = { title: 'A1', columns: ['A =Plant'], records: '3-9', titles: 'A2 A5 A8', spread: { ...sizes, values: [...sizes.values, ...sizes.values, ...sizes.values] } };
+  const provider = model(sheet(groups)), { tables } = await read(workbook({ Plants: GROUPS }), provider);
+  assert.equal(provider.seen.length, 2);
+  assert.deepEqual([tables.length, tables[0].columns], [1, ['Plant', 'Size', 'Price', 'Section']]);
+  assert.deepEqual(good(tables[0]), PLANTS);
+  // The row of the labels can also stand alone below the title, and it can come again.
+  const rows = [['Plant', 'Small', 'Medium'], ['Lady fern', 4, 7], ['Palms'], ['Plant', '#7', '#15'], ['Date palm', 28, 65], ['Moss'], ['Plant', 'Small', 'Medium'], ['Star moss', 2, 12]];
+  const apart = { columns: ['A A1'], records: '2-8', titles: 'A3 A6', leftOut: { names: '7' }, spread: forms('4 7', [['B', 'B1'], ['C', 'C1']]) };
+  const { tables: [table] } = await read(workbook({ Plants: rows }), model(sheet(apart)));
+  assert.deepEqual(good(table).map(row => row.slice(0, 4)), [[2, 'Lady fern', 'Small', 4], [2, 'Lady fern', 'Medium', 7], [5, 'Date palm', '#7', 28], [5, 'Date palm', '#15', 65], [8, 'Star moss', 'Small', 2], [8, 'Star moss', 'Medium', 12]]);
+});
+
+test('a row with other sizes cannot be passed over, and a value without a size above it is held', async () => {
+  const groups = labels => sheet({ title: 'A1', columns: ['A =Plant'], records: '3-9', titles: 'A2 A5 A8', spread: labels });
+  // The title of row 5 has sizes, but the answer does not say so.
+  const quiet = model(groups(forms('', [['B', 'B2'], ['C', 'C2'], ['D', 'D5']])), groups(forms('5 8')));
+  assert.deepEqual(good((await read(workbook({ Plants: GROUPS }), quiet)).tables[0]), PLANTS);
+  assert.match(quiet.seen[1].input, /row 5 holds names of columns, so it must stand above the first record/);
+  const doubted = model(groups(forms('5')), groups(forms('5 8')));
+  await read(workbook({ Plants: GROUPS }), doubted);
+  assert.match(doubted.seen[1].input, /row 8 is a title, but it has other values too: A8 "Moss" C8 "Tray".*name the row in spread\.labels/);
+  const rows = [['Plant', 'Small', 'Medium'], ['Lady fern', 4, 7], ['Plant', '#7', '#15'], ['Date palm', 28, 65]];
+  const skipped = model(sheet({ columns: ['A A1'], records: '2-4', leftOut: { names: '3' }, spread: forms('', [['B', 'B1'], ['C', 'C1']]) }), sheet({ columns: ['A A1'], records: '2-4', spread: forms('3', [['B', 'B1'], ['C', 'C1']]) }));
+  assert.deepEqual(good((await read(workbook({ Plants: rows }), skipped)).tables[0]).map(row => row[2]), ['Small', 'Medium', '#7', '#15']);
+  assert.match(skipped.seen[1].input, /row 3 has other labels than the row of labels above it: B3 "#7", C3 "#15"/);
+  // A record is no row of labels.
+  const record = model(sheet({ columns: ['A A1'], records: '2-4', spread: forms('3 4', [['B', 'B1'], ['C', 'C1']]) }), sheet({ columns: ['A A1'], records: '2-4', spread: forms('3', [['B', 'B1'], ['C', 'C1']]) }));
+  await read(workbook({ Plants: rows }), record);
+  assert.match(record.seen[1].input, /row 4 has another value too: A4 "Date palm"/);
+  // The fan palm has a price below no size.
+  const gap = GROUPS.map((row, index) => index === 4 ? ['Palms', '#7', null, '#30'] : row);
+  const { tables: [table] } = await read(workbook({ Plants: gap }), model(groups(forms('5 8'))));
+  assert.deepEqual(held(table).filter(([row]) => row === 6), Array.from({ length: 2 }, () => [6, 'The row has a value in the column C, but there is no label for it above']));
+});
+
+test('a hidden row of sizes gives its sizes to the hidden rows below it, and an unknown row ends them', async () => {
+  const rows = [['Plant list']], groups = 300;
+  for (let group = 1; group <= groups; group++) rows.push([`Group ${group}`, `S${group}`, `M${group}`], ...[1, 2, 3, 4].map(item => [`Plant ${group}-${item}`, group + item, group + item + 0.5]));
+  const shown = ({ input }) => [...input.matchAll(/^\d+: \w+ "Group (\d+)"/gm)].map(([, group]) => (Number(group) - 1) * 5 + 2);
+  const answer = notes => request => { const own = shown(request).filter(row => !notes.includes(row)); return sheet({ title: 'A1', columns: ['A =Plant'], records: `3-${rows.length}`, titles: own.map(row => `A${row}`).join(' '), leftOut: notes.length ? { note: notes.join(', ') } : {}, spread: forms(own.slice(1).join(' '), [['B', 'B2'], ['C', 'C2']]) }); };
+  const provider = model(answer([])), { tables: [table] } = await read(workbook({ Plants: rows }), provider), found = good(table);
+  const isRight = ([, plant, size, , section]) => { const group = /^Plant (\d+)-/.exec(plant)[1]; return size.slice(1) === group && section === `Group ${group}`; };
+  assert.equal(provider.seen.length, 2);
+  assert.ok(shown(provider.seen[0]).length < groups / 2);
+  assert.equal(found.length, groups * 4 * 2);
+  assert.ok(found.every(isRight));
+  // If one of the shown rows is no title, a hidden row like it can be a title or not. The rows below it do not take the title and the sizes of another group.
+  const wrong = model(answer([7])), { tables: [unsure] } = await read(workbook({ Plants: rows }), wrong);
+  assert.match(wrong.seen[1].input, /row 7 has texts in the columns of the options: A7 "Group 2"/);
+  assert.ok(good(unsure).filter(([row]) => row > 12).every(isRight));
+  assert.ok(good(unsure).length > 100);
+  assert.match(held(unsure).find(([row]) => row === 503)[1], /^Row 502 above it can be its title/);
 });
 
 test('names that the file does not have are proposals with plain signs, and a note says so', async () => {
