@@ -326,6 +326,29 @@ function compareNames(schema: TableSchema, table: Table, profiles: ColumnProfile
   }
 }
 
+const OF_ALL = /\b(?:total|totals|sum|extended|ext|subtotal)\b/;
+
+/** "$/lb" is taken for the price and "Price" is free, or "Total cost" is taken for the cost of one piece and "Cost per 100 g" is free. */
+function compareAmounts(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  const used = new Set(Object.values(fields).flatMap(sourcesOf));
+  for (const column of schema.columns) {
+    const field = fields[column.name]!;
+    if ((field.op !== 'number' && field.op !== 'integer') || !('source' in field)) continue;
+    const { source } = field;
+    const fit = (label: string): number => Math.max(...[column.name, ...(column.aliases ?? [])].map(name => similarity(name, label)));
+    const free = profiles.filter(item => !used.has(item.label) && item.filled * 2 >= table.rows.length && item.shares.number >= 0.9);
+    const told = normalizeName(`${column.name} ${column.description ?? ''}`);
+    const own = fit(source);
+    const same = own < 0.6 ? free.filter(item => fit(item.label) >= 0.95) : [];
+    const ofOne = !same.length && PRICE.test(told) && !OF_ALL.test(told) && OF_ALL.test(normalizeName(source)) ? free.filter(item => PRICE.test(normalizeName(item.label)) && !OF_ALL.test(normalizeName(item.label))) : [];
+    const [rival] = same.length === 1 ? same : ofOne.length === 1 ? ofOne : [];
+    if (!rival) continue;
+    used.delete(source);
+    used.add(rival.label);
+    fields[column.name] = applyColumnFacts({ ...operationFor(column, rival.label), confidence: 0.6, why: `The model chose "${source}", but the name of the column "${rival.label}" fits this target better.` }, column, table, profiles);
+  }
+}
+
 /** The model's answer as fields. One bad answer does not lose the others. */
 function fieldsOf(entries: Entry[], schema: TableSchema, table: Table, profiles: ColumnProfile[]): Mapping['fields'] {
   const labels = new Map(profiles.map((profile, index) => [`c${index + 1}`, profile.label]));
@@ -406,6 +429,7 @@ export async function suggestByModel(schema: TableSchema, table: Table, profiles
   addLeftOut(schema, table, profiles, fields, rules);
   checkLooks(schema, table, profiles, fields);
   fillRequired(schema, table, profiles, fields);
+  compareAmounts(schema, table, profiles, fields);
   limitShared(schema, profiles, fields);
   compareNames(schema, table, profiles, fields);
   joinUnits(schema, profiles, fields);

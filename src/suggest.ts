@@ -144,6 +144,8 @@ export function joinUnits(schema: TableSchema, profiles: ColumnProfile[], fields
   }
 }
 
+const PICTURE = /\b(?:images?|img|pictures?|photos?|thumbnails?)\b/;
+const PICTURE_LINK = /\.(?:jpe?g|png|gif|webp|svg|bmp|avif|tiff?)\b|\b(?:images?|img|photos?|pictures?|pics?|thumb\w*|media|cdn)\b/i;
 const NUMBERED = /^Column \d+$/;
 const SIGN = /^\s*(?:x|[^\p{L}\p{N}\s]{1,3})\s*$/iu;
 
@@ -162,6 +164,10 @@ export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, ta
   // "Price | x | Quantity | = | Total": the sign is there for the eye.
   if (profile && !column.required && profile.distinct === 1 && NUMBERED.test(profile.label) && SIGN.test(profile.values[0] ?? '')) {
     return { op: 'skip', confidence: 0, status: 'review', why: `The column "${profile.label}" has no name and holds only the sign "${profile.values[0]!.trim()}".` };
+  }
+  // The page of a product is no picture of it.
+  if (profile && !column.required && field.op === 'text' && PICTURE.test(normalizeName(`${column.name} ${column.description ?? ''}`)) && !PICTURE.test(normalizeName(profile.label)) && profile.looks.includes('web addresses') && !profile.values.some(value => PICTURE_LINK.test(value))) {
+    return { op: 'skip', confidence: 0, status: 'review', why: `The column "${profile.label}" holds web addresses, but none of them looks like a picture.` };
   }
   if (field.op === 'sum') {
     const { sources } = field;

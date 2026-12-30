@@ -4,7 +4,7 @@
 import { AdapterError } from './errors.js';
 import type { Cell, Row, Table } from './types.js';
 import { isBlank, readNumber, toText } from './ops.js';
-import { readsLikeColumnName } from './names.js';
+import { normalizeName, readsLikeColumnName } from './names.js';
 
 export interface RawTable {
   heading?: string | null;
@@ -421,6 +421,8 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
   const faces = raw.faces && data.map(line => raw.faces![line.rawIndex]!);
   const summaries = markSummaries(rows, faces);
   if (summaries) notes.push(`${summaries} rows look like section labels or totals and not records, so they are set aside.`);
+  const pictures = markPictures(rows, columns);
+  if (pictures) notes.push(`${pictures === 1 ? '1 row holds' : `${pictures} rows hold`} only another picture of the product above, so ${pictures === 1 ? 'it is' : 'they are'} set aside.`);
 
   const cycle = new Set(header.at(-1)?.cells.map(text).filter(Boolean)).size;
   const names = header.at(-1)?.cells.map(text).filter(Boolean) ?? [];
@@ -471,6 +473,8 @@ const TOTAL_START = /^(?:(?:grand|report|page|section)\s+)?(?:sub-?\s?)?totals?\
 
 const LONGEST_LONE_NAME = 60;
 const NOTE_LENGTH = 40;
+const LONE_VALUE = 'The row holds only one value, so it looks like a section label and not a record';
+const LONE_WITH_ZEROS = 'The row holds only one value and zeros, and it has the format of a section label and not of a record';
 const TITLE_WITH_NOTE = 'The row has the format of a section label and not of a record';
 const TITLE_WITH_SUM = 'The row holds the sum of the rows below it, so it looks like a section label and not a record';
 
@@ -498,6 +502,8 @@ function labelShape(cells: Cell[]): string | null {
   const at = cells.flatMap((cell, column) => isBlank(cell) ? [] : [column]);
   return at.length > 1 && !isValue(cells[at[0]!]) && at.slice(1).every(column => typeof cells[column] === 'number' || NUMERIC.test(text(cells[column]))) ? at.join() : null;
 }
+
+const isZero = (cell: Cell): boolean => cell === 0 || /^0(?:[.,]0+)?$/.test(text(cell));
 
 function amountOf(cell: Cell | undefined): number {
   if (isBlank(cell)) return 0;
@@ -545,7 +551,9 @@ function titlesWithSum(rows: Row[], filled: number[], typical: number): Set<numb
 function markSummaries(rows: Row[], faces?: string[]): number {
   if (rows.length < 2) return 0;
   const filled = rows.map(row => countFilled(row.cells));
-  const face = faceRoles(rows, filled, faces);
+  // A formula that was copied over the whole sheet gives 0 beside a title.
+  const solid = faces ? rows.map((row, index) => row.cells.filter(cell => !isBlank(cell) && !isZero(cell)).length || filled[index]!) : filled;
+  const face = faceRoles(rows, solid, faces);
   const typical = [...filled].sort((a, b) => a - b)[Math.floor(rows.length * 0.75)]!;
   const lastFull = filled.findLastIndex(count => count > 1);
   // If nearly every record has a number, a row without one is a title.
@@ -565,11 +573,36 @@ function markSummaries(rows: Row[], faces?: string[]): number {
     const named = loneNames && filled[index] === 1 && (role === 'record' || role === 'plain') && index > 0 && !rows[index - 1]!.problem && !isBlank(row.cells[0]) && first.length <= LONGEST_LONE_NAME && index < lastFull;
     if (!summary && !titled && !(filled[index] === 1 && typical >= 3 && !named)) return;
     row.problem = summary ? 'The row looks like a subtotal or a total and not a record'
-      : filled[index] === 1 ? 'The row holds only one value, so it looks like a section label and not a record' : TITLE_WITH_NOTE;
+      : filled[index] === 1 ? LONE_VALUE : TITLE_WITH_NOTE;
+    marked += 1;
+  });
+  const lone = new Set(rows.flatMap(row => row.problem === LONE_VALUE ? [row.cells.findIndex(cell => !isBlank(cell))] : []));
+  if (faces && typical >= 3) rows.forEach((row, index) => {
+    if (row.problem || solid[index] !== 1 || filled[index] === 1 || filled[index]! > typical / 2 || face(index) !== 'title') return;
+    const column = row.cells.findIndex(cell => !isBlank(cell) && !isZero(cell));
+    if (!lone.has(column) || !/\p{L}/u.test(text(row.cells[column]))) return;
+    row.problem = LONE_WITH_ZEROS;
     marked += 1;
   });
   for (const index of titlesWithSum(rows, filled, typical)) { rows[index]!.problem = TITLE_WITH_SUM; marked += 1; }
   return marked;
+}
+
+const PICTURE = /\b(?:images?|img|pictures?|photos?|thumbnails?)\b/;
+const isLink = (value: string): boolean => /^(?:https?:)?\/\/\S+$/i.test(value) || /^\S+\.(?:jpe?g|png|gif|webp|svg|avif)$/i.test(value);
+
+/** The export of a shop repeats the key of a product for each further picture. Such a row holds no record. */
+function markPictures(rows: Row[], columns: string[]): number {
+  const pictures = new Set(columns.flatMap((name, index) => index && PICTURE.test(normalizeName(name)) ? [index] : []));
+  const links = [...pictures].filter(column => { const values = rows.map(row => text(row.cells[column])).filter(Boolean); return values.length > 0 && values.filter(isLink).length >= values.length * 0.8; });
+  if (!links.length) return 0;
+  const found = rows.filter((row, index) => index > 0 && !row.problem && !isBlank(row.cells[0]) && text(row.cells[0]) === text(rows[index - 1]!.cells[0])
+    && links.some(column => !isBlank(row.cells[column])) && row.cells.every((cell, column) => !column || isBlank(cell) || pictures.has(column)));
+  // A list of pictures has no other columns.
+  const extra = new Set(found), others = rows.filter(row => !row.problem && !extra.has(row));
+  if (columns.filter((_, column) => column && !pictures.has(column) && others.filter(row => !isBlank(row.cells[column])).length * 2 >= others.length).length < 3) return 0;
+  for (const row of found) row.problem = 'The row holds only another picture of the product above, so it is not a record';
+  return found.length;
 }
 
 const CONTINUED = /\s?[([]\s?(?:continued|cont['’]?d|cont)\.?\s?[)\]]|(?:\s?-)?\s(?:continued|cont['’]?d|cont\.)$/gi;
@@ -592,6 +625,29 @@ function sharedLabel(sections: (string | null)[]): string | null {
 }
 
 /**
+ * "Code | Description | Price" with the section titles in the column "Description". Gives that column if a record follows each
+ * of the lone texts, and if they are bold, stand after a blank row or have other capitals than the records. Otherwise 0.
+ */
+function titleColumn(rows: Row[], faces?: string[]): number {
+  const last = rows.findLastIndex(row => !row.problem), groups = new Map<number, number[]>();
+  rows.forEach((row, index) => {
+    if ((row.problem !== LONE_VALUE && row.problem !== LONE_WITH_ZEROS) || index > last || !index) return;
+    const column = row.cells.findIndex(cell => !isBlank(cell) && !isZero(cell)), group = groups.get(column);
+    if (group) group.push(index); else groups.set(column, [index]);
+  });
+  const [column, lone] = [...groups].sort((a, b) => b[1].length - a[1].length)[0] ?? [0, []];
+  if (!column || lone.length < 2 || (groups.get(0)?.length ?? 0) > 1) return 0;
+  const records = rows.flatMap((row, index) => row.problem ? [] : [index]), alone = new Set(lone);
+  const share = (indexes: number[], test: (index: number) => boolean): number => indexes.filter(test).length / (indexes.length || 1);
+  const value = (index: number): string => text(rows[index]!.cells[column]);
+  if (share(records, index => /\p{L}/u.test(value(index))) < 0.8 || share(lone, index => !rows[index + 1]!.problem || alone.has(index + 1)) < 0.9) return 0;
+  const differs = (test: (index: number) => boolean): boolean => share(lone, test) >= 0.8 && share(records, test) <= 0.3;
+  const inCapitals = (index: number): boolean => /^[^\p{L}]*\p{Lu}{2,}(?!\p{Ll})/u.test(value(index));
+  const afterBlank = (index: number): boolean => index > 0 && rows[index]!.page === rows[index - 1]!.page && rows[index]!.row - rows[index - 1]!.row > 1;
+  return (faces && differs(index => faces[index]!.startsWith('b'))) || differs(afterBlank) || Math.abs(share(lone, inCapitals) - share(records, inCapitals)) >= 0.7 ? column : 0;
+}
+
+/**
  * The section title above each row, or null if the table has fewer than two sections. A long text that is
  * not a title ends the section above it, because the rows below it can belong to another one. A row with
  * a reason in `problems` is still a record, but a person must look at it.
@@ -602,9 +658,10 @@ function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: L
   const summed = rows.filter(row => row.problem === TITLE_WITH_SUM), nameColumn = summed.length ? summed[0]!.cells.findIndex(cell => !isBlank(cell)) : 0;
   const isUpper = (value: string): boolean => value === value.toUpperCase() && value !== value.toLowerCase();
   const inCapitals = summed.length > 0 && summed.every(row => isUpper(text(row.cells[nameColumn])));
+  const lead = summed.length ? 0 : titleColumn(rows, faces);
   const labelText = (row: Row): string | null => {
-    if (!row.problem || (isBlank(row.cells[0]) && !summed.length)) return null;
-    const filled = row.cells.filter(cell => !isBlank(cell));
+    if (!row.problem || (isBlank(row.cells[lead]) && !summed.length)) return null;
+    const filled = row.cells.filter(cell => !isBlank(cell) && (row.problem !== LONE_WITH_ZEROS || !isZero(cell)));
     if (row.problem === TITLE_WITH_SUM) return text(filled[0]);
     if (summed.length) {
       const alone = text(row.cells[nameColumn]);
@@ -619,7 +676,7 @@ function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: L
     if (filled.length !== 1 && !pair && row.problem !== TITLE_WITH_NOTE) return null;
     const value = (row.problem === TITLE_WITH_NOTE ? filled.slice(0, 1) : filled).map(text).join(' ').replace(/\s?:$/, '');
     // A notice between two rows is not a title.
-    return TOTAL_START.test(value) || value.startsWith('*') ? null : value;
+    return TOTAL_START.test(value) || value.startsWith('*') || isLink(value) ? null : value;
   };
   const isProse = (value: string): boolean => value.length > LONGEST_TITLE && SENTENCE.test(value);
   // "Part No. 108 ..." and "Part No. 110 ..." are titles, so "Part No. 109 ..." with a sentence is one too.

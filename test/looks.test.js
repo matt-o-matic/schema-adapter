@@ -92,7 +92,10 @@ test('an answer that the values do not support is changed or goes to a person', 
   assert.deepEqual([fields.quantity.status, fields.unit_price.status, fields.supplier_part_number.status], ['review', 'review', 'review']);
   assert.equal(fields.supplier_part_number.source, 'Order');
   assert.match(fields.quantity.why, /numbers of the rows/);
-  assert.match(fields.unit_price.why, /totals/);
+  assert.equal(fields.unit_price.source, 'Cost');
+  // Without a column for one piece the total stays, with a note.
+  const total = { ...list, columns: list.columns.map(name => name === 'Cost' ? 'Factor' : name) };
+  assert.match((await suggestMapping({ schema: parts, table: total, provider: fake([answer('quantity', 'c2'), answer('unit_price', 'c4')]) })).fields.unit_price.why, /totals/);
   const right = await suggestMapping({ schema: parts, table: list, provider: fake([answer('quantity', 'c2'), answer('unit_price', 'c3'), answer('supplier_part_number', 'c6'), answer('package', 'c5')]) });
   assert.deepEqual([right.fields.quantity.status, right.fields.unit_price.source, right.fields.package.source, right.fields.supplier_part_number.source], ['ok', 'Cost', 'Part', 'Order']);
 });
