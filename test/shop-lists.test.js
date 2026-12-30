@@ -97,3 +97,15 @@ test('a row of groups above different names is a title', () => {
   // A name of its own in the first row stays a name.
   assert.equal(sheet([['Item', 'Size', null, 'Box', null], [null, 'Width', 'Height', 'Price', 'Quantity'], ['Alder', 2.5, 10, 4.5, 20], ['Birch', 3.5, 10, 5.5, 20]]).columns[0], 'Item');
 });
+
+test('a product that is two times in a shop export gives its name to its variants', async () => {
+  const schema = { name: 'goods', columns: [{ name: 'name', type: 'string', required: true }, { name: 'sku', type: 'string' }, { name: 'price', type: 'number' }] };
+  const name = async second => (await suggestMapping({ schema, table: table(['Handle', 'Title', 'Variant SKU', 'Variant Price'], [
+    ['crew-tee', 'Crew tee', 'T-S', 20], ['crew-tee', null, 'T-M', 20], ['crew-tee', second, 'T-S', 40], ['crew-tee', null, 'T-M', 40], ['leather-belt', 'Leather belt', 'B-32', 30], ['leather-belt', null, 'B-34', 30]]),
+    provider: says(answer('name', 'c2'), answer('sku', 'c3'), answer('price', 'c4')) })).fields.name;
+  const twice = await name('Crew tee');
+  assert.deepEqual([twice.fillDown, twice.status], [true, 'review']);
+  // Another name under the same key: the key does not tell the products apart.
+  const mixed = await name('Night cap');
+  assert.deepEqual([mixed.source, mixed.fillDown], ['Title', undefined]);
+});

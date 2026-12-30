@@ -113,10 +113,13 @@ function sameGroup(table: Table, profile: ColumnProfile, profiles: ColumnProfile
     if (item === profile || item.label === table.sectionColumn || item.blank || item.distinct > profile.filled || item.distinct < 2) continue;
     // A size or an amount can come again by chance.
     if (item.shares.date >= 0.5 || (!CODE_LABEL.test(normalizeName(item.label)) && (item.shares.number >= 0.5 || SIZE_NAME.test(normalizeName(item.label)) || item.values.some(value => SIZE.test(value.trim()))))) continue;
-    let key: string | null = null, rows = 0, starts = 0, repeats = 0, fits = true;
+    let key: string | null = null, last = '', rows = 0, starts = 0, repeats = 0, fits = true;
     for (const cells of records) {
-      const own = toText(cells[item.index] ?? null).trim();
-      if (isBlank(cells[profile.index] ?? null)) { rows += 1; if (own !== key) { fits = false; break; } } else if (own === key) repeats += 1; else starts += 1;
+      const own = toText(cells[item.index] ?? null).trim(), name = toText(cells[profile.index] ?? null).trim();
+      if (!name) { rows += 1; if (own !== key) { fits = false; break; } }
+      // A product that is in the list two times has its key and its name again.
+      else if (own !== key) starts += 1; else if (name !== last) repeats += 1;
+      if (name) last = name;
       key = own;
     }
     if (fits && rows >= 2 && starts >= 2 && repeats <= starts * 0.1) return { rows, column: item.label, sure: priced >= rows * 0.9 };
