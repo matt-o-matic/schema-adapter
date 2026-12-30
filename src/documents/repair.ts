@@ -3,7 +3,7 @@
 // document, the form of the number, or the same value in another place. All labels and columns are checked after that.
 import { amountsIn, conceptOf, datesIn, labelIn, plainNumber } from './labels.js';
 import type { Header } from './labels.js';
-import { distance, hasExtraLetter, looksSame, once, withLetters } from './lookalike.js';
+import { distance, hasExtraLetter, isDateWithoutSlashes, looksSame, once, withLetters } from './lookalike.js';
 import { normalizeName } from '../names.js';
 import { tableHeader } from './table-header.js';
 import type { ChildSchema, SchemaColumn, TableSchema } from '../types.js';
@@ -14,6 +14,8 @@ import type { CitedRow, RawRecord } from './verify.js';
 export interface Known {
   /** Names of companies that OCR read in the same way as the model. */
   names: ReadonlySet<string>;
+  /** Names of items that passed the checks in any record of the file, in small letters. */
+  items?: ReadonlySet<string>;
   /** The number of the document in the answers of the split stage, by its form without spaces. */
   numbers: ReadonlyMap<string, string>;
   /** The forms of the numbers of this vendor on other documents, such as "I999999". */
@@ -25,6 +27,18 @@ const squash = (text: string): string => text.replace(/\s+/g, ' ').trim();
 export interface Repaired { raw: RawRecord; lines: Line[]; /** The number of the document, if OCR misread a letter in it. */ number?: string }
 export const compact = (text: string): string => text.replace(/^#\s*/, '').replace(/\s+/g, '').toUpperCase();
 interface Token { segment: number; start: number; end: number; text: string }
+/** True if the texts differ only where the first one has one or two digits and OCR read letters: "38 x 89" and "ic x 89". */
+const isLetterForDigit = (wanted: string, ocr: string): boolean => {
+  if (wanted.length !== ocr.length) return false;
+  const other = [...wanted].flatMap((sign, at) => sign === ocr[at] ? [] : [[sign, ocr[at]!] as const]);
+  return other.length > 0 && other.length <= 2 && other.every(([sign, read]) => /\d/.test(sign) && /\p{L}/u.test(read));
+};
+/** True for "Ad4 letterheads" as "A4 letterheads": one letter too many beside a digit. */
+const hasLetterTooMany = (wanted: string, ocr: string): boolean => {
+  if (ocr.length !== wanted.length + 1) return false;
+  const at = [...ocr].findIndex((sign, index) => sign !== wanted[index]);
+  return /\p{L}/u.test(ocr[at]!) && /\d/.test(`${ocr[at - 1] ?? ''}${ocr[at + 1] ?? ''}`) && ocr.slice(at + 1) === wanted.slice(at);
+};
 const digitsOf = (text: string): string => text.replace(/\D/g, '');
 /** The letters and digits of a text. */
 const signs = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -129,7 +143,7 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     for (const column of child.columns.filter(item => !isNumeric(item))) {
       const value = row.cells[column.name];
       if (!value || out[index]!.segments.some(({ text }) => text.toLowerCase().includes(squash(value).toLowerCase()))) continue;
-      if (!repairText(value, [index])) repairWrapped(squash(value), index);
+      if (!repairText(value, [index]) && !repairKnown(squash(value), index)) repairWrapped(squash(value), index);
     }
     const read = () => child.columns.filter(isNumeric).flatMap(column => {
       const text = row.cells[column.name];
@@ -147,6 +161,9 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
       cells = read();
       if (multiplies()) changed = true; else { row.cells[spot] = before; cells = read(); }
     }
+    // Dirt in front of the price: "1 | -192.05 | 192.05". The count and the amount have no sign, so the price has none.
+    const dashed = out[index]!.segments.flatMap(({ text }, segment) => amountsIn(text).filter(item => item.negative).map(() => ({ text, segment }))), price = by('price');
+    if (dashed.length === 1 && price && price.value > 0 && multiplies() && by('amount')!.value > 0 && dashed[0]!.text.replace(/^\s*[-−–]\s*/, '') === price.text) change(index, dashed[0]!.segment, 0, dashed[0]!.text.length, price.text);
     // The amount is the last number of the line, and the price can be the same number.
     const numbers = tokens(index).filter(({ text }) => /\d/.test(text));
     const alone = by('price')?.text === by('amount')?.text ? numbers.findIndex(({ text }) => amountsIn(text)[0]?.number === amountsIn(by('amount')?.text ?? '')[0]?.number) : -1;
@@ -195,6 +212,28 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     for (const index of within) for (const [segment, { text }] of out[index]!.segments.entries()) {
       const place = similarPart(wanted, text);
       if (place) { change(index, segment, place.start, place.end, wanted); return true; }
+    }
+    return false;
+  }
+
+  /** The name of an item that OCR read well in another row of the file: "Ad letterheads, 120gsm" is "A4 letterheads, 120gsm" there. Only a digit that OCR read as a letter counts, because two digits can be two items. */
+  function repairKnown(value: string, index: number): boolean {
+    if (value.length < 8 || !known.items?.has(value.toLowerCase())) return false;
+    const goal = value.toLowerCase();
+    for (const [segment, { text }] of out[index]!.segments.entries()) for (const start of new Set([0, /^\W*\d[\d.,]*\s+/.exec(text)?.[0].length ?? 0])) {
+      const own = text.slice(start).trimEnd().toLowerCase();
+      if (!isLetterForDigit(goal, own) && !hasLetterTooMany(goal, own)) continue;
+      change(index, segment, start, start + own.length, value);
+      return true;
+    }
+    // A word that OCR lost leaves a wide space: "Drainage | with CCTV report" for "Drainage survey with CCTV report".
+    const words = goal.split(' ');
+    for (const [segment, { text }] of out[index]!.segments.entries()) {
+      const [front, back] = [squash(text).toLowerCase(), squash(out[index]!.segments[segment + 1]?.text ?? '').toLowerCase()];
+      const lost = front.split(' ').length;
+      if (words.length < 4 || !/^\p{L}{3,}$/u.test(words[lost] ?? '') || front !== words.slice(0, lost).join(' ') || back !== words.slice(lost + 1).join(' ')) continue;
+      change(index, segment, 0, text.length, value.split(' ').slice(0, lost + 1).join(' '));
+      return true;
     }
     return false;
   }
@@ -305,16 +344,20 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     const names = [column.name, ...(column.aliases ?? [])];
     const code = column.type === 'string' && /number|\bno\b|\bid\b|code|\bpo\b|ref|#/.test(normalizeName(column.name)) ? conceptOf(names, 'code') : null;
     // OCR can read a number in two ways on two pages, so a number that is printed is compared too.
-    if (!code && out.some(line => line.segments.some(segment => segment.text.includes(text!)))) continue;
-    if (column.type === 'date' || column.type === 'datetime') {
+    const dated = column.type === 'date' || column.type === 'datetime';
+    // A date in the rows does not show that OCR read the same date at the top of the page: "2210912025".
+    const thin = dated && out.some(line => line.fromImage && line.segments.some(segment => segment.text.split(/\s+/).some(word => isDateWithoutSlashes(text!, word))));
+    if (!code && !thin && out.some(line => line.segments.some(segment => segment.text.includes(text!)))) continue;
+    if (dated) {
       // A date has digits in known places, so a letter there is a misread digit. A misread letter in the name of a month changes nothing.
       const [date] = datesIn(text);
       if (!date) continue;
       const words = text.split(/\s+/);
       for (const [index, line] of out.entries()) for (const [segment, { text: own }] of line.segments.entries()) {
         const have = [...own.matchAll(/\S+/g)];
-        const at = have.findIndex((_, from) => from + words.length <= have.length && words.every((word, offset) => { const other = have[from + offset]![0]; return word === other || looksSame(word, other) || (/^\p{L}{4,}\W?$/u.test(word) && /^\p{L}+\W?$/u.test(other) && distance(word.toLowerCase(), other.toLowerCase(), 2) <= 1) || word.replace(/\W+$/, '') === other.replace(/\W+$/, ''); }));
-        if (at >= 0) change(index, segment, have[at]!.index, have[at + words.length - 1]!.index + have[at + words.length - 1]![0].length, text);
+        const at = have.findIndex((_, from) => from + words.length <= have.length && words.every((word, offset) => { const other = have[from + offset]![0]; return word === other || looksSame(word, other) || isDateWithoutSlashes(word, other) || (/^\p{L}{4,}\W?$/u.test(word) && /^\p{L}+\W?$/u.test(other) && distance(word.toLowerCase(), other.toLowerCase(), 2) <= 1) || word.replace(/\W+$/, '') === other.replace(/\W+$/, ''); }));
+        const [first, last] = [have[at], have[at + words.length - 1]];
+        if (first && last && own.slice(first.index, last.index + last[0].length) !== text) change(index, segment, first.index, last.index + last[0].length, text);
       }
       continue;
     }

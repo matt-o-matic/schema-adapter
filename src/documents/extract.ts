@@ -12,7 +12,7 @@ import { confirmValues } from './confirm.js';
 import { compareReadings } from './agreement.js';
 import { conceptOf, readAmounts } from './labels.js';
 import { readPages, type Line, type Page } from './pages.js';
-import { isAddress } from './parties.js';
+import { isPlace } from './parties.js';
 import { withChargeRows } from './repair.js';
 import { lookAgain, useUsualSpelling, type Reading } from './second-look.js';
 import { clearTerms, dateOrders } from './settle.js';
@@ -159,7 +159,7 @@ function isInvoice(schema: TableSchema, { raw, lines }: Reading): boolean {
   // A shop prints "Customer: CASH" for everybody.
   if (!customer || /^\W*(?:cash|walk[\s-]?in|guest|counter|customer)\b/i.test(customer)) return false;
   if (answer(names => conceptOf(names, 'date') === 'due' || conceptOf(names, 'code') === 'order' || names.some(name => /\bterms\b/.test(normalizeName(name))))) return true;
-  return lines.some((line, index) => line.segments.some(({ text, x0, x1 }) => text.toLowerCase().includes(customer.toLowerCase()) && lines.slice(index + 1, index + 4).some(below => below.page === line.page && below.segments.some(cell => cell.x0 < x1 && cell.x1 > x0 && isAddress(cell.text)))));
+  return lines.some((line, index) => line.segments.some(({ text, x0, x1 }) => text.toLowerCase().includes(customer.toLowerCase()) && lines.slice(index + 1, index + 4).some(below => below.page === line.page && below.segments.some(cell => cell.x0 < x1 && cell.x1 > x0 && isPlace(cell.text)))));
 }
 
 /** Two scans of one document can differ in a digit that OCR misread. They are copies if the model read the same values in both. Returns the first page of the other copy. */
@@ -264,7 +264,7 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
         clearTerms(schema, checked, within);
         return checked;
       };
-      const values = readAmounts(lines, () => withChargeRows(schema, withPrintedNames(schema, withoutContacts(schema, raw), lines), lines));
+      const values = readAmounts(lines, () => withChargeRows(schema, withPrintedNames(schema, withoutContacts(schema, raw, lines), lines), lines));
       found[index] = { record, raw: values, numbers, lines, check, checked: check(assume, lines, values) };
     } catch (error) {
       if (!(error instanceof AdapterError) || error.code === 'ABORTED') throw error;

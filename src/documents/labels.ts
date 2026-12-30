@@ -412,6 +412,9 @@ export function possibleDate(spaced: string): boolean {
 const WHOLE = /^[1-9]\d{0,2}(?:[.,]\d{3})+$/;
 /** True while the amounts of a document without cents are read. */
 let whole = false;
+/** True while a document from India or a neighbor is read. There, "3,60,265.79" is 360265.79. */
+let lakhs = false;
+const INDIAN = /₹|৳|\b(?:INR|PKR|BDT|NPR|LKR|GSTIN|CGST|SGST|IGST|lakhs?|lacs?|crores?|rupees?|paise|taka)\b|\bRs\b/i;
 export const readsWhole = (): boolean => whole;
 /**
  * Runs the checks of one document. "45.000" is an amount in a document that prints no cents, and a
@@ -419,9 +422,10 @@ export const readsWhole = (): boolean => whole;
  */
 export function readAmounts<T>(lines: Line[], run: () => T): T {
   return remembering(() => {
-    const before = whole;
+    const before = [whole, lakhs] as const;
     whole = wholeAmounts(lines) !== null;
-    try { return run(); } finally { whole = before; }
+    lakhs = lines.some(({ text }) => INDIAN.test(text));
+    try { return run(); } finally { [whole, lakhs] = before; }
   });
 }
 
@@ -515,6 +519,7 @@ export function plainNumber(number: string, mark: '.' | ',' | 'mixed' | null): s
   const text = number.replace(/[ '’\u00a0]/g, '').replace(/^(?=[.,])/, '0'); // ".05"
   if (/^\d+$/.test(text)) return text;
   if (whole && WHOLE.test(text)) return text.replace(/[.,]/g, '');
+  if (lakhs && /^\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?$/.test(text)) return text.replace(/,/g, '');
   const own = POINT.test(text) ? '.' : COMMA.test(text) ? ',' : mark;
   if (own !== '.' && own !== ',') return null;
   if (mark && mark !== 'mixed' && own !== mark) return null;
@@ -551,6 +556,8 @@ const OTHER_DATE = /\b(?:print\w*|report\w*|run|start\w*|begin\w*|end\w*|effecti
 /** "REG CASHIER 09-16-2015" and "Served by: Anna 2/4/2017" are the date of a sale. */
 const SALE = /\b(?:cashier|served\s?by|server|clerk|operator|register|reg|pos|till|slip|rcpt|receipt|invoice|rechnung|bill|memo|trans(?:action)?)(?!\p{L})/iu;
 const LAST_WEEKDAY = new RegExp(`(?<!\\p{L})(?:${WEEKDAY})[^\\p{L}\\d]*$`, 'iu');
+/** The day of the week in front of a date belongs to it. Behind a time, as in "19:13 Thursday", the words are not only the day. */
+export const withoutWeekday = (text: string): string => { const rest = text.replace(LAST_WEEKDAY, ''); return /\d/.test(rest) ? text : rest; };
 /** True for "Printed:" or "Start" directly in front of a date that has no label, or in the cell `beside` it. */
 /** Words of a date that is not the date of the sale: when something ends, when it is delivered, or when a law was made. */
 const NOT_SALE = /(?<!\p{L})(?:exp?i?r\w*|exp|valid\w*|due|venc\w*|valab\w*|g[uü]ltig\w*|ablauf|fecha\s+l[ií]mite|best\s+before|use\s+by|birth\w*|dob|born|appoint\w*|meeting|event|session|concert|flight|reserv\w*|book(?:ed|ing)|deliver\w*|ship\w*|dispatch\w*|schedul\w*|request\w*|requir\w*|renew\w*|install\w*|warrant\w*|guarant\w*|member\w*|since|until|through|thru|till|before|by|ends?|ending|offers?|promo\w*|return\w*|effective|next|last|previous|prior|period|report|updat\w*|revis\w*|version|law|act|decreto|lei|licen[cs]\w*|certif\w*|program\w*|regist\w*|mfg|manufact\w*|arriv\w*|depart\w*|travel\w*|signed|approv\w*|started|win\w*|draw\w*|survey|starts?|partir|desde|disp\w*|availab\w*|hasta|jusqu\w*|at[eé]|fino|dal|ab|bis|tot|hingga|sehingga)(?!\p{Ll})/iu;
@@ -606,7 +613,8 @@ const DISCOUNT_DATE = /\d\s*%|\bdiscounts?\b|\bsave\b|\boff\b/i;
 export function labelAt(lines: Line[], index: number, segment: number, start: number, kind: Kind, nameOnly = false): LabelAt | null {
   const { segments, page } = lines[index]!;
   const own = segments[segment]!;
-  const before = own.text.slice(0, start);
+  // "Wed 16 Jul 2025": the day of the week belongs to the date.
+  const before = kind === 'date' ? withoutWeekday(own.text.slice(0, start)) : own.text.slice(0, start);
   const found = (at: number, cell: number, text: string, label: Label, between: string): LabelAt => {
     let concept = label.concept;
     if (kind === 'code' && ['invoice', 'document', 'quote', 'receipt'].includes(concept) && isReference(lines, at, cell, label.start, index)) concept = 'original';
@@ -614,7 +622,9 @@ export function labelAt(lines: Line[], index: number, segment: number, start: nu
       concept = dateLabel(`${text} ${between}`, label);
       // "Printed: Date: 2026-02-03", also with "Printed:" in the cell beside or above it.
       const front = text.slice(0, label.start);
-      const near = /\p{L}/u.test(front) ? [front] : [lines[at]!.segments[cell - 1]?.text ?? '', ...(at === index || lines[at]!.segments.length === 1 ? cellsAt(lines, at - 1, lines[at]!.segments[cell]!, page) : [])];
+      // "Tax Point | Invoice Date" above two dates: the first header has its own date.
+      const beside = lines[at]!.segments[cell - 1], ownDate = at !== index && beside !== undefined && cellsAt(lines, index, beside, page).some(item => datesIn(item).length > 0);
+      const near = /\p{L}/u.test(front) ? [front] : [ownDate ? '' : beside?.text ?? '', ...(at === index || lines[at]!.segments.length === 1 ? cellsAt(lines, at - 1, lines[at]!.segments[cell]!, page) : [])];
       if (['date', 'issue', 'due'].includes(concept) && near.some(item => DATE_CELL.test(item) && !isOrderType(lines, index, item))) concept = 'another';
       // "Pay by 2026-02-03 for a discount" is not the date when the invoice is due. A tax rate on the line is no discount.
       const later = segments.slice(segment + 1).map(item => item.text).join('  ').replace(/\b(?:tax|vat|gst|hst)\b[^%]{0,12}%/gi, ' ');
@@ -632,6 +642,8 @@ export function labelAt(lines: Line[], index: number, segment: number, start: nu
     // A value of the same kind between them takes the label.
     if ((kind === 'date' && datesIn(text).length) || (kind === 'money' && amountsIn(text).some(amount => amount.money))) break;
     const label = labelIn(text, kind);
+    // "18 Dock Street" beside a number is an address, and not the number of a dock.
+    if (label?.concept === 'place' && /^\W*\p{L}/u.test(text.slice(label.end))) continue;
     if (label && (kind !== 'code' || !/\p{N}/u.test(text.slice(label.end))) && kind !== 'party') {
       const at = found(index, i, text, label, skipped);
       // "Bill of lading no." is not the label of a bill.
@@ -646,6 +658,8 @@ export function labelAt(lines: Line[], index: number, segment: number, start: nu
     const line = lines[up]!;
     if (line.page !== page) break;
     let above = line.segments.filter(item => item.x0 < own.x1 && item.x1 > own.x0);
+    // OCR reads dirt beside a label as a sign or a letter: "Sold To | *".
+    if (line.fromImage && above.length > 1) { const clear = above.filter(({ text }) => !text.trim() || !/^[^\p{L}\p{N}\p{Sc}#]*\p{L}?[^\p{L}\p{N}\p{Sc}#]*$/u.test(text)); if (clear.length) above = clear; }
     // "USD | 45.00" under "Currency | Total" is one amount under two headers.
     if (kind === 'money' && above.length > 1) above = above.filter(item => !CURRENCY_HEADER.test(item.text));
     if (above.length !== 1) { if (above.length > 1) break; continue; }
@@ -745,7 +759,11 @@ export function codeSpots(lines: Line[], concepts: string[]): Spot[] {
   return found;
 }
 
-/** "Page 2 of 3", "2/3" after the word page, or "Page 2". */
+const OF = String.raw`(?:of|von|van|sur|de|di|af|av|\/)`;
+const PAGE = new RegExp(String.raw`(?<!\p{L})(?:page|pg|seite|p[aá]gina|p[aá]g|strona)\.?\s*(?:no\b\.?|number|#)?\s*:?\s*(\d{1,3})(?:\s*${OF}\s*(\d{1,3}))?(?![\d.,])`, 'iu');
+/** "Sheet 4" can be a drawing, and "Side 2" a part of a record, so these need the word "of". The count can be lost on a scan. */
+const SHEET = new RegExp(String.raw`(?<!\p{L})(?:sheet|side|sida|blatt|blad|feuille|folio|hoja)\s*(?:no\b\.?|number|#)?\s*:?\s*(\d{1,3})\s*(?:${OF}\s*(\d{1,3})(?![\d.,])|of\b)`, 'iu');
+/** "Page 2 of 3", "2/3" after the word page, "Sheet 2 of 3", or "Page 2". */
 export function pageOf(text: string): { n: number; of: number | null } | null {
   const position = printedPage(text);
   return !position || position.n < 1 || (position.of !== null && position.n > position.of) ? null : position;
@@ -756,6 +774,6 @@ export function isMisreadPage(text: string, wanted: { n: number; of: number }): 
   return printed !== null && printed.of === wanted.of && printed.n > wanted.of && wanted.n <= wanted.of && String(printed.n).includes(String(wanted.n));
 }
 function printedPage(text: string): { n: number; of: number | null } | null {
-  const match = /\bpage\s*:?\s*(\d{1,3})(?:\s*(?:of|\/)\s*(\d{1,3}))?(?![\d.,])/i.exec(text) ?? /^\s*(\d{1,3})\s+of\s+(\d{1,3})\s*$/i.exec(text);
+  const match = PAGE.exec(text) ?? SHEET.exec(text) ?? /^\s*(\d{1,3})\s+of\s+(\d{1,3})\s*$/i.exec(text);
   return match && { n: Number(match[1]), of: match[2] ? Number(match[2]) : null };
 }

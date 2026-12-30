@@ -77,9 +77,11 @@ export async function lookAgain(schema: TableSchema, found: (Reading | null)[], 
   const formsOf = formsOfVendors(schema, found);
   for (const item of found) if (item?.lines.some(line => line.fromImage)) askForLetters(item, numbered.map(({ name }) => name), formsOf(item), assume);
   const open = found.filter((item): item is Reading => Boolean(item?.checked.review.length) && item!.lines.some(line => line.fromImage));
+  // The names of items that passed the checks in any record.
+  const items = new Set(open.length ? found.flatMap(item => Object.values(item?.checked.children ?? {}).flatMap(rows => rows.flatMap(row => Object.values(row).filter(value => typeof value === 'string').map(value => value.toLowerCase())))) : []);
   const attempt = (item: Reading, lines: Line[]): void => {
     if (!item.checked.review.length) return;
-    const known: Known = { names, numbers: said(item), forms: formsOf(item) };
+    const known: Known = { names, items, numbers: said(item), forms: formsOf(item) };
     const repaired = readAmounts(lines, () => repairLines(schema, item.raw, lines, known));
     for (const { raw, lines: within, number } of [...(lines === item.lines ? [] : [{ raw: item.raw, lines, number: item.number }]), ...(repaired ? [repaired] : [])]) {
       const checked = item.check(assume, within, raw, number);

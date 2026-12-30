@@ -2,7 +2,7 @@
 // not show the first answer. Two equal answers show what an unknown label means, or which word OCR misread. The lines get the
 // known label or the correct word, and then all checks run again: the other amounts, the columns and the sums must still agree.
 import { distance, looksSame, withLetters } from './lookalike.js';
-import { amountsIn, codeSpots, conceptOf, datesIn, labelIn, remembering, type Kind } from './labels.js';
+import { amountsIn, codeSpots, conceptOf, datesIn, labelIn, remembering, withoutWeekday, type Kind } from './labels.js';
 import { throwIfAborted } from '../errors.js';
 import { normalizeName } from '../names.js';
 import type { ModelProvider, ModelResponse, SchemaColumn, TableSchema } from '../types.js';
@@ -137,7 +137,8 @@ function placeOfLabel(lines: Line[], spot: Spot, kind: Kind, names: (text: strin
   const { segments, page } = lines[spot.index]!;
   const own = segments[spot.segment]!;
   if (kind !== 'cell') {
-    if (names(own.text.slice(0, spot.start))) return { ...spot, start: 0, end: spot.start };
+    const front = kind === 'date' ? withoutWeekday(own.text.slice(0, spot.start)) : own.text.slice(0, spot.start);
+    if (names(front)) return { ...spot, start: 0, end: front.length };
     for (let at = spot.segment - 1; at >= 0; at--) if (names(segments[at]!.text)) return { index: spot.index, segment: at, start: 0, end: segments[at]!.text.length };
   }
   for (let up = spot.index - 1; up >= Math.max(0, spot.index - (kind === 'cell' ? 80 : 3)) && lines[up]!.page === page; up--) {
@@ -579,7 +580,7 @@ function unusedValues(schema: TableSchema, { raw, checked, lines }: Reading): { 
       if (found.length !== 1 || used.has(keyOf(kind, found[0]!.text)) || (kind === 'code' && (datesIn(text).length || amountsIn(text).some(({ money }) => money)))) return [];
       const spot = { index, segment, start: found[0]!.start, end: found[0]!.end };
       // In "Napier 4110" and "Suite 204" the words are no label. A label has its own cell, or a mark behind it.
-      const inside = text.slice(0, spot.start), alone = !/[\p{L}\p{N}]/u.test(inside + text.slice(spot.end));
+      const inside = kind === 'date' ? withoutWeekday(text.slice(0, spot.start)) : text.slice(0, spot.start), alone = !/[\p{L}\p{N}]/u.test(inside + text.slice(spot.end));
       const place = alone || (isWords(inside) && (kind !== 'code' || /[:#]\s*$/.test(inside))) ? placeOfLabel(lines, spot, kind, isWords) : null;
       const label = place && textAt(lines, place).trim();
       return label && !KINDS_OF_LABELS.some(other => other === kind ? knownConcept(label, other) : labelIn(label, other)) ? [{ label: { kind, text: label, ...place }, spot, fields }] : [];

@@ -146,16 +146,25 @@ function misread(a: string, b: string): boolean {
 
 /** The page number of a line. OCR reads "2 of 3" as "20f 3", "2 0f 3", "20of3" or "lof3", and "1 of 3" as "l1of3". Without the word "page", nothing else can be there. */
 const positionIn = (text: string, image: boolean): { n: number; of: number | null } | null =>
-  pageOf(image ? text.replace(/(\bpage\W{0,3}|^\W*)([lI|]?\d{1,3}|[lI|])[.,]?\s?[0oO]{1,2}\s?f\s?(\d{1,3})(?!\d)/i, (found, lead: string, n: string, of: string, at: number) => {
-    if (!/page/i.test(lead) && /[\p{L}\p{N}]/u.test(text.slice(at + found.length))) return found;
+  pageOf(image ? text.replace(/(\b(?:page|sheet)\W{0,3}|^\W*)([lI|]?\d{1,3}|[lI|])[.,]?\s?[0oO]{1,2}\s?f\s?(\d{1,3})(?!\d)/i, (found, lead: string, n: string, of: string, at: number) => {
+    if (!/page|sheet/i.test(lead) && /[\p{L}\p{N}]/u.test(text.slice(at + found.length))) return found;
     // "l1 of 13" can be page 1 or page 11.
     if (/^\D\d/.test(n) && +`1${n.slice(1)}` <= +of) return found;
     const page = /\d/.test(n) ? n.replace(/^\D/, '') : '1';
     return `${lead}${+page > +of && page.endsWith('0') ? page.slice(0, -1) : page} of ${of}`;
   }) : text);
 
+/** True if one number is the other one without its first or last letter. */
+function withoutLetter(a: string, b: string): boolean {
+  const [less, more] = a.length < b.length ? [a, b] : [b, a];
+  return less.length >= 4 && more.length === less.length + 1 && ((/^\p{L}/u.test(more) && more.slice(1) === less) || (/\p{L}$/u.test(more) && more.slice(0, -1) === less));
+}
+
 /** True for "5015", "lots" and "Page: Tof 2" as the readings of "5 of 5", "1 of 5" and "Page: 1 of 2". The other pages of the document must show which page this one is. */
-const looksLikePage = (text: string, { n, of }: { n: number; of: number }): boolean => new RegExp(`^${n === 1 ? '[1T]' : n}0[FT1]${of}$`).test(shape(text.replace(/^\W*page\b/i, '').replace(/[^\p{L}\p{N}]/gu, '')));
+const pageShape = (text: string): string => shape(text.replace(/^\W*(?:page|sheet)\b/i, '').replace(/[^\p{L}\p{N}]/gu, ''));
+const looksLikePage = (text: string, { n, of }: { n: number; of: number }): boolean => new RegExp(`^${n === 1 ? '[1T]' : n}0[FT1]${of}$`).test(pageShape(text));
+/** True for "9013" on the second page of three: it looks like "9 of 3". */
+const looksLikeOther = (text: string, { n, of }: { n: number; of: number }): boolean => new RegExp(`^\\d{1,3}0[FT1]${of}$`).test(pageShape(text)) && !looksLikePage(text, { n, of });
 
 /** Dirt behind a number can look like a bracket: "5)" for "5". Two brackets make an amount negative. */
 const withoutBracket = (word: string): string => /^\(/.test(word) === /\)$/.test(word) ? word : word.replace(/^\(|\)$/g, '');
@@ -347,7 +356,11 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
   // The number of one document can be "I316869" on one scanned page and "1316869" on the next one.
   const written = new Map<string, string>();
   for (const { image, number } of [...segments.values()].flat()) if (image && number && !/\p{L}/u.test(written.get(shape(number)) ?? '')) written.set(shape(number), number);
-  const oneForm = (number: string, image: boolean): string => (image && written.get(shape(number))) || number;
+  // OCR can also lose a mark: "2640713" on one page and "26-40713" on the others. The form that most pages have counts, and then the longer one.
+  const bare = (number: string): string => shape(number).replace(/[^\p{L}\p{N}]/gu, ''), forms = new Map<string, Map<string, number>>();
+  for (const { image, number } of [...segments.values()].flat()) if (image && number) { const own = forms.get(bare(number)) ?? new Map<string, number>(), form = written.get(shape(number)) ?? number; forms.set(bare(number), own.set(form, (own.get(form) ?? 0) + 1)); }
+  const marked = new Map([...forms].map(([key, own]) => [key, [...own].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)[0]![0]]));
+  const oneForm = (number: string, image: boolean): string => (image && (marked.get(bare(number)) ?? written.get(shape(number)))) || number;
   for (const segment of [...segments.values()].flat()) if (segment.number) segment.number = oneForm(segment.number, segment.image);
   const failedPages = new Set(failed.flatMap(part => part.pages));
   const flag = (record: FoundRecord, reason: ReviewReason, message: string): void => { if (!record.flags.some(item => item.reason === reason)) record.flags.push({ path: null, reason, message }); };
@@ -396,8 +409,15 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       const last = before?.segments.at(-1)?.position;
       const next = last?.of ? { n: last.n + 1, of: last.of } : null;
       if (!segment.position && segment.image && next && segment.lines.some(line => line.segments.some(({ text }) => isMisreadPage(text, next)))) segment.position = next;
-      const n = segment.position?.n ?? null;
-      const follows: boolean = Boolean(before && n !== null && n > 1 && before.segments.at(-1)!.position?.n === n - 1 && (before.segments.at(-1)!.position!.of ?? segment.position!.of) === segment.position!.of);
+      const n = segment.position?.n ?? null, count = segment.position?.of ?? null, previous = before?.segments.at(-1);
+      // "Page 1/3" is "Page 13" on a scan, and the next page says "2/3".
+      if (previous?.image && previous.position?.of === null && n !== null && n > 1 && count !== null && segment.number === before!.number && [`${n - 1}${count}`, `${n - 1}1${count}`, `${n - 1}7${count}`].includes(String(previous.position.n))) previous.position = { n: n - 1, of: count };
+      const follows: boolean = Boolean(previous && n !== null && n > 1 && previous.position?.n === n - 1 && (count === null || (previous.position.of ?? count) === count));
+      if (follows && count === null && previous!.position!.of) segment.position = { n: n!, of: previous!.position!.of };
+      // "Invoice 039978, sheet 37" behind sheet 36 of "T039978": OCR lost the letter.
+      if (follows && segment.image && segment.number && before!.number && segment.number !== before!.number && withoutLetter(before!.number, segment.number)) {
+        if (segment.number.length < before!.number.length) segment.number = before!.number; else before!.number = segment.number;
+      }
       const closed: boolean = Boolean(before && growing.get(before)!.hasTotal());
       let target: FoundRecord | null = null;
       let reason: [ReviewReason, string] | null = null;
@@ -406,7 +426,7 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       const again = closed && !follows && hasTotal(segment.lines);
       if (segment.number && before && before.number === segment.number && !again && !(n === 1 && before.segments.length) && (segment.role === 'continues' || n !== null || !closed)) {
         target = before;
-        if (n !== null && last && n !== last.n + 1) reason = ['page-out-of-order', `Page ${page.page} is part ${n} of this document, but it comes after part ${last.n}.`];
+        if (n !== null && previous?.position && n !== previous.position.n + 1) reason = ['page-out-of-order', `Page ${page.page} is part ${n} of this document, but it comes after part ${previous.position.n}.`];
         else if (n === null && segment.role === 'start') reason = ['uncertain-boundary', `Page ${page.page} has the number of the document before it, but it looks like the start of a document.`];
       }
       else if (segment.number && before && !before.number && follows) target = before;
@@ -460,8 +480,11 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
     const positions = record.segments.map(segment => segment.position);
     if (positions.every(Boolean) && record.segments.length > 1) record.segments.sort((a, b) => a.position!.n - b.position!.n);
     const of = positions.find(position => position?.of)?.of;
+    const placed = positions.map(Boolean);
     if (of && positions.every((position, index) => !position || (position.n === index + 1 && position.of === of))) record.segments.forEach((segment, index) => {
-      if (!segment.position && segment.image && segment.lines.some(line => line.segments.length === 1 && looksLikePage(line.text, { n: index + 1, of }))) positions[index] = segment.position = { n: index + 1, of };
+      // The document has all its pages, the pages beside this one have their place, and this one has its number and no other page count.
+      const only = positions.length === of && [index - 1, index + 1].every(at => at < 0 || at >= of || placed[at]) && segment.number !== null && segment.number === record.number && segment.role === (index ? 'continues' : 'start') && !segment.lines.some(line => line.segments.length === 1 && looksLikeOther(line.text, { n: index + 1, of }));
+      if (!segment.position && segment.image && (only || segment.lines.some(line => line.segments.length === 1 && looksLikePage(line.text, { n: index + 1, of })))) positions[index] = segment.position = { n: index + 1, of };
     });
     const have = new Set(positions.map(position => position?.n));
     if (of) {
@@ -470,7 +493,7 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
     } else if (positions[0] && positions[0].n > 1) flag(record, 'page-missing', `The first page that was found is page ${positions[0].n}.`);
     const image = record.segments.some(segment => segment.image);
     // OCR can read another letter, or one too many: "Al861" is "A1861", and "Al1872" is "A1872".
-    const same = (text: string): boolean => image && Boolean(record.number) && (looksSame(record.number!, text) || hasExtraLetter(record.number!, text.replace(/\s+/g, '')));
+    const same = (text: string): boolean => image && Boolean(record.number) && (looksSame(record.number!, text) || withoutLetter(record.number!, normal(text)) || hasExtraLetter(record.number!, text.replace(/\s+/g, '')));
     const spots = ownNumbers(textOf(record)), printed = spots.map(({ text, line }) => ({ text, page: line.page }));
     const labeled = [...new Set(spots.map(({ text }) => same(text) || (image && record.number && isMisreadOnce(record.number, text, printed)) ? record.number! : oneForm(normal(text), image)))];
     // OCR reads dirt behind the title as "Invoice 3".

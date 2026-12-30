@@ -141,9 +141,10 @@ export function dayOf(printed: string, assume: Assume, order = assume.dateOrder)
   }
   return parseDate(text, { order })!;
 }
+const bareCode = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 const DOLLARS = /^(?:USD|CAD|AUD|NZD|SGD|HKD|TWD)$/;
 /** The words of a line such as "All amounts are in Australian dollars (AUD)" or "Amount due (CAD)". */
-const DECLARES = /\b(?:all|the|our|your|this|on|of|invoices?|invoiced|billed|amounts?|prices?|priced|values?|figures|(?:sub-?\s?)?totals?|charges?|rates?|sums?|are|is|in|as|shown|stated|quoted|given|expressed|listed|calculated|currency|code|unless|otherwise|noted|due|payable|net|gross|grand|unit|line|ext(?:ended)?|balance|to|pay|excl?(?:uding)?|incl?(?:uding)?|tax(?:es)?|gst|hst|pst|qst|vat|(?:us|u\.s\.|american|canadian|australian|new\s+zealand|singapore|hong\s+kong|taiwan)|dollars?|funds)\b/gi;
+const DECLARES = /\b(?:a[li1]+|the|our|your|this|on|of|invoices?|invoiced|billed|amounts?|prices?|priced|values?|figures|(?:sub-?\s?)?totals?|charges?|rates?|sums?|are|is|in|as|shown|stated|quoted|given|expressed|listed|calculated|currency|code|unless|otherwise|noted|due|payable|net|gross|grand|unit|line|ext(?:ended)?|balance|to|pay|excl?(?:uding)?|incl?(?:uding)?|tax(?:es)?|gst|hst|pst|qst|vat|(?:us|u\.s\.|american|canadian|australian|new\s+zealand|singapore|hong\s+kong|taiwan)|dollars?|funds)\b/gi;
 /**
  * The dollar that the document names for "$", such as AUD in "All amounts in AUD". Null if it names none or two, if the words speak
  * of something else ("Canadian customers: prices in CAD on request"), or if this dollar has amounts of its own, as in "CAD 61.20".
@@ -383,7 +384,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   /** Adds the signs of the lines, without the sentences about fees if other lines have amounts with a sign. */
   const addSymbols = (sentences: boolean): void => lines.forEach((line, index) => {
     if (isFeeSentence(line) !== sentences) return;
-    for (const { text } of line.segments) for (const { symbol } of amountsIn(text)) if (symbol) symbols.add(symbol.toUpperCase());
+    for (const { text } of line.segments) for (const { symbol } of amountsIn(text)) if (symbol && symbol !== '¢') symbols.add(symbol.toUpperCase());
     for (const code of declaredCurrencies(lines, index)) symbols.add(code);
   });
   addSymbols(false);
@@ -704,7 +705,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     }
     try {
       const text = lines[place.index]!.segments[place.segment]!.text;
-      if (kind === 'money' && signApart(place, amountsIn(text).find(item => item.start === place.start)!, header)) throw new ConversionError('The amount has a sign or a credit mark that stands apart', value);
+      // A spot in front of the price on a scan: the count and the amount have no sign, so the price has none.
+      const spots = concept === 'price' && proven && lines[place.index]!.fromImage ? within.flatMap(index => lines[index]!.segments.filter(({ text }) => /[-−–]/.test(text) && !/\p{L}/u.test(text))).length : 0;
+      if (kind === 'money' && spots !== 1 && signApart(place, amountsIn(text).find(item => item.start === place.start)!, header)) throw new ConversionError('The amount has a sign or a credit mark that stands apart', value);
       const amount = kind === 'money' ? amountsIn(text).find(item => item.start === place.start)! : null;
       const plain = !amount ? dateText(column, place, value) : (concept === 'quantity' && proven && plainNumber(amount.number, mark) === null ? plainQuantity(amount.number) : null) ?? convertAmount(amount);
       const result = convert(column, plain, path, value);
@@ -1029,7 +1032,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       /** "( 27.17 EUR)" below "8.150 Ft" is the same amount in another currency. */
       const isConverted = (text: string): boolean => { const [own, other] = [signOf(lines[place.index]!.segments[place.segment]!.text), signOf(text)]; return /^\s*\(.*\)\s*$/.test(text) && own !== null && other !== null && own !== other; };
       /** OCR splits a number, or reads one on the payment slip with a sign too many: "INV-42 1", "1060-94372". */
-      const isSameCode = ({ text }: Spot): boolean => text.replace(/\s+/g, '').toLowerCase() === value.replace(/\s+/g, '').toLowerCase()
+      const isSameCode = ({ text, line }: Spot): boolean => text.replace(/\s+/g, '').toLowerCase() === value.replace(/\s+/g, '').toLowerCase()
+        // "2640713" on one page and "26-40713" on the others: OCR lost the mark.
+        || (/[-/.]/.test(value) && bareCode(text) === bareCode(value) && text.replace(/\s+/g, '').length < value.length && spotsOf(kind, label!).some(item => item.line.page !== line.page && squash(item.text) === value))
         || isMisreadOnce(value, text, spotsOf(kind, label!).map(item => ({ text: item.text, page: item.line.page })));
       const rival = label ? spotsOf(kind, label).find(spot => !sameValue(spot.text, value, kind) && !(kind === 'money' && isConverted(spot.text)) && (kind !== 'date' || possibleDate(spot.text)) && !(target && cents && /^\d+$/.test(spot.text)) && !isPart(spot) && !(label === 'subtotal' && FROM_OTHER_PAGES.test(spot.line.text)) && !(kind === 'code' && spot.line.fromImage && isSameCode(spot))) : undefined;
       // "Total 84.50, Total includes GST of 7.68": a small amount with the same label is a part of the total.
@@ -1109,6 +1114,47 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     sources[path] = sourceOf(place);
     cite(place, path);
     if (kind === 'code' && number && ['invoice', 'quote', 'receipt', 'document'].includes(concept ?? '') && number.replace(/^#|\s+/g, '').toUpperCase() !== text.replace(/\s+/g, '').toUpperCase()) add(path, 'number-differs', `The page was assigned by the number "${number}".`, value);
+  }
+
+  /**
+   * "CGST 210.37, SGST 210.37" or "GST 1,085.24, PST 1,519.34": a document can print several taxes and no sum of them. The tax is then
+   * their sum, if the total proves it and the model returned one of them, all of them or the sum. Returns the name of the column if several taxes are printed.
+   */
+  function severalTaxes(): string | null {
+    const column = schema.columns.find(item => isNumeric(item) && conceptOf([item.name, ...(item.aliases ?? [])], 'money') === 'tax');
+    if (!column) return null;
+    const parts = outside.flatMap((line, index) => line.segments.flatMap(({ text }, segment) => amountsIn(text).flatMap(({ start, end, number, negative, money: clear }) => {
+      const label = labelAt(outside, index, segment, start, 'money');
+      if (label?.concept !== 'tax' || unclearWords({ index, segment, start, end }, 'tax', negative)) return [];
+      // OCR loses the point of "210.37", and the total shows where it was.
+      const plain = clear ? plainNumber(number, mark) : line.fromImage && /^\W*\d{3,9}\W*$/.test(text) ? String(Number(number) / 100) : null;
+      return plain === null || !Number(plain) ? [] : [{ index, segment, start, end, clear, name: normalizeName(label.text), value: Number(plain) * (negative ? -1 : 1) }];
+    })));
+    if (parts.length < 2 || parts.length > 12) return null;
+    const others = review.filter(entry => entry.path !== column.name);
+    const proves = (tax: number): boolean => checkTotals(schema, { ...data, [column.name]: tax }, children, others, lines, extras()).some(({ equals, sum, ok }) => ok && sum.includes(column.name) && conceptOf([equals], 'money') === 'total');
+    if (typeof data[column.name] === 'number' && proves(data[column.name] as number)) return column.name;
+    const said = (raw.fields[column.name] ?? []).flatMap(({ value }) => amountsIn((value ?? '').replace(/[;+&]|,\s/g, '  ')).map(({ number }) => Number(plainNumber(number, mark) ?? NaN)));
+    // One tax can stand in the summary and in a table too.
+    for (const list of [parts.filter(part => part.clear), parts, parts.filter((part, at) => parts.findIndex(other => other.name === part.name && other.value === part.value) === at)]) {
+      const sum = cents(list.reduce((all, { value }) => all + value, 0));
+      if (list.length < 2 || !said.length || !said.every(value => near(value, Math.abs(sum)) || list.some(part => near(value, Math.abs(part.value)))) || !proves(sum)) continue;
+      const result = convert(column, String(sum), column.name, String(sum));
+      if (!result) return column.name;
+      review.splice(0, review.length, ...others);
+      data[column.name] = result.value;
+      sources[column.name] = { ...sourceOf(list[0]!), text: [...new Set(list.map(({ index }) => index))].map(index => squash(lines[index]!.text)).join(' + ') };
+      break;
+    }
+    return column.name;
+  }
+
+  /** What the document adds to the total, and no column has: a fee, and the rounding, which is often printed without its sign. */
+  function extras(): { name: string; value: number }[] {
+    const has = (concept: string): boolean => schema.columns.some(item => isNumeric(item) && conceptOf([item.name, ...(item.aliases ?? [])], 'money') === concept);
+    const fees = has('fee') ? [] : flow.steps.filter(item => item.concept === 'fee' && item.labelIndex === item.index && !/\b(?:ship|deliver|freight|carriage|courier|post|handling|haul|transport|cart)/i.test(lines[item.index]!.text) && !isFeeSentence(lines[item.index]!));
+    const fee = cents(fees.slice(0, 6).reduce((sum, { value }) => sum + value, 0)), round = has('rounding') ? 0 : flow.steps.findLast(item => item.concept === 'rounding' && Math.abs(item.value) < 1)?.value ?? 0;
+    return [...(fee ? [{ name: 'fee', value: fee }] : []), ...(round ? [fee, 0].slice(fee ? 0 : 1).flatMap(more => [round, -round].map(value => ({ name: more ? 'fee + rounding' : 'rounding', value: cents(more + value) }))) : [])];
   }
 
   /** A payment or an earlier balance with any number behind it or below it, such as "Paid by card 30". Dates, terms and account numbers do not count. */
@@ -1355,20 +1401,22 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   groups(schema.requireOneOf, data, null, name => review.some(entry => entry.path === name));
   for (const child of schema.children ?? []) children[child.name]!.forEach((row, index) => groups(child.requireOneOf, row, `${child.name}[${index}]`, name => review.some(entry => entry.path === `${child.name}[${index}].${name}`)));
 
-  sumOfItems(checkTotals(schema, data, children, review.filter(entry => !unusedAmounts.has(entry)), lines));
+  const taxes = severalTaxes();
+  sumOfItems(checkTotals(schema, data, children, review.filter(entry => !unusedAmounts.has(entry)), lines, extras()));
   // If the items add up to the printed subtotal, and the parts to the total, no item is missing. The other amounts mean something else.
   if (unusedAmounts.size) {
     const others = review.filter(entry => !unusedAmounts.has(entry));
-    const sums = checkTotals(schema, data, children, others, lines);
+    const sums = checkTotals(schema, data, children, others, lines, extras());
     if (sums.every(({ ok }) => ok) && sums.some(({ sum }) => sum.some(name => name.includes('.')))) review.splice(0, review.length, ...others);
   }
-  const checks = checkTotals(schema, data, children, review, lines);
+  const checks = checkTotals(schema, data, children, review, lines, extras());
   for (const check of checks) if (check.ok === false) {
     // If the readings agree on the total, one of its parts has another meaning. If they agree on all, the document itself does not add up.
     const parts = check.sum.map(name => name.replace(/^-/, ''));
     // A total below the subtotal, without a discount, can be the part that was paid with one card.
     const small = parts.some(name => typeof data[name] === 'number' && conceptOf([name], 'money') === 'subtotal' && (data[name] as number) - (check.actual ?? Infinity) > 0.055) && !check.sum.some(name => name.startsWith('-'));
-    const path = small ? check.equals : [check.equals, ...parts.map(name => name.split('.')[0]!)].find(name => !raw.agreed?.has(name));
+    // With two taxes, all readings can give the first one only.
+    const path = small ? check.equals : [check.equals, ...parts.map(name => name.split('.')[0]!)].find(name => !raw.agreed?.has(name)) ?? (taxes && check.sum.includes(taxes) ? taxes : undefined);
     if (path) add(path, 'total-mismatch', `${check.equals} is ${check.actual}, but ${check.sum.join(' + ')} is ${check.expected}.`, String(data[path] ?? check.actual));
   }
 
@@ -1381,7 +1429,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
 const cents = (value: number): number => Math.round(value * 100) / 100;
 
 /** Compares the totals. It reports a difference and changes nothing. */
-function checkTotals(schema: TableSchema, data: OutputRow, children: CheckedRecord['children'], review: RecordReview[], lines: Line[]): TotalResult[] {
+function checkTotals(schema: TableSchema, data: OutputRow, children: CheckedRecord['children'], review: RecordReview[], lines: Line[], extras: { name: string; value: number }[]): TotalResult[] {
   /** Undefined if the value is in review. Null if the document does not have it. */
   const read = (name: string): number | null | undefined => {
     const [child, column] = name.split('.');
@@ -1444,6 +1492,7 @@ function checkTotals(schema: TableSchema, data: OutputRow, children: CheckedReco
         if (!included) options.push(build(minus, true)); else options.push(build(minus, false));
         if (!less) break;
       }
+      options.push(...options.flatMap(({ sum, expected }) => extras.map(({ name, value }) => ({ sum: [...sum, name], expected: cents(expected + value) }))));
     }
     compare(names.total, options, total);
   }

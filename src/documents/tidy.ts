@@ -81,10 +81,12 @@ export const CONTACT = /[\s,;]+(?:(?:c\/o|care\s+of|attn|attention|att|fao)\b[\s
  * "Ferris Logistics Inc c/o Dana Wells" is the name of a company and of the person who gets the letter, and "Lakeview Schools
  * Accounts Payable Dept." is a company and its office. The field takes the company.
  */
-export function withoutContacts(schema: TableSchema, raw: RawRecord): RawRecord {
+export function withoutContacts(schema: TableSchema, raw: RawRecord, lines: Line[] = []): RawRecord {
   const parties = schema.columns.filter(column => column.type === 'string' && conceptOf([column.name, ...(column.aliases ?? [])], 'party')).map(({ name }) => name);
-  if (!parties.some(name => raw.fields[name]?.some(({ value }) => value && CONTACT.test(value)))) return raw;
-  return { ...raw, fields: Object.fromEntries(Object.entries(raw.fields).map(([name, items]) => [name, parties.includes(name) ? items.map(item => item.value ? { ...item, value: item.value.replace(CONTACT, '') || item.value } : item) : items])) };
+  // "M/s" in its own line above the name is a label, as "To" is.
+  const own = (value: string): string => { const name = value.replace(/^\W*(?:M\s?\/\s?s|Messrs)\b[\s.:,]*/i, ''); return name && name !== value && !lines.some(line => line.segments.some(({ text }) => text.includes(value))) ? name : value; };
+  if (!parties.some(name => raw.fields[name]?.some(({ value }) => value && (CONTACT.test(value) || own(value) !== value)))) return raw;
+  return { ...raw, fields: Object.fromEntries(Object.entries(raw.fields).map(([name, items]) => [name, parties.includes(name) ? items.map(item => item.value ? { ...item, value: own(item.value).replace(CONTACT, '') || item.value } : item) : items])) };
 }
 
 /** The names without the words that have a digit: "Labour, 2 technicians" is "labourtechnicians". */

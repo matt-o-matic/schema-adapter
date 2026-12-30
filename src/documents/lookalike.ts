@@ -29,10 +29,10 @@ export function hasExtraSigns(number: string, ocr: string): boolean {
   for (const sign of ocr) if (sign === number[at]) at += 1;
   return at === number.length;
 }
-/** True if one of the scanned pages shows the number with signs too many, and at least three other pages show it well. */
+/** True if one of the scanned pages shows the number with signs too many or too few, and at least three other pages show it well. */
 export function isMisreadOnce(number: string, ocr: string, spots: { text: string; page: number }[]): boolean {
   const key = (text: string): string => text.replace(/\s+/g, '').toUpperCase();
-  if (!hasExtraSigns(key(number), key(ocr))) return false;
+  if (!hasExtraSigns(key(number), key(ocr)) && !hasExtraSigns(key(ocr), key(number))) return false;
   const pagesWith = (wanted: string): number => new Set(spots.filter(({ text }) => key(text) === key(wanted)).map(({ page }) => page)).size;
   return pagesWith(ocr) === 1 && pagesWith(number) >= 3;
 }
@@ -52,3 +52,7 @@ export function looksSame(model: string, ocr: string): boolean {
   if (a.length !== b.length || shape(a) !== shape(b)) return false;
   return [...a].every((sign, at) => sign === b[at] || /\d/.test(sign) !== /\d/.test(b[at]!) || sign.toUpperCase() === b[at]!.toUpperCase());
 }
+
+/** True for "2210912025" as the reading of "22/09/2025". OCR reads a slash as a thin sign, and all digits of the date agree. */
+export const isDateWithoutSlashes = (date: string, ocr: string): boolean => date.length === ocr.length && /^\d{1,4}\/\d{1,2}\/\d{2,4}$/.test(date)
+  && [...date].every((sign, at) => sign === ocr[at] || (sign === '/' && /[1lI|7]/.test(ocr[at]!)));

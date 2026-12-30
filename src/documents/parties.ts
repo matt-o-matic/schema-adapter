@@ -43,6 +43,12 @@ const ADDRESS = [
 const STREET_END = new RegExp(`(?<!\\p{L})(?:${STREET})\\W*$`, 'iu');
 export const isAddress = (text: string): boolean => text.length <= 300 && ADDRESS.some(pattern => pattern.test(text));
 
+/** A line below a name that says where the name is: an address, or a place with its postal code, such as "Thane 400604", "Leeds LS9 8AG" and "Dunedin 9016". */
+const PLACE = /^\W*\p{Lu}[\p{L}.'’ -]{2,40}(?:,?\s+[A-Z]{2,3})?[\s,-]+(?:\d{4}|\d{6}|\d{3}\s\d{3}|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}|[A-Z]\d[A-Z]\s?\d[A-Z]\d|[A-Z]\d[\dW]\s?[A-Z\d]{4})\W*$/u;
+/** "Shop 6, Laxmi Market" and "Plot 14, Industrial Area". */
+const PREMISES = /^\W*(?:shop|plot|flat|office|warehouse|shed|gala|villa|house|building|bldg|door|gate)(?!\p{L})[\s.:#-]*(?:no\b[\s.:#-]*)?[a-z]?-?\d[\p{L}\d/-]*\s*,\s*\p{L}{2}/iu;
+export const isPlace = (text: string): boolean => isAddress(text) || (text.length <= 300 && PREMISES.test(text)) || (text.length <= 80 && PLACE.test(text) && !(['money', 'date', 'code'] as const).some(kind => labelIn(text, kind)));
+
 const FIELD_NAMES = 'tbl|covers|empl(?:oyee)?|tel(?:ephone)?|phone|ph|fax|mobile|gst|vat|tin|abn|store|shop|branch|outlet|table|terminal|term|shift|reg(?:ister)?|pos|till|station|cashier|server|served\\s*by|staff|operator|clerk|order|member|pump|check|chk|trans(?:action)?|trx|id|guests?|pax|time(?:\\s*in)?|date|warning';
 /** "Tel: 03-555 0100", "Table 5" and "Store: REN". "Store: Alder Cafe" has a name. */
 const FIELD = new RegExp(`^\\W*(?:${FIELD_NAMES})(?!\\p{Ll})(?:\\s*(?:no|number|id|ref|reg))*\\W*(?:[\\p{L}]{0,3}\\W*\\d[\\d\\s#/.()-]*|\\p{L}{1,3})\\W*$|^\\W*(?:${FIELD_NAMES})\\s*[:#]\\s*(?=\\S)(?!.*\\p{L}{4})`, 'iu');
