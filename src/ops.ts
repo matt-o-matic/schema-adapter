@@ -18,6 +18,9 @@ const NO_VALUE = /^(?:null|\(null\)|\\n|nan)$/i;
 /** True if a cell for a number, a date or a yes or no is empty or holds such a word. */
 const hasNone = (value: unknown): boolean => isBlank(value) || (typeof value === 'string' && NO_VALUE.test(value.trim()));
 
+/** "Sold  out" and "SOLD OUT" are the same text in the list `noValue` of a field. */
+export const wordKey = (value: unknown): string => toText(value).trim().replace(/\s+/g, ' ').toLowerCase();
+
 // English, Spanish, French, German, Italian, Portuguese and Dutch, without accents. No name means two months.
 const MONTHS = [
   'jan january ene enero janv janvier januar jaenner janner gen gennaio janeiro januari',
@@ -38,7 +41,7 @@ const SUFFIXES = /^(jr|sr|ii|iii|iv|phd|md|esq)\.?$/i;
 const PARTICLES = new Set(['van', 'von', 'de', 'del', 'della', 'der', 'den', 'di', 'da', 'dos', 'du', 'la', 'le', 'bin', 'ibn', 'al']);
 const TRUE_WORDS = new Set(['yes', 'y', 'true', 't', '1']);
 const FALSE_WORDS = new Set(['no', 'n', 'false', 'f', '0']);
-const EXCEL_ERROR = /^#(?:N\/A|REF!|VALUE!|DIV\/0!|NAME\?|NULL!|NUM!|SPILL!|CALC!|GETTING_DATA|FIELD!|BLOCKED!|UNKNOWN!|CONNECT!|BUSY!)$/;
+export const EXCEL_ERROR = /^#(?:N\/A|REF!|VALUE!|DIV\/0!|NAME\?|NULL!|NUM!|SPILL!|CALC!|GETTING_DATA|FIELD!|BLOCKED!|UNKNOWN!|CONNECT!|BUSY!)$/;
 
 export function toText(value: unknown): string {
   if (typeof value === 'number' && Math.abs(value) >= 1e-15 && /e/i.test(String(value))) {
@@ -52,7 +55,7 @@ const MONEY = String.raw`(?:(?:US|CA|AU|NZ|HK|NT|[CARS])?\$|[€£¥₹₽₺₩
 // "12,34,567" groups the digits as India does. Without a rupee sign it can be a list, such as the quantities 10,25,100.
 const LAKHS = /^\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?$/;
 const RUPEES = /^(?:₹|Rs\.?|INR|PKR|BDT|LKR|NPR)$/;
-const AMOUNTS = { '.': String.raw`(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:\.\d+)?|\.\d+`, ',': String.raw`(?:\d{1,3}(?:\.\d{3})+|\d{1,3}(?: \d{3})+|\d+)(?:,\d+)?|,\d+` };
+const AMOUNTS = { '.': String.raw`(?:\d{1,3}(?:,\d{3})+|\d{1,3}(?: \d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:\.\d+)?|\.\d+`, ',': String.raw`(?:\d{1,3}(?:\.\d{3})+|\d{1,3}(?: \d{3})+|\d+)(?:,\d+)?|,\d+` };
 const amount = (mark: '.' | ','): RegExp => new RegExp(String.raw`^(-)?\s*(${MONEY})?\s*(-)?\s*(${AMOUNTS[mark]})\s*(${MONEY}|%)?$`);
 const PATTERNS = { '.': amount('.'), ',': amount(',') };
 
@@ -67,9 +70,20 @@ export function readNumber(printed: string, mark: '.' | ',' = '.'): NumberText |
   const match = PATTERNS[mark].exec(text);
   if (!match || [parenthesized, match[1], match[3]].filter(Boolean).length > 1 || (match[2] && match[5])) return null;
   if (LAKHS.test(match[4]!) && !RUPEES.test(match[2] ?? match[5] ?? '')) return null;
-  const digits = mark === ',' ? match[4]!.replace(/[. ]/g, '').replace(',', '.') : match[4]!.replace(/,/g, '');
+  const digits = mark === ',' ? match[4]!.replace(/[. ]/g, '').replace(',', '.') : match[4]!.replace(/[, ]/g, '');
   const percent = match[5] === '%';
   return { printed: match[4]!, digits, negative: Boolean(parenthesized || match[1] || match[3]), percent, currency: match[2] ?? (percent ? null : match[5] ?? null) };
+}
+
+// "ea" in some languages. Swedish "5 st" needs the space, because "1st" is no count.
+const PIECES = /(?: ?\/ ?| per | a | ?)(?:ea|each|pcs?|pieces?|units?|c\/u|stk|stck|stücke?|pi[èe]ces?|pces?|pzas?|piezas?|unid|unidad(?:es)?|uds?|pz|pezz[oi]|stuks?|szt|шт|个|件|個)\.?$|(?: ?\/ ?| )st\.?$/iu;
+
+/** Reads a number with a unit for one piece too: "$100 ea", "5.00/each" and "12 pcs". "$5.00 / 100" and "12 kg" are not read. */
+export function readAmount(printed: string, mark: '.' | ',' = '.'): NumberText | null {
+  const read = readNumber(printed, mark);
+  if (read || printed.length > 200 || !/\d/.test(printed)) return read;
+  const text = printed.trim().replace(/\s+/g, ' '), bare = text.replace(PIECES, '');
+  return bare === text ? null : readNumber(bare, mark);
 }
 
 export function parseNumber(value: unknown, { decimal = '.', percent }: NumberFormat = {}): number | null {
@@ -80,10 +94,10 @@ export function parseNumber(value: unknown, { decimal = '.', percent }: NumberFo
     return Number.isFinite(value) ? value : reject('Not a number', value);
   }
   if (typeof value === 'boolean') return reject('Not a number', value);
-  const read = readNumber(String(value), decimal);
+  const read = readAmount(String(value), decimal);
   if (!read) {
     const other = decimal === '.' ? ',' : '.';
-    return reject(readNumber(String(value), other) ? `Not a number with a decimal ${decimal === '.' ? 'point' : 'comma'}; set decimal to "${other}" if the source uses it` : 'Not a number', value);
+    return reject(readAmount(String(value), other) ? `Not a number with a decimal ${decimal === '.' ? 'point' : 'comma'}; set decimal to "${other}" if the source uses it` : 'Not a number', value);
   }
   if (read.percent && !percent) return reject('The value is a percentage; set percent to "number" for 56 or to "fraction" for 0.56', value);
   const number = Number(read.percent && percent === 'fraction' ? `${read.digits}e-2` : read.digits);
@@ -101,7 +115,7 @@ function addNumbers(cells: (Cell | undefined)[], { blankAsZero, ...format }: Num
   if (!given.length) return null;
   const shown = cells.map(value => hasNone(value) ? '(blank)' : toText(value).trim()).join(' + ');
   if (given.length < cells.length && !blankAsZero) return reject('One of the columns to add is blank; set blankAsZero if a blank means 0', shown);
-  const currencies = new Set(given.map(value => typeof value === 'string' ? readNumber(value, format.decimal)?.currency : null).filter(Boolean));
+  const currencies = new Set(given.map(value => typeof value === 'string' ? readAmount(value, format.decimal)?.currency : null).filter(Boolean));
   if (currencies.size > 1) return reject('The amounts to add are in different currencies', shown);
   const parts = given.map(value => toText(parseNumber(value, format)));
   if (parts.some(part => !/^-?\d+(?:\.\d+)?$/.test(part))) return reject('Not numbers that can be added exactly', shown);
@@ -251,8 +265,10 @@ function findText<T>(items: T[], value: unknown, textOf: (item: T) => string): T
 }
 
 export function runOperation(field: SuggestedField, read: (source: string) => Cell | undefined): OutputValue {
+  const none = 'noValue' in field && field.noValue?.length ? new Set(field.noValue.map(wordKey)) : null;
   const cell = (source: string): Cell | undefined => {
     const value = read(source);
+    if (none && !isBlank(value) && none.has(wordKey(value))) return null;
     if (typeof value === 'string' && EXCEL_ERROR.test(value.trim())) reject('The cell holds an Excel error', value);
     return value;
   };

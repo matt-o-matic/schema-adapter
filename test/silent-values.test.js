@@ -194,3 +194,61 @@ test('a name that many rows do not have goes to a person', async () => {
   assert.deepEqual([half.source, half.status], ['Botanical name', 'review']);
   assert.match(half.why, /18 of 30 rows have no name/);
 });
+
+test('a blank beside a value of a second column of the same kind goes to a person', async () => {
+  const items = { name: 'items', columns: [column('name'), column('price', 'number'), column('sale_price', 'number'), column('stock', 'integer')] };
+  const both = table(['Name', 'Original price', 'Current price', 'Stock', 'Qty in store B'], many(40, index => [`Lamp ${index}`, index % 4 ? null : '9.50', '8.00', index % 2 ? '3' : null, index % 3 ? '4' : null]));
+  const fields = async (schema, source, ...answers) => (await suggestMapping({ schema, table: source, provider: says(...answers), share: 'masked' })).fields;
+  const { price, sale_price: sale, stock } = await fields(items, both, answer('name', 'c1'), answer('price', 'c2'), answer('sale_price', 'c3'), answer('stock', 'c4'));
+  assert.equal(price.status, 'review');
+  assert.match(price.why, /"Original price" is blank in 30 rows in which the column "Current price" has a value/);
+  assert.match(stock.why, /"Stock" is blank in 13 rows in which the column "Qty in store B" has a value/);
+  assert.doesNotMatch(sale.why, /is blank in/);
+  // A price that is on sale in a few rows only: these blanks say that there is no sale.
+  const usual = await fields(items, table(['Name', 'Price', 'Sale price'], many(40, index => [`Lamp ${index}`, '9.50', index % 4 ? null : '8.00'])), answer('name', 'c1'), answer('price', 'c2'), answer('sale_price', 'c3'), answer('stock', null));
+  assert.deepEqual([usual.price.status, usual.sale_price.status], ['ok', 'ok']);
+  // A second name, also with the local rules.
+  const plants = { name: 'plants', columns: [column('title'), column('price', 'number')] };
+  const names = table(['Title', 'Botanical name', 'Price'], many(40, index => [index % 10 ? `Plant ${'abcdefgh'[index % 8]}` : null, `Planta ${'abcdefgh'[index % 8]}`, '5']));
+  assert.match((await suggestMapping({ schema: plants, table: names })).fields.title.why, /"Title" is blank in 4 rows in which the column "Botanical name" has a value/);
+  // Two levels of titles above the rows, and the lower one is missing over the first rows.
+  const levels = { ...table(['Item', 'Price', 'Section', 'Subsection'], many(40, index => [`Lamp ${index}`, '5', index < 20 ? 'Indoor' : 'Outdoor', index < 9 ? null : 'With a switch'])), sectionColumn: 'Section', columnIndexes: [0, 1, -1, -1] };
+  const { category } = await fields({ name: 'items', columns: [column('name'), column('category'), column('price', 'number')] }, levels, answer('name', 'c1'), answer('category', 'c4'), answer('price', 'c2'));
+  assert.match(category.why, /"Subsection" is blank in 9 rows in which the column "Section" has a value/);
+});
+
+test('a category with a title of a lower level above the rows goes to a person', async () => {
+  const levels = lower => ({ ...table(['Item', 'Price', 'Section', 'Subsection'], many(40, index => [`Lamp ${index}`, '5', index < 20 ? 'Indoor' : 'Outdoor', index < 9 || !lower ? null : `Kind ${index % 4}`])), sectionColumn: 'Section', columnIndexes: [0, 1, -1, -1] });
+  const category = async (source, column) => (await suggestMapping({ schema: { name: 'items', columns: [{ name: 'name', type: 'string' }, { name: 'category', type: 'string' }, { name: 'price', type: 'number' }] }, table: source, provider: says(answer('name', 'c1'), answer('category', column), answer('price', 'c2')) })).fields.category;
+  const upper = await category(levels(true), 'c3');
+  assert.deepEqual([upper.source, upper.status], ['Section', 'review']);
+  assert.match(upper.why, /In 31 rows the column "Subsection" has a second title below this one/);
+  assert.equal((await category(levels(false), 'c3')).status, 'ok');
+});
+
+test('the price of a unit is no unit', async () => {
+  const goods = { name: 'goods', columns: [{ name: 'name', type: 'string' }, { name: 'unit', type: 'string', description: 'Unit of measure' }, { name: 'price', type: 'number' }] };
+  const unit = async (label, value) => (await suggestMapping({ schema: goods, table: table(['Item', label, 'Price'], many(12, index => [`Lamp ${index}`, value(index), '5.00'])), provider: says(answer('name', 'c1'), answer('unit', null), answer('price', 'c3', { op: 'number' })) })).fields.unit;
+  assert.equal((await unit('Amount / Unit', index => 20 + index)).op, 'skip');
+  assert.equal((await unit('Pack / Unit', index => index % 2 ? 'box' : 'bag')).source, 'Pack / Unit');
+});
+
+test('a second column with the text of the item name is no category of it', async () => {
+  const goods = { name: 'goods', columns: [{ name: 'name', type: 'string', required: true }, { name: 'category', type: 'string', description: 'Group of the item' }] };
+  const names = ['Lantern', 'Kettle', 'Ladder', 'Whistle', 'Basket', 'Hammer', 'Bucket', 'Candle', 'Saddle', 'Mirror', 'Barrel', 'Shovel'];
+  const category = async (title, kinds) => (await suggestMapping({ schema: goods, table: table(['Object', title], names.map((name, index) => [name, kinds(name, index)])), provider: says(answer('name', 'c1'), answer('category', 'c2')), share: 'raw' })).fields.category;
+  const copy = await category('Sort', (name, index) => index === 3 ? 'Pipe' : name.toUpperCase());
+  assert.deepEqual([copy.op, copy.status], ['skip', 'review']);
+  assert.match(copy.why, /same text as the column "Object"/);
+  // A real group stays, and so does a column that has the name of the target.
+  assert.equal((await category('Sort', (_, index) => index % 2 ? 'Tools' : 'House')).source, 'Sort');
+  assert.equal((await category('Category', name => name)).source, 'Category');
+});
+
+test('codes such as F7711 in a column "Cod" are codes of articles and no parts of a board', async () => {
+  const goods = { name: 'goods', columns: [column('code', 'string', { description: 'Item code' }), column('name'), column('price', 'number')] };
+  const codes = many(40, index => index % 3 ? `F${7700 + index}` : index === 9 ? 'C118' : `C${1140 + index * 7}`);
+  const { code } = (await suggestMapping({ schema: goods, table: table(['Cod', 'Producto', 'Precio'], codes.map((value, index) => [value, `Caja ${index}`, 5 + index])), provider: says(answer('code', 'c1'), answer('name', 'c2'), answer('price', 'c3', { op: 'number' })) })).fields;
+  assert.deepEqual([code.source, code.status], ['Cod', 'ok']);
+  assert.deepEqual(profileTable(table(['Ref'], many(40, index => [`${'CRUL'[index % 4]}${index + 1}`])))[0].looks, ['reference designators']);
+});

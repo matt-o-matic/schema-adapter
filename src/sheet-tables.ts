@@ -420,7 +420,9 @@ export function placeTables(answer: SheetAnswer, view: View): Checked {
     give(table.heads, 'head', 'heads');
     for (const [role, text] of [['title', table.titles], ['subtitle', table.subtitles]] as const) for (const cells of read.titles(text, `${place}.${role}s`)) {
       roles.set(cells[0]!.row, role);
-      titles.set(cells[0]!.row, cells.map(textAt).join(' '));
+      // A dot in the cell beside a title is no part of it.
+      const parts = cells.map(textAt), said = parts.filter(part => /[\p{L}\p{N}]/u.test(part));
+      titles.set(cells[0]!.row, (said.length ? said : parts).join(' '));
       for (const cell of cells) used.add(key(cell.row, cell.column));
     }
     const first = lowest(records.filter(row => roles.get(row) === 'record' || roles.get(row) === 'head'));

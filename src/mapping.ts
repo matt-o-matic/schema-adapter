@@ -15,8 +15,8 @@ const isObject = (value: unknown): value is Record<string, unknown> => Boolean(v
 const SCALARS = new Set(['string', 'number', 'boolean']);
 const ADVICE = ['op', 'confidence', 'status', 'why'];
 const PROPERTIES: Record<string, string[]> = {
-  text: ['source', 'fillDown'], number: ['source', 'decimal', 'percent', 'fillDown'], integer: ['source', 'decimal', 'percent', 'fillDown'], boolean: ['source', 'fillDown'],
-  date: ['source', 'order', 'fillDown'], datetime: ['source', 'order', 'fillDown'], name: ['source', 'part', 'fillDown'],
+  text: ['source', 'fillDown', 'noValue'], number: ['source', 'decimal', 'percent', 'fillDown', 'noValue'], integer: ['source', 'decimal', 'percent', 'fillDown', 'noValue'], boolean: ['source', 'fillDown', 'noValue'],
+  date: ['source', 'order', 'fillDown', 'noValue'], datetime: ['source', 'order', 'fillDown', 'noValue'], name: ['source', 'part', 'fillDown'],
   join: ['sources', 'separator'], sum: ['sources', 'decimal', 'percent', 'blankAsZero'], map: ['source', 'values', 'default', 'fillDown'], constant: ['value'], skip: []
 };
 const NEEDS_SOURCE = new Set(['text', 'number', 'integer', 'boolean', 'date', 'datetime', 'name', 'map']);
@@ -61,6 +61,7 @@ export function validateMapping(mapping: unknown, schema: TableSchema, table: Pi
       if (field.decimal !== undefined && field.decimal !== '.' && field.decimal !== ',') add('Use "." or "," for the decimal mark.');
       if (field.percent !== undefined && field.percent !== 'number' && field.percent !== 'fraction') add('Use "number" or "fraction" for percent.');
     }
+    if (field.noValue !== undefined && !(Array.isArray(field.noValue) && field.noValue.every((text: unknown) => typeof text === 'string' && text.trim()))) add('noValue needs a list of texts.');
     if (field.fillDown !== undefined && typeof field.fillDown !== 'boolean') add('fillDown must be true or false.');
   }
   return problems;

@@ -1,5 +1,5 @@
 // Applies a mapping to every row. Rows are independent, so one bad cell sets aside one row.
-import { coerce, ConversionError, isBlank, readNumber, runOperation, toText } from './ops.js';
+import { coerce, ConversionError, isBlank, readAmount, runOperation, toText } from './ops.js';
 import { decimalMark } from './profile.js';
 import type { Cell, MappingResult, OutputRow, OutputValue, SuggestedField, Table, TableSchema } from './types.js';
 
@@ -50,7 +50,7 @@ function reader(table: Table, fields: Fields) {
 
 const UNDECIDED = 'The point can start the decimals or separate the thousands, as in 8.099; set decimal to "." or ","';
 /** A text such as 8.099, which is 8.099 or 8099. */
-const isUndecided = (value: Cell): boolean => { const read = typeof value === 'string' && value.includes('.') ? readNumber(value) : null; return read !== null && read.printed.includes('.') && decimalMark(read.printed) === 'either'; };
+const isUndecided = (value: Cell): boolean => { const read = typeof value === 'string' && value.includes('.') ? readAmount(value) : null; return read !== null && read.printed.includes('.') && decimalMark(read.printed) === 'either'; };
 
 /**
  * The number columns in which each point has exactly three digits behind it, if their field does not say what the point is. A mapping
@@ -67,7 +67,7 @@ function undecidedSources(table: Table, fields: Fields): Set<string> {
         const cell = cells[at] ?? null;
         if (problem || typeof cell !== 'string' || !cell.includes('.')) continue;
         if (isUndecided(cell)) some = true;
-        else if (readNumber(cell)?.printed.includes('.')) { proven = true; break; }
+        else if (readAmount(cell)?.printed.includes('.')) { proven = true; break; }
       }
       if (some && !proven) found.add(source);
     }

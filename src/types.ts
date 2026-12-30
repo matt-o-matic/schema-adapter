@@ -85,10 +85,13 @@ export interface NumberFormat {
   percent?: 'number' | 'fraction';
 }
 
+/** Texts of the source that mean "no value", such as `['sold out', 'Call for price']`. A cell with one of them counts as blank. Letter case is ignored. Each other text that does not fit sets its row aside. */
+export interface NoValue { noValue?: string[] }
+
 export type Operation =
-  | { op: 'text' | 'boolean'; source: string; fillDown?: boolean }
-  | { op: 'number' | 'integer'; source: string; fillDown?: boolean } & NumberFormat
-  | { op: 'date' | 'datetime'; source: string; order?: DateOrder; fillDown?: boolean }
+  | { op: 'text' | 'boolean'; source: string; fillDown?: boolean } & NoValue
+  | { op: 'number' | 'integer'; source: string; fillDown?: boolean } & NumberFormat & NoValue
+  | { op: 'date' | 'datetime'; source: string; order?: DateOrder; fillDown?: boolean } & NoValue
   | { op: 'name'; source: string; part: NamePart; fillDown?: boolean }
   | { op: 'join'; sources: string[]; separator?: string }
   /** Adds number columns. A row with a blank in only some of them is set aside, unless `blankAsZero` is true. */

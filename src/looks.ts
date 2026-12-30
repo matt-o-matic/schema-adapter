@@ -104,8 +104,8 @@ function holdsDesignators(values: string[], rows: number): boolean {
   if (!lists && apart >= valid * 0.8) return false;
   // C001, M002 and S014 are codes of articles too: a board has C1 and C14, and their numbers have no zeros in front.
   if (!lists && padded && widths.size === 1 && !widths.has(1) && !widths.has(2)) return false;
-  // C14663 is an article number. A list of only such codes has no other letter.
-  if (kinds.size === 1 && digits >= valid * 4) return false;
+  // C14663 is an article number. A list of only such codes has no other letter. F7711 and C1147 are two groups of articles.
+  if (digits >= valid * 4 ? kinds.size === 1 : !lists && digits >= valid * 3.8) return false;
   // A designator belongs to one row. The size of a package or the number of a room comes again.
   if (lists >= values.length * 0.2 && (known > 0 || lists > 1)) return rows <= values.length * 1.7;
   return rows <= values.length * 1.15 && known >= valid * 0.6 && [...kinds].filter(kind => BOARD_PARTS.has(kind)).length >= 2;

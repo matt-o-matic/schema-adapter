@@ -5,9 +5,10 @@ import { isBlank, NAME_PARTS, OPERATION_NAMES, parseNumber, toText } from './ops
 import { describes, IS_DESCRIPTION, IS_NAME, normalizeName, parseName, PART_NAME, similarity } from './names.js';
 import { asksForValue, lookFor, type Look } from './looks.js';
 import type { ColumnProfile } from './profile.js';
+import { letters } from './sheet-tables.js';
 import { MONEY_NOTE } from './tables.js';
 import { ask, listOf, maskedHeader, maskedLabel, maskValue, object } from './provider.js';
-import { applyColumnFacts, joinUnits, NAME_TARGETS, operationFor, typeFit } from './suggest.js';
+import { applyColumnFacts, compareBlanks, joinUnits, NAME_TARGETS, operationFor, typeFit } from './suggest.js';
 import type { JsonSchema, Mapping, ModelProvider, SchemaColumn, Share, SuggestedField, Table, TableSchema } from './types.js';
 
 const SAMPLES = 5;
@@ -158,6 +159,8 @@ function addLeftOut(schema: TableSchema, table: Table, profiles: ColumnProfile[]
   for (const column of schema.columns) {
     if (fields[column.name]!.op !== 'skip') continue;
     const both = profiles.find(({ label, filled }) => { const parts = label.split(BOTH); return filled > 0 && parts.length > 1 && parts.some(part => similarity(column.name, part) >= 0.95); });
+    // "Price / Unit" is the price of one unit and names no unit.
+    if (both && column.type === 'string' && !isCode(column) && both.shares.number >= 0.5) continue;
     if (both) fields[column.name] = applyColumnFacts({ ...operationFor(column, both.label), confidence: 0.6, why: `The name of the column "${both.label}" holds the name of this target.` }, column, table, profiles);
   }
 }
@@ -263,13 +266,36 @@ function checkWhole(schema: TableSchema, table: Table, profiles: ColumnProfile[]
   }
 }
 
+/** A second column has the same text as the name of the item on nearly every row. It adds nothing, so it is no category, no size and no maker. */
+function dropCopies(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  const columnOf = (column: SchemaColumn): ColumnProfile | undefined => { const field = fields[column.name]!; return column.type === 'string' && field.op === 'text' ? profiles.find(item => item.label === field.source) : undefined; };
+  const items = schema.columns.filter(isItem).flatMap(column => columnOf(column) ?? []).filter(item => item.distinct >= 5);
+  for (const column of schema.columns) {
+    const own = columnOf(column);
+    if (!own || column.required || isItem(column) || isCode(column) || [column.name, ...(column.aliases ?? [])].some(name => similarity(name, own.label) >= 0.95)) continue;
+    const copy = items.find(item => {
+      if (item === own) return false;
+      let both = 0, same = 0;
+      for (const { cells } of table.rows.slice(0, 5000)) {
+        const [a, b] = [item, own].map(({ index }) => toText(cells[index]).trim().toLowerCase()) as [string, string];
+        if (!a || !b) continue;
+        both += 1;
+        if (a === b) same += 1;
+      }
+      return both >= 10 && same >= both * 0.9;
+    });
+    if (copy) fields[column.name] = { op: 'skip', confidence: 0, status: 'review', why: `The column "${own.label}" has the same text as the column "${copy.label}" on nearly every row, so it says nothing more about the item.` };
+  }
+}
+
 const CODE_NAME = /\b(?:number|no|nr|code|id|sku|pn|mpn|position)\b/;
 const isCode = ({ name, description }: SchemaColumn): boolean => CODE_NAME.test(normalizeName(`${name} ${description ?? ''}`));
 
-/** True if merged cells were repeated and this column has the same number in two rows, one below the other. */
-function repeatsMerged(table: Table, label: string): boolean {
-  if (!table.notes.some(note => note.startsWith('Cells that are merged down'))) return false;
-  const index = table.columns.indexOf(label);
+/** True if the reader repeated a value of this column in the rows below it, and two rows, one below the other, have the same number. */
+function repeatsAbove(table: Table, label: string): boolean {
+  const index = table.columns.indexOf(label), place = table.columnIndexes[index] ?? -1;
+  const filled = place >= 0 && table.notes.some(note => /^\d+ blank cells in the columns ([A-Z, ]+) were filled/.exec(note)?.[1]!.split(', ').includes(letters(place)));
+  if (!filled && !table.notes.some(note => note.startsWith('Cells that are merged down'))) return false;
   return table.rows.some((row, at) => at > 0 && !isBlank(row.cells[index]) && row.cells[index] === table.rows[at - 1]!.cells[index]);
 }
 
@@ -351,7 +377,7 @@ function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[]
     }
     if (goesOnBeside(table, profile.label)) doubt('The column beside it has no name, and it holds values in rows where this one is empty. The list can have levels.');
     const told = normalizeName(`${column.name} ${column.description ?? ''}`);
-    if (column.type !== 'string' && MONEY.test(told) && repeatsMerged(table, profile.label)) doubt('Merged cells were repeated on each row, so a sum can count an amount twice.', 0.8);
+    if (column.type !== 'string' && MONEY.test(told) && repeatsAbove(table, profile.label)) doubt('An amount that the file has once was repeated on the rows below it, so a sum can count it twice.', 0.8);
     if (profile.product && PRICE.test(told) && PER_PIECE.test(told)) doubt(`The values are "${profile.product[0]}" times "${profile.product[1]}", so they can be totals.`);
   }
 }
@@ -694,9 +720,11 @@ export async function suggestByModel(schema: TableSchema, table: Table, profiles
   fillMoney(schema, table, profiles, fields);
   nameFromGroup(schema, table, profiles, fields);
   checkWhole(schema, table, profiles, fields);
+  dropCopies(schema, table, profiles, fields);
   limitShared(schema, profiles, fields);
   compareNames(schema, table, profiles, fields);
   joinUnits(schema, profiles, fields);
+  compareBlanks(schema, table, profiles, fields);
   if (share === 'masked') tellAboutRaw(profiles, fields);
   return { version: 1, schema: schema.name, engine: provider.name, fields };
 }

@@ -1,7 +1,8 @@
 // Suggests a mapping without a model. It matches names and then checks them against the data.
 import { describes, nameSimilarity, normalizeName, PART_NAME, parseName, sameRole, similarity, type Name } from './names.js';
-import { coerce, ConversionError, isBlank, runOperation, toText } from './ops.js';
+import { coerce, ConversionError, EXCEL_ERROR, isBlank, runOperation, toText, wordKey } from './ops.js';
 import { profileTable, type ColumnProfile } from './profile.js';
+import { sectionLabels } from './run.js';
 import type { Cell, Mapping, NamePart, NumberFormat, OutputValue, SchemaColumn, SuggestedField, Table, TableSchema } from './types.js';
 
 export const REVIEW_BELOW = 0.85;
@@ -213,12 +214,65 @@ export function joinUnits(schema: TableSchema, profiles: ColumnProfile[], fields
   }
 }
 
+const AMOUNT_NAME = /\b(?:prices?|costs?|msrp|rrp|srp)\b/, COUNT_NAME = /\b(?:qty|quantit(?:y|ies)|stock|on hand|counts?)\b/, SALE_NAME = /\b(?:sales?|discount(?:ed)?|special|offer|promo(?:tion)?(?:al)?|reduced|clearance|deal)\b/;
+const ITEM_NAME = /\b(?:names?|titles?|descriptions?)\b/, NOT_THE_ITEM = /\b(?:brand|makers?|manufacturers?|suppliers?|vendors?|company|customer|contact|person|file|sheet|user|group|category|class|family|genus|store|shop|location|room|owner|author|artist)\b/;
+type Kind = 'price' | 'quantity' | 'name' | 'title' | null;
+function kindOf(label: string): Kind {
+  const name = normalizeName(baseLabel(label));
+  if (AMOUNT_NAME.test(name)) return 'price';
+  if (COUNT_NAME.test(name)) return 'quantity';
+  return describes(name) || PART_NAME.test(name) || (ITEM_NAME.test(name) && !NOT_THE_ITEM.test(name)) ? 'name' : null;
+}
+
+/**
+ * "Original price" is blank on the rows without a discount, and "Current price" has a value there. Each blank would pass without a
+ * word, so the field goes to a person. A blank sale price beside a price is normal.
+ */
+export function compareBlanks(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  const users = new Map<string, string[]>();
+  for (const { name } of schema.columns) { const field = fields[name]!; for (const source of 'sources' in field ? field.sources : 'source' in field ? [field.source] : []) users.set(source, [...users.get(source) ?? [], name]); }
+  const isSale = (name: string): boolean => SALE_NAME.test(normalizeName(name)), titles = new Set(sectionLabels(table));
+  const kindIn = (label: string): Kind => titles.has(label) ? 'title' : kindOf(label);
+  const [first, second] = titles, detail = second !== undefined && !users.has(second) ? profiles.find(item => item.label === second)?.filled ?? 0 : 0;
+  for (const column of schema.columns) {
+    const field = fields[column.name]!;
+    // The titles of the second level say more about the row, and nothing would tell that they are left out.
+    if (detail && 'source' in field && field.source === first) {
+      Object.assign(field, { confidence: Math.min(field.confidence ?? 0, 0.8), status: 'review', why: `${field.why ?? ''} In ${detail} rows the column "${second}" has a second title below this one. Check which of them this target needs.`.trim() });
+      continue;
+    }
+    if (!CAN_BE_NONE.has(field.op) || !('source' in field) || field.fillDown || isSale(column.name)) continue;
+    const own = profiles.find(item => item.label === field.source), kind = own?.blank ? kindIn(own.label) : null, numeric = column.type === 'number' || column.type === 'integer';
+    if (!own?.filled || !kind || (kind === 'name' || kind === 'title') === numeric || (kind === 'name' && (column.type !== 'string' || /\b(?:desc|descriptions?)\b/.test(normalizeName(column.name))))) continue;
+    let best: ColumnProfile | null = null, most = 0;
+    for (const other of profiles) {
+      if (other === own || !other.filled || kindIn(other.label) !== kind || (numeric ? other.shares.number < 0.5 : kind === 'name' && other.shares.number > 0.5) || (users.get(other.label) ?? []).some(name => !isSale(name))) continue;
+      const rows = table.rows.filter(({ cells, problem }) => !problem && isBlank(cells[own.index]) && !isBlank(cells[other.index]) && (!numeric || /\d/.test(toText(cells[other.index])))).length;
+      if (rows > most) { most = rows; best = other; }
+    }
+    if (!best || most < 2 || most * 200 < table.rows.length) continue;
+    const note = `The column "${own.label}" is blank in ${most} rows in which the column "${best.label}" has a value. Check which of them this target needs.`;
+    Object.assign(field, { confidence: Math.min(field.confidence ?? 0, 0.8), status: 'review', why: `${field.why ?? ''} ${note}`.trim() });
+  }
+}
+
 const PICTURE = /\b(?:images?|img|pictures?|photos?|thumbnails?)\b/;
 const PICTURE_LINK = /\.(?:jpe?g|png|gif|webp|svg|bmp|avif|tiff?)\b|\b(?:images?|img|photos?|pictures?|pics?|thumb\w*|media|cdn)\b/i;
 const NUMBERED = /^Column \d+$/;
 const SIGN = /^\s*(?:x|[^\p{L}\p{N}\s]{1,3})\s*$/iu;
 
-interface Losses { filled: number; failed: number; /** Cells such as "Null", which a database writes where it holds no value. */ none: number }
+const LONGEST_WORDS = 80;
+const NOT_AVAILABLE = '#N/A';
+/** The other errors of a spreadsheet program say that a formula is broken, and then a person must see the row. */
+const isWord = (cell: Cell): boolean => typeof cell === 'string' && cell.length <= LONGEST_WORDS && !/\d/.test(cell) && (cell.trim() === NOT_AVAILABLE || !EXCEL_ERROR.test(cell.trim()));
+
+interface Losses {
+  filled: number; failed: number;
+  /** Cells such as "Null", which a database writes where it holds no value. */
+  none: number;
+  /** Texts without a digit that cannot be read, such as "sold out", and the number of rows with each. */
+  words: Map<string, { text: string; rows: number }>;
+}
 const LOSSES = new WeakMap<Table, Map<string, Losses>>();
 
 /** Runs the real conversion of a field over all rows: how many cells have a value, and how many of them stop their row. */
@@ -245,7 +299,7 @@ function lossesOf(table: Table, field: SuggestedField, column: SchemaColumn): Lo
   };
   // A column repeats many of its values, so each value of a single source is tried once.
   const tried = new Map<Cell, ReturnType<typeof tryRow>>();
-  const losses: Losses = { filled: 0, failed: 0, none: 0 };
+  const losses: Losses = { filled: 0, failed: 0, none: 0, words: new Map() };
   for (const { cells, problem } of table.rows) {
     if (problem) continue;
     const own = at.map(index => cells[index] ?? null);
@@ -254,10 +308,35 @@ function lossesOf(table: Table, field: SuggestedField, column: SchemaColumn): Lo
     if (result === undefined) { result = tryRow(own); if (own.length === 1) tried.set(own[0]!, result); }
     if (result === 'none') { losses.none += 1; continue; }
     losses.filled += 1;
-    if (result === 'failed') losses.failed += 1;
+    if (result !== 'failed') continue;
+    losses.failed += 1;
+    if (own.length === 1 && isWord(own[0]!)) {
+      const key = wordKey(own[0]), known = losses.words.get(key);
+      if (known) known.rows += 1; else losses.words.set(key, { text: toText(own[0]).trim().replace(/\s+/g, ' '), rows: 1 });
+    }
   }
   known.set(key, losses);
   return losses;
+}
+
+const CAN_BE_NONE = new Set(['number', 'integer', 'date', 'datetime', 'text']);
+const MOST_WORDS = 20;
+/** "List price", "Price per unit" and "Total:" are the names of columns, and their row is no record. "Free" is a price. */
+const HEADING = /^(?:(?:prices?|list|units?|per|costs?|(?:sub ?|grand ?)?totals?|qty|quantit(?:y|ies)|amounts?|date|sum|retail|net|each|rates?|wholesale|dealer|msrp|usd|of|free|gratis)(?: |$))+$/;
+
+/**
+ * "Sold out" and "Call for price" in a column of prices say that there is no value. The list of such texts goes to a person: when
+ * they approve the mapping, a cell with one of them is blank, and each other text still sets its row aside. Null if the other cells
+ * do not show what the column holds.
+ */
+function wordsForNone(field: SuggestedField, column: SchemaColumn, { filled, failed, words }: Losses): { texts: string[]; rows: number } | null {
+  if (column.required || !CAN_BE_NONE.has(field.op) || !('source' in field)) return null;
+  const all = [...words].filter(([key, { text }]) => key !== wordKey(baseLabel(field.source)) && !HEADING.test(normalizeName(text)) && (field.op !== 'text' || text === NOT_AVAILABLE)).map(([, word]) => word);
+  const read = filled - failed, rows = all.reduce((sum, word) => sum + word.rows, 0), other = failed - rows;
+  // A few words can stand in most of the rows, such as "sold". Many different ones are a column of texts.
+  if (!rows || read < 3 || other > read || read * (all.length <= 3 ? 20 : 4) < filled) return null;
+  const most = all.sort((a, b) => b.rows - a.rows).slice(0, MOST_WORDS);
+  return { texts: most.map(word => word.text), rows: most.reduce((sum, word) => sum + word.rows, 0) };
 }
 
 /** What a cell must be for this field, for the text "can be read as ...". */
@@ -344,10 +423,17 @@ export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, ta
   // An optional target must not set aside most of the rows. This is the last fact, because the ones above set the format.
   // One wrong cell among others is no proof that the column is wrong.
   if (field.op !== 'skip' && field.op !== 'constant') {
-    const { filled, failed, none } = lossesOf(table, field, column);
+    const losses = lossesOf(table, field, column), { none } = losses, words = 'noValue' in field && field.noValue ? null : wordsForNone(field, column, losses);
+    const filled = losses.filled - (words?.rows ?? 0), failed = losses.failed - (words?.rows ?? 0);
     const named = 'sources' in field ? `the columns ${field.sources.map(source => `"${source}"`).join(' and ')}` : `the column "${field.source}"`;
     if (failed > (filled > 1 ? 1 : 0) && failed * 2 >= filled && !column.required) {
       return { op: 'skip', confidence: 0, status: 'review', why: `Only ${filled - failed} of ${filled} cells in ${named} can be read as ${readAs(field, column)}. Each other row would be set aside, so this target stays empty.${column.type === 'enum' ? ' Use a map to translate the values.' : ''}` };
+    }
+    if (words) {
+      (field as { noValue?: string[] }).noValue = words.texts;
+      limit = Math.min(limit, 0.8);
+      const shown = words.texts.slice(0, 6).map(text => `"${text}"`).join(', '), more = words.texts.length - 6, one = words.rows === 1;
+      notes.push(`${words.rows} ${one ? 'cell in' : 'cells in'} ${named} ${one ? 'holds' : 'hold'} a text and not ${readAs(field, column)}: ${shown}${more > 0 ? ` and ${more} more` : ''}. ${words.texts.length === 1 ? 'This text counts' : 'These texts count'} as no value (noValue), so the target stays empty there. Check that this is right.`);
     }
     if (none && filled) notes.push(`${none} other ${none === 1 ? 'cell says that it has' : 'cells say that they have'} no value, as "Null" does, so ${none === 1 ? 'it stays' : 'they stay'} empty.`);
     if (failed) { limit = Math.min(limit, 0.8); notes.push(`${failed} of ${filled} cells in ${named} cannot be read as ${readAs(field, column)}, so ${failed === 1 ? 'this row is' : 'these rows are'} set aside.`); }
@@ -438,6 +524,7 @@ export function suggestByRules(schema: TableSchema, table: Table): Mapping {
     fields[column.name] = applyColumnFacts(field, column, table, profiles);
   }
   joinUnits(schema, profiles, fields);
+  compareBlanks(schema, table, profiles, fields);
   return { version: 1, schema: schema.name, engine: 'rules', fields };
 
   function assignedElsewhere(label: string, name: string): boolean {

@@ -1,7 +1,7 @@
 // Facts about each column, from every row. All rows are needed for questions that a sample
 // cannot settle, such as whether 03/07/1984 is in March or in July.
 import { looksOf, productsOf, type Look } from './looks.js';
-import { isBlank, parseBoolean, parseDate, readNumber, toText } from './ops.js';
+import { isBlank, parseBoolean, parseDate, readAmount, toText } from './ops.js';
 import type { Cell, DateOrder, Table } from './types.js';
 
 export interface ColumnProfile {
@@ -81,7 +81,7 @@ function profileColumn(label: string, index: number, table: Table, exact: boolea
   for (const [value, count] of counts) {
     const text = toText(value).trim();
     if (CELL_ERROR.test(text)) errors += count;
-    const number = typeof value === 'string' && HAS_DIGIT.test(text) ? readNumber(text) ?? readNumber(text, ',') : null;
+    const number = typeof value === 'string' && HAS_DIGIT.test(text) ? readAmount(text) ?? readAmount(text, ',') : null;
     if (number) {
       const mark = decimalMark(number.printed);
       comma ||= mark === ',';
@@ -132,7 +132,7 @@ function profileColumn(label: string, index: number, table: Table, exact: boolea
 
 const numberIn = (decimal: ColumnProfile['decimal']) => (cell: Cell): number | null => {
   if (typeof cell === 'number') return cell;
-  const read = typeof cell === 'string' && cell.length <= 40 ? readNumber(cell, decimal === ',' ? ',' : '.') : null;
+  const read = typeof cell === 'string' && cell.length <= 40 ? readAmount(cell, decimal === ',' ? ',' : '.') : null;
   return read ? Number(read.digits) * (read.negative ? -1 : 1) : null;
 };
 

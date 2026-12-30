@@ -404,6 +404,23 @@ test('if only the title above a row is in doubt, only a mapping that reads the t
   assert.ok(withTitle.quarantine.every(({ row, errors }) => !doubted.includes(row) || /agree on the title above it/.test(errors[0].reason)));
 });
 
+test('a dot beside a title is no part of the title', async () => {
+  const rows = [['Article', 'Name', 'Price'], ['Hooks', '.'], ['K-100', 'Wall hook', 4.1], ['Rails', 'for coats'], ['K-200', 'Coat rail', 5.2]];
+  const { tables: [table] } = await read(workbook({ Stock: rows }), model(sheet({ columns: ['A A1', 'B B1', 'C C1'], records: '3, 5', titles: 'A2:B2 A4:B4' })));
+  assert.deepEqual(good(table).map(row => row.at(-1)), ['Hooks', 'Rails for coats']);
+});
+
+test('an amount that the reader repeats in the rows below goes to a person', async () => {
+  const rows = [['Name', 'Cost', 'Serial number'], ['Drill', 59.8, 'S-1'], [null, null, 'S-2'], [null, null, 'S-3'], ['Saw', 33.2, 'S-4'], ['Lathe', 195.3, 'S-5'], [null, null, 'S-6']];
+  const { tables: [table] } = await read(workbook({ Tools: rows }), model(sheet({ columns: ['A A1', 'B B1', 'C C1'], records: '2-7', fill: 'A B' })));
+  assert.deepEqual(good(table)[1], [3, 'Drill', 59.8, 'S-2']);
+  const schema = { name: 'tools', columns: [{ name: 'name', type: 'string' }, { name: 'price', type: 'number' }, { name: 'serial_number', type: 'string' }] };
+  const field = (target, source, op = 'text') => ({ target, op, source, sources: null, part: null, order: null, separator: null, value: null, value_map: null, confidence: 0.95, why: 'It fits.' });
+  const { fields } = await suggestMapping({ schema, table, share: 'raw', provider: { name: 'fake', async complete() { return { output: { fields: [field('name', 'c1'), field('price', 'c2', 'number'), field('serial_number', 'c3')] } }; } } });
+  assert.deepEqual([fields.name.status, fields.price.status, fields.serial_number.status], ['ok', 'review', 'ok']);
+  assert.match(fields.price.why, /repeated on the rows below it, so a sum can count it twice/);
+});
+
 test('an approved mapping does not need the added columns that it does not read', async () => {
   const rows = [['Article', 'Name', 'Price'], ['Hooks'], ['Brass'], ['K-100', 'Wall hook', 4.1], ['Steel'], ['K-200', 'Door hook', 5.2]], schema = { name: 'articles', columns: [{ name: 'code', type: 'string', required: true }] };
   const { tables: [table] } = await read(workbook({ Stock: rows }), model(sheet({ columns: ['A A1', 'B B1', 'C C1'], records: '4-6', titles: 'A2', subtitles: 'A3 A5' })));

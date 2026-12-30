@@ -27,7 +27,7 @@ test('an optional target that most rows cannot fill is left out', async () => {
   const rows = (good, bad, count) => Array.from({ length: 10 }, (_, index) => [`I-${index}`, index < count ? bad : good]);
   const forms = {
     date: { good: '2019-07-29', bad: 'Q3 of 19', text: 'a date' }, datetime: { good: '2019-07-29 10:00', bad: '10 h', text: 'a date and time' }, boolean: { good: 'yes', bad: 'maybe', text: 'yes or no' },
-    integer: { good: '3', bad: '3.5', text: 'a whole number' }, number: { good: '3.5', bad: 'ask us', text: 'a number' },
+    integer: { good: '3', bad: '3.5', text: 'a whole number' }, number: { good: '3.5', bad: '3 or 4', text: 'a number' },
     enum: { good: 'new', bad: 'worn', text: 'one of the allowed values', values: ['new', 'used'] }, string: { good: 'short', bad: 'much too long', text: 'a text of up to 8 characters', maxLength: 8 }
   };
   for (const [type, { good, bad, text, ...more }] of Object.entries(forms)) for (const model of [false, true]) {

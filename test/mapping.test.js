@@ -230,11 +230,16 @@ test('a decimal comma, a currency and a percent sign are read only as the mappin
     ['149,00 €', comma, 149], ['1.234,56', comma, 1234.56], ['1 234,56 EUR', comma, 1234.56], ['1.500', comma, 1500], ['-€5,50', comma, -5.5],
     ['1,666', undefined, 1666], ['12.50 USD', undefined, 12.5], ['CHF 12.50', undefined, 12.5], ['US$ 1,200', undefined, 1200], [12.5, comma, 12.5],
     ['56.0%', { percent: 'number' }, 56], ['56.1%', { percent: 'fraction' }, 0.561], ['7,5 %', { decimal: ',', percent: 'fraction' }, 0.075], ['(2%)', { percent: 'number' }, -2],
-    ['12', { percent: 'number' }, 12], [0.56, { percent: 'fraction' }, 0.56], ['0', { percent: 'fraction' }, 0]
+    // A space can only separate the thousands, so it says nothing about the decimals.
+    ['1 886', undefined, 1886], ['1\u00a0234\u00a0567.50', undefined, 1234567.5], ['4\u202f600 ₽', undefined, 4600],
+    ['12', { percent: 'number' }, 12], [0.56, { percent: 'fraction' }, 0.56], ['0', { percent: 'fraction' }, 0],
+    // The unit says "one piece", or it names pieces.
+    ['12.50 ea', undefined, 12.5], ['$100 ea.', undefined, 100], ['5.00/each', undefined, 5], ['$1,250.00 per piece', undefined, 1250], ['12 pcs', undefined, 12], ['7,50 € / Stück', comma, 7.5], ['3 uds.', undefined, 3], ['5 st', undefined, 5], ['24个', undefined, 24]
   ]) assert.equal(parseNumber(value, format), expected, String(value));
   for (const [value, format, reason] of [
     ['149,00', undefined, /set decimal to ","/], ['1.5', comma, /set decimal to "\."/], ['1,23,456', comma, /^Not a number$/], ['56%', undefined, /percentage; set percent/],
-    ['12', { percent: 'fraction' }, /no percent sign/], [0.56, { percent: 'number' }, /without a percent sign/], ['$5 USD', undefined, /Not a number/], ['12.50 ea', undefined, /Not a number/]
+    ['12', { percent: 'fraction' }, /no percent sign/], [0.56, { percent: 'number' }, /without a percent sign/], ['$5 USD', undefined, /Not a number/], ['12.50 kg', undefined, /Not a number/], ['$5.00 / 100', undefined, /Not a number/], ['$5.00 per 100 pcs', undefined, /Not a number/],
+    ['12 34', undefined, /Not a number/], ['1 23 456', undefined, /Not a number/], ['1st', undefined, /Not a number/], ['ea', undefined, /Not a number/], ['$ each', undefined, /Not a number/], ['12 pcs per case', undefined, /Not a number/], ['15 (10 add on)', undefined, /Not a number/], ['12,50 ea', undefined, /set decimal to ","/]
   ]) assert.throws(() => parseNumber(value, format), { message: reason }, String(value));
 });
 
