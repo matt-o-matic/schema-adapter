@@ -305,14 +305,17 @@ Rules for suggestions:
 
 `src/tables.ts` finds the header and turns the rows into a table.
 
+- A row of words over columns of numbers is good evidence for a header. With such a row, the names are trusted, also if some names repeat or if an order form stands above the table.
 - Titles and a letterhead above the header go to `titles`. If most columns have no name, `headerSuspect` is true, because the first row is often a letterhead or a form.
 - Titles between the rows become the added column `Section`. A mapping can use it like any other column. If every title reads like "Category: Bolts", the column gets the name `Category` and keeps only the value.
+- A line with text in one cell can be a title or a record that has only a name. In a workbook, the format decides this if the titles are bold and the records look different.
 - The name of that column comes from the rows, so it can hold a value such as a customer. A masked request shows it only if its words are common column words or stand in the schema or the header. Otherwise it shows `Section`.
 - The same header again is skipped, also if it leaves out a name.
 - A cell such as "R1, R2," goes on in the next row if that row has nothing but the rest of the list.
+- Lists that stand side by side on one sheet become tables of their own.
 - A second table below the first one gets its own names. A row of names after a blank row or a title is not enough: it needs evidence, such as names of the first header in other columns, common column words that no other row has, or columns that change from text to numbers. Without evidence the table stays whole, and a note names the row.
 
-These rules were checked on 610 public workbooks and CSV files. The files stay out of the repository.
+These rules were checked on 1,082 public workbooks and CSV files. The files stay out of the repository.
 
 ## Tables in PDFs with text
 
