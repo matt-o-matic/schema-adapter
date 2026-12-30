@@ -3,6 +3,7 @@
 import { posix as path } from 'node:path';
 import { openArchive } from './archive.js';
 import { wordXmlToMarkdown, markdownTable, stripInertOfficeXml, decodeEntities } from './office-markdown.js';
+import { readText } from './charset.js';
 import { dropPrefix, parseSharedStrings, parseStyles, readWorksheet } from './xlsx.js';
 import { pageLines, pagePieces, pageToMarkdown } from '../pdf-tables.js';
 import { collectRules } from '../pdf-rules.js';
@@ -343,17 +344,6 @@ function delimited(text, delimiter, limits) {
   return { rows, rowNumbers };
 }
 
-function decodeText(bytes, warnings) {
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    warnings.push('The file is not UTF-8, so it was read as Windows-1252. Check accented characters.');
-    return new TextDecoder('windows-1252').decode(bytes);
-  }
-}
-
 const isRecord = item => Boolean(item) && typeof item === 'object' && !Array.isArray(item);
 
 function flatten(value, prefix, out) {
@@ -469,7 +459,10 @@ export async function convert({ bytes, format, limits, withPieces = false, withL
     scannedPages = drawn.flatMap((page, index) => page?.hidden ? [index + 1] : []);
   }
   else {
-    let text = decodeText(bytes, warnings);
+    // A page can name its character set. The first part of it has only plain letters.
+    const named = format === 'html' ? /<meta\b[^>]{0,200}\bcharset\s*=\s*["']?([\w-]{3,20})/i.exec(Buffer.from(bytes.subarray(0, 4096)).toString('latin1'))?.[1] : null;
+    let { text, warning } = readText(bytes, named);
+    if (warning) warnings.push(warning);
     // Old programs write a control code for a character that they cannot store, often a curly quote. A binary file is full of such codes.
     const codes = text.match(/[\x01-\x08\x0e-\x1f]/g)?.length ?? 0;
     if (text.includes('\0') || codes * 20 > text.length) fail('INVALID_FILE', 'The file contains binary data and not text.');

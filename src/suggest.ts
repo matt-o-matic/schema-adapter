@@ -18,10 +18,32 @@ const NOT_A_PERSON = /\b(company|business|vendor|plan|product|file|user|first|la
 export function typeFit(column: SchemaColumn, profile: ColumnProfile): number {
   const share = { number: profile.shares.number, integer: profile.shares.integer, date: profile.shares.date, datetime: profile.shares.date, boolean: profile.shares.boolean, string: undefined, enum: undefined }[column.type];
   if (share === undefined || !profile.filled) return 0;
+  // 1.250 can be a whole number with a mark for the thousands.
+  if (column.type === 'integer' && profile.decimal === 'either') return profile.shares.number < 0.5 ? -0.3 : 0.03;
   return share < 0.5 ? -0.3 : 0.03;
 }
 
 const baseLabel = (label: string): string => label.replace(/ \(\d+\)$/, '');
+
+const AMOUNT = /\b(?:prices?|costs?|amounts?|totals?|fees?|salary|wages?|revenue|balance|paid|due)\b/;
+
+/**
+ * Each number with a mark has exactly three digits behind it, such as 8.099 or 1,250. The values do not show if the mark starts
+ * the decimals, so the rest of the file and the kind of the target decide. A person checks the column, unless the file has a
+ * decimal point in other columns, because then the comma can only separate the thousands.
+ */
+function threeDigits(column: SchemaColumn, sources: ColumnProfile[], profiles: ColumnProfile[]): { decimal: '.' | ','; note: string } {
+  const marks = sources.map(item => item.marks ?? '').join('');
+  const others = profiles.filter(item => !sources.includes(item));
+  const check = 'The numbers do not show if the mark starts the decimals. Check this column.';
+  if (others.some(item => item.decimal === ',')) return { decimal: ',', note: 'Other columns have a decimal comma, so 1.234 is read as 1234 and 1,234 as 1.234. Check this column.' };
+  if (marks.includes('.') && marks.includes(',')) return { decimal: '.', note: `Some numbers have a point before the last three digits and others a comma. ${check}` };
+  if (marks.includes(',')) return { decimal: '.', note: others.some(item => item.decimal === '.') ? '' : `1,234 is read as 1234. ${check}` };
+  const told = (item: ColumnProfile): boolean => item.currencies.length > 0 || AMOUNT.test(normalizeName(item.label));
+  const amount = sources.some(told) || AMOUNT.test(normalizeName(`${column.name} ${column.description ?? ''}`));
+  const thousands = column.type === 'integer' || (amount && !others.some(item => item.decimal === '.' && told(item)));
+  return { decimal: thousands ? ',' : '.', note: `1.234 is read as ${thousands ? '1234' : 'a number with three decimals'}. ${check}` };
+}
 
 /** Sets the number format that the source columns show, adds the notes, and returns the highest confidence. */
 function numberFacts(field: NumberFormat, column: SchemaColumn, sources: ColumnProfile[], profiles: ColumnProfile[], notes: string[]): number {
@@ -30,8 +52,11 @@ function numberFacts(field: NumberFormat, column: SchemaColumn, sources: ColumnP
   const currencies = [...new Set(sources.flatMap(item => item.currencies))];
   if (marks.has('ambiguous') || (marks.has(',') && marks.has('.'))) { limit = 0.6; notes.push('Some numbers have a decimal comma and others a decimal point. Rows with the other mark are set aside.'); }
   else if (marks.has(',')) { field.decimal = ','; notes.push('The numbers have a decimal comma.'); }
-  else if (marks.has('either') && !marks.has('.') && profiles.some(item => item.decimal === ',')) { field.decimal = ','; limit = 0.6; notes.push('Other columns have a decimal comma, so 1.234 is read as 1234 and 1,234 as 1.234. Check this column.'); }
-  else delete field.decimal;
+  else {
+    const read = marks.has('either') && !marks.has('.') ? threeDigits(column, sources, profiles) : { decimal: '.' as const, note: '' };
+    if (read.decimal === ',') field.decimal = ','; else delete field.decimal;
+    if (read.note) { limit = 0.6; notes.push(read.note); }
+  }
   if (sources.some(item => item.percents)) {
     const named = [column.name, column.description ?? '', ...(column.aliases ?? [])].some(name => /\b(?:percent(?:age)?|pct)\b/.test(normalizeName(name)));
     field.percent ??= 'number';
@@ -40,6 +65,36 @@ function numberFacts(field: NumberFormat, column: SchemaColumn, sources: ColumnP
   } else delete field.percent;
   if (currencies.length > 1) { limit = 0.6; notes.push(`The amounts are in different currencies: ${currencies.join(', ')}. The number does not keep the currency.`); }
   return limit;
+}
+
+/** "PLASTIC SHEETS", "BALSA AND WOOD", "FOAM", "some of them are used": the last one is no title. Gives the number of such lines. */
+function oddTitles(titles: string[]): number {
+  const words = titles.filter(title => /\p{L}{2}/u.test(title)), odd = words.filter(title => /\p{Ll}/u.test(title)).length;
+  return words.length >= 4 && odd * 10 <= words.length * 3 ? odd : 0;
+}
+
+const isCapitals = (value: string): boolean => /\p{Lu}{3}/u.test(value) && !/\p{Ll}/u.test(value);
+
+/**
+ * Lines that look like titles, but the rows below them do not carry them. Either the line was set aside and the rows
+ * below it have no title, or it stands as a record among records with a price: "HOUSEHOLD GOODS | PER UNIT".
+ */
+function lostTitles(table: Table): number {
+  const section = table.columns.indexOf(table.sectionColumn!);
+  const titles = new Set<string>();
+  let lost = 0, waiting = 0, plain = 0, amounts = 0, rows = 0;
+  for (const { cells, problem } of table.rows) {
+    if (problem) { if (titles.size && /looks like a section label/.test(problem)) waiting += 1; continue; }
+    if (isBlank(cells[section])) lost += waiting;
+    else titles.add(toText(cells[section]));
+    waiting = 0;
+    const own = cells.filter((cell, index) => index !== section && !isBlank(cell)).map(cell => toText(cell));
+    rows += 1;
+    if (own.some(value => /\d/.test(value))) amounts += 1;
+    else if (own.length && isCapitals(own[0]!)) plain += 1;
+  }
+  // A record is only a title where the titles are in capitals and nearly every record has a number.
+  return lost + (plain && plain * 10 <= rows && amounts * 10 >= rows * 8 && titles.size > 1 && [...titles].filter(isCapitals).length * 10 >= titles.size * 8 ? plain : 0);
 }
 
 const TOTAL_WORDS = new Set(['total', 'totals', 'sum', 'combined', 'overall']);
@@ -258,6 +313,16 @@ export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, ta
       notes.push(sizes.sure ? `${facts.replace('most of them have', sizes.rows === 1 ? 'it has' : 'they have')} This looks like the product above in another size, so its name is repeated. If this is wrong, turn off fillDown.`
         : `${facts} If a blank name means the product above in another size, turn on fillDown.`);
     } else if (profile.index === 0 && profile.blank > 0 && profile.filled > 0) notes.push(`${profile.blank} cells in this first column are blank. If a blank means "same as above", turn on fillDown.`);
+    // A record without a name says too little about the item. Often the name stands in a row above, in a form that no rule knows.
+    const isTitle = field.op === 'text' && column.type === 'string' && (describes(column.name) || PART_NAME.test(normalizeName(column.name))) && !/\b(?:desc|descriptions?)\b/.test(normalizeName(column.name));
+    if (isTitle && !group?.sure && !sizes?.sure && profile.filled && profile.blank * 5 >= profile.filled + profile.blank) {
+      limit = Math.min(limit, 0.8);
+      notes.push(`${profile.blank} of ${profile.filled + profile.blank} rows have no name. Check where their names stand.`);
+    }
+    const odd = profile.label === table.sectionColumn ? oddTitles(profile.values) : 0;
+    if (odd) { limit = Math.min(limit, 0.6); notes.push(`Most titles between the rows are in capital letters, and ${odd} ${odd === 1 ? 'is' : 'are'} not. Such a line can be a remark, and then the title above it holds for the rows below.`); }
+    const lost = profile.label === table.sectionColumn ? lostTitles(table) : 0;
+    if (lost) { limit = Math.min(limit, 0.6); notes.push(`${lost} other ${lost === 1 ? 'row looks' : 'rows look'} like a title between the rows, but the rows below do not carry it. Check them.`); }
     if (field.op === 'date' || field.op === 'datetime') {
       if (profile.dateOrder === 'ambiguous') { field.order ??= 'MDY'; limit = Math.min(limit, 0.6); notes.push(`The dates can be read in either order, so ${field.order} is not certain.`); }
       else if (profile.dateOrder) { field.order = profile.dateOrder; notes.push(`The dates can only be ${profile.dateOrder}.`); }

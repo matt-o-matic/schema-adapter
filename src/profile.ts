@@ -16,6 +16,8 @@ export interface ColumnProfile {
   dateOrder: DateOrder | 'ambiguous' | null;
   /** The decimal mark that the values prove. `either` is a column such as 1,666, which can be 1666 or 1.666. */
   decimal: '.' | ',' | 'either' | 'ambiguous' | null;
+  /** For `either`: the marks in front of exactly three digits, such as "." for 8.099 and 12.990. */
+  marks?: string;
   /** Values with a percent sign. */
   percents: number;
   /** Cells such as #VALUE! or #REF!, which a spreadsheet program shows in place of a value. */
@@ -72,7 +74,7 @@ function profileColumn(label: string, index: number, table: Table, exact: boolea
     counts.set(value, (counts.get(value) ?? 0) + 1);
   }
   let monthFirst = false, dayFirst = false, eitherOrder = false;
-  let comma = false, point = false, either = false, percents = 0, errors = 0;
+  let comma = false, point = false, either = '', percents = 0, errors = 0;
   const currencies = new Set<string>();
   const totals = { number: 0, integer: 0, date: 0, boolean: 0 };
   let hasTime = false, leadingZeros = false, longDigits = false, maxLength = 0, words = 0, seen = 0, sampled = 0;
@@ -84,7 +86,7 @@ function profileColumn(label: string, index: number, table: Table, exact: boolea
       const mark = decimalMark(number.printed);
       comma ||= mark === ',';
       point ||= mark === '.';
-      either ||= mark === 'either';
+      if (mark === 'either') for (const sign of number.printed.match(/[.,]/g)!) if (!either.includes(sign)) either += sign;
       if (number.percent) percents += count;
       if (number.currency) currencies.add(number.currency);
     }
@@ -120,6 +122,7 @@ function profileColumn(label: string, index: number, table: Table, exact: boolea
     shares: { number: totals.number / of, integer: totals.integer / of, date: totals.date / of, boolean: totals.boolean / of },
     dateOrder: monthFirst !== dayFirst ? (monthFirst ? 'MDY' : 'DMY') : monthFirst || eitherOrder ? 'ambiguous' : null,
     decimal: comma !== point ? comma ? ',' : '.' : comma ? 'ambiguous' : either ? 'either' : null,
+    ...(comma === point && !comma && either ? { marks: either } : {}),
     percents, errors, currencies: [...currencies],
     hasTime, leadingZeros, longDigits, maxLength, meanWords: words / (filled || 1),
     // The lots of an auction count up from one too, but their numbers name the lots.
