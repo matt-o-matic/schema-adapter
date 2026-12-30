@@ -328,8 +328,13 @@ export function declaredCurrencies(lines: Line[], index: number): string[] {
   const line = lines[index]!;
   const { text, segments } = line;
   const labeled = labelIn(text, 'money') !== null;
-  for (const { text: cell } of segments) {
+  for (const [at, { text: cell }] of segments.entries()) {
     if (cell.replace(/[\d.,]+/g, ' ').trim().split(/\s+/).length > 5) continue;
+    // OCR reads a spot as "¢" or "¥". On a scan, a sign without an amount beside it or below it is no currency.
+    if (line.fromImage && /^\W*\p{Sc}\W*$/u.test(cell)) {
+      const below = (lines[index + 1]?.segments ?? []).filter(item => item.x0 < segments[at]!.x1 && item.x1 > segments[at]!.x0);
+      if (![segments[at - 1], segments[at + 1], ...below].some(item => /^\W*\d[\d.,\s]*\W*$/.test(item?.text ?? ''))) continue;
+    }
     // "EUR", "Total (EUR)" or "Amount EUR" as a header or a label. "CAD drawings" is not one.
     const header = (isCurrency(cell) && cell.trim() !== 'RM') || labelIn(cell, 'money') || new RegExp(AMOUNT_WORD, 'i').test(cell) || (!/\d/.test(cell) && ['amount', 'price'].includes(labelIn(cell, 'cell')?.concept ?? ''));
     if (header) for (const [symbol] of cell.matchAll(ANY_SYMBOL)) found.add(symbol);

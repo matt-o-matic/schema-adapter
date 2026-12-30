@@ -29,10 +29,18 @@ export function hasExtraSigns(number: string, ocr: string): boolean {
   for (const sign of ocr) if (sign === number[at]) at += 1;
   return at === number.length;
 }
-/** True if one of the scanned pages shows the number with signs too many or too few, and at least three other pages show it well. */
+/** Digits that OCR takes for each other on a worn or a dark print. */
+const LIKE = ['38', '35', '56', '68', '08', '06', '09', '17', '27', '14', '49', '89', '39', '58'];
+/** True if two numbers have one other digit, and the two digits look alike: "90313" and "90813". */
+export function hasOtherDigit(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length < 5) return false;
+  const other = [...a].flatMap((sign, at) => sign === b[at] ? [] : [[sign, b[at]!].sort().join('')]);
+  return other.length === 1 && LIKE.includes(other[0]!);
+}
+/** True if one of the scanned pages shows the number with signs too many or too few or with another digit, and at least three other pages show it well. */
 export function isMisreadOnce(number: string, ocr: string, spots: { text: string; page: number }[]): boolean {
   const key = (text: string): string => text.replace(/\s+/g, '').toUpperCase();
-  if (!hasExtraSigns(key(number), key(ocr)) && !hasExtraSigns(key(ocr), key(number))) return false;
+  if (!hasExtraSigns(key(number), key(ocr)) && !hasExtraSigns(key(ocr), key(number)) && !hasOtherDigit(key(number), key(ocr))) return false;
   const pagesWith = (wanted: string): number => new Set(spots.filter(({ text }) => key(text) === key(wanted)).map(({ page }) => page)).size;
   return pagesWith(ocr) === 1 && pagesWith(number) >= 3;
 }

@@ -4,7 +4,7 @@ import { AdapterError } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse } from '../types.js';
 import { amountsIn, codeSpots, CURRENCIES, hasWords, isMisreadPage, isSummary, labelIn, pageOf, remembering, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
-import { distance, hasExtraLetter, isMisreadOnce, looksSame, shape } from './lookalike.js';
+import { distance, hasExtraLetter, hasOtherDigit, isMisreadOnce, looksSame, shape } from './lookalike.js';
 import { DOCUMENT_TITLE } from './parties.js';
 import { tableHeader } from './table-header.js';
 import type { Line, Page } from './pages.js';
@@ -415,6 +415,8 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       const follows: boolean = Boolean(previous && n !== null && n > 1 && previous.position?.n === n - 1 && (count === null || (previous.position.of ?? count) === count));
       if (follows && count === null && previous!.position!.of) segment.position = { n: n!, of: previous!.position!.of };
       // "Invoice 039978, sheet 37" behind sheet 36 of "T039978": OCR lost the letter.
+      // Page 32 of 47 with the number 90313, behind 31 pages with 90813, has one misread digit.
+      if (follows && count !== null && segment.image && segment.number && before!.number && before!.segments.length > 1 && hasOtherDigit(before!.number, segment.number)) segment.number = before!.number;
       if (follows && segment.image && segment.number && before!.number && segment.number !== before!.number && withoutLetter(before!.number, segment.number)) {
         if (segment.number.length < before!.number.length) segment.number = before!.number; else before!.number = segment.number;
       }
@@ -423,7 +425,9 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       let reason: [ReviewReason, string] | null = null;
 
       // A page with its own total after a complete document is a copy or another document, also if the model says "continues".
-      const again = closed && !follows && hasTotal(segment.lines);
+      // The second page of two, with the same number and behind one page whose count OCR lost, is the rest of the document.
+      const rest = n !== null && n > 1 && segment.image && before !== null && !previous?.position && before.segments.length === n - 1;
+      const again = closed && !follows && !rest && hasTotal(segment.lines);
       if (segment.number && before && before.number === segment.number && !again && !(n === 1 && before.segments.length) && (segment.role === 'continues' || n !== null || !closed)) {
         target = before;
         if (n !== null && previous?.position && n !== previous.position.n + 1) reason = ['page-out-of-order', `Page ${page.page} is part ${n} of this document, but it comes after part ${previous.position.n}.`];

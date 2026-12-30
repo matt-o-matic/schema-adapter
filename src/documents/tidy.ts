@@ -10,7 +10,7 @@ const PAGE_NUMBER = /^\W*page\W*\d+\s*(?:of|\/)\s*\d+\W*$|^\W*\d{1,3}\s+of\s+\d{
 const MISREAD_PAGE_NUMBER = /^\W*(?:page\W*)?[\dlI|]{1,3}\s*[o0]\s?f\s*[\dlI|]{1,3}\W*$/i;
 const isPageNumber = ({ text, fromImage }: Line): boolean => PAGE_NUMBER.test(text) || Boolean(fromImage && MISREAD_PAGE_NUMBER.test(text));
 /** Leaves out the lines that hold only a page number, such as "Page 1 of 2", and the column of row numbers. A quantity and its unit get their own cells. */
-export const tidyLines = (lines: Line[]): Line[] => withoutRowNumbers(withUnitsApart(withOneSign(withoutRates(withNamesApart(withoutSpots(lines.filter(line => !isPageNumber(line))))))));
+export const tidyLines = (lines: Line[]): Line[] => withoutRowNumbers(withUnitsApart(withOneSign(withoutRates(withNamesApart(withUsualSigns(withoutSpots(lines.filter(line => !isPageNumber(line)))))))));
 
 /**
  * Two names of columns can touch: "Customer Order RefVendor ID" above "10-3685 | 42350-7". The line below then has more cells, and
@@ -35,6 +35,29 @@ const withoutSpots = (lines: Line[]): Line[] => lines.map(line => {
   const segments = line.fromImage && /(?:^|\s)[oO]{2,3}(?:\s|$)/.test(line.text) ? line.segments.filter(({ text }) => !/^\s*[oO]{2,3}\s*$/.test(text)) : line.segments;
   return segments.length && segments.length < line.segments.length ? { ...line, segments, text: segments.map(({ text }) => text).join('  ') } : line;
 });
+
+/** A dark spot in a name looks like a period: "Month end close.and review". If at least three other lines have the name without it, the spot is dirt. */
+function withUsualSigns(lines: Line[]): Line[] {
+  // The letters and digits, with the marks between two digits: "1.5 in" and "15 in" are two names.
+  const key = (text: string): string => text.toLowerCase().replace(/(?<=\d)[.,/](?=\d)/g, mark => ({ '.': 'p', ',': 'c' })[mark] ?? 's').replace(/[^\p{L}\p{N}]/gu, '');
+  const isName = (text: string): boolean => text.length >= 8 && text.length <= 120 && /\p{L}{3}/u.test(text);
+  const forms = new Map<string, Map<string, number>>();
+  for (const { fromImage, segments } of lines) if (fromImage) for (const { text } of segments) if (isName(text)) {
+    const own = forms.get(key(text)) ?? new Map<string, number>();
+    forms.set(key(text), own.set(text, (own.get(text) ?? 0) + 1));
+  }
+  const usual = new Map<string, string>();
+  for (const own of forms.values()) {
+    if (own.size < 2) continue;
+    const [[form, count]] = [...own].sort((a, b) => b[1] - a[1]) as [[string, number]];
+    if (count >= 3) for (const [text, times] of own) if (times === 1 && text !== form && text.replace(/[.,;:'`´·\s]/g, '') === form.replace(/[.,;:'`´·\s]/g, '')) usual.set(text, form);
+  }
+  return !usual.size ? lines : lines.map(line => {
+    if (!line.fromImage || !line.segments.some(({ text }) => usual.has(text))) return line;
+    const segments = line.segments.map(segment => ({ ...segment, text: usual.get(segment.text) ?? segment.text }));
+    return { ...line, segments, text: segments.map(({ text }) => text).join('  ') };
+  });
+}
 
 /** OCR reads "VAT 6%" as "VAT €%". This is not an amount in euros. */
 const withoutRates = (lines: Line[]): Line[] => lines.map(line => {
@@ -156,13 +179,15 @@ export function withPrintedNames(schema: TableSchema, raw: RawRecord, lines: Lin
       if (complete && !/\d/.test(words[0]!) && !/\d/.test(words.at(-1)!)) cells.set(row, { ...(cells.get(row) ?? row.cells), [name]: complete });
       continue;
     }
-    if (!/[.;](?=\s|$)|[–—]/.test(value)) continue;
+    if (!/[.;](?=\s|$)|[–—]|\p{L}[.,;:'`][\p{L}\d]|^[.,;:'`]/u.test(value)) continue;
     // The place of a sign is the number of letters and digits in front of it, because OCR can lose a space.
     const placesOf = (sign: RegExp): Set<number> => new Set([...own.matchAll(sign)].map(({ index }) => bare(own.slice(0, index)).length));
-    const [commas, hyphens] = [placesOf(/,/g), placesOf(/-/g)];
+    const [commas, hyphens, spaces] = [placesOf(/,/g), placesOf(/-/g), placesOf(/(?<![.,;:'`])\s/g)];
     const text = value.replace(/[.;](?=\s)/g, (sign, at: number) => commas.has(bare(value.slice(0, at)).length) ? ',' : sign)
       // The model writes "0–100 psi" for the printed "0-100 psi".
       .replace(/[–—]/g, (sign, at: number) => hyphens.has(bare(value.slice(0, at)).length) ? '-' : sign)
+      // The model and OCR can both read a spot between two words as a period.
+      .replace(/(?<=\p{L})[.,;:'`](?=[\p{L}\d])/gu, (sign, at: number) => spaces.has(bare(value.slice(0, at)).length) ? ' ' : sign)
       // Dirt behind a name can look like a period.
       .replace(/(?<=\p{L}{3})\.\s*$/u, sign => /\.\s*$/.test(own) ? sign : '');
     cells.set(row, { ...(cells.get(row) ?? row.cells), [name]: text });

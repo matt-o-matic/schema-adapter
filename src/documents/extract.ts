@@ -10,7 +10,7 @@ import { requireSchema } from '../schema.js';
 import type { JsonSchema, Limits, ModelProvider, ModelResponse, OutputRow, SchemaColumn, TableSchema } from '../types.js';
 import { confirmValues } from './confirm.js';
 import { compareReadings } from './agreement.js';
-import { conceptOf, readAmounts } from './labels.js';
+import { amountsIn, conceptOf, readAmounts } from './labels.js';
 import { readPages, type Line, type Page } from './pages.js';
 import { isPlace } from './parties.js';
 import { withChargeRows } from './repair.js';
@@ -19,7 +19,7 @@ import { clearTerms, dateOrders } from './settle.js';
 import { areScansOfOne, pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
 import { tidyLines, withoutContacts, withPrintedNames } from './tidy.js';
 import { enlarged } from './transcript.js';
-import { checkRecord, type Assume, type CheckedRecord, type Cited, type CitedRow, type RawRecord, type RecordReview, type TotalResult, type ValueSource } from './verify.js';
+import { NO_LINE, checkRecord, type Assume, type CheckedRecord, type Cited, type CitedRow, type RawRecord, type RecordReview, type TotalResult, type ValueSource } from './verify.js';
 
 export interface ExtractProgress { stage: 'read' | 'split' | 'extract'; done: number; total: number }
 
@@ -68,6 +68,8 @@ export interface ExtractResult {
 }
 
 const PAGES_IN_PART = 6;
+/** How many pages of one document the model reads a second time. */
+const MOST_AGAIN = 6;
 
 const INSTRUCTIONS = `You copy values from one document, such as a receipt, a quote or an invoice.
 Return each value exactly as printed, with its signs, separators and currency symbols. Do not convert, calculate, correct, translate or complete a value.
@@ -150,6 +152,31 @@ function partsOf(record: FoundRecord, pages: Map<number, Page>): Part[] {
     }
   }
   return parts;
+}
+
+/** The rows for which the document has no line, as `lines[3]`. */
+const lostRows = (schema: TableSchema, checked: CheckedRecord): string[] => [...new Set(checked.review.filter(({ reason, message }) => reason === 'not-found' && message === NO_LINE).map(({ path }) => path!.replace(/\.[^.]*$/, '')))]
+  .filter(path => (schema.children ?? []).some(({ name }) => path.startsWith(`${name}[`)));
+const pageOf = (row: CitedRow, lines: Map<number, Line>): number | null => (row.line === null ? undefined : lines.get(row.line)?.page) ?? row.page;
+/** The pages of a long document on which the model returned rows that are not there, and left out rows that are there. A model that reads many similar
+ * pages at the same time can invent a page. Another reading of this page alone is mostly right. */
+function pagesWithLostRows(schema: TableSchema, { raw, checked }: Pick<Reading, 'raw' | 'checked'>, lines: Line[]): number[] {
+  const byId = new Map(lines.map(line => [line.id, line])), lost = new Map<number, number>();
+  for (const path of lostRows(schema, checked)) {
+    const [, name, at] = /^(.*)\[(\d+)\]$/.exec(path)!, row = raw.children[name!]?.[Number(at)], page = row ? pageOf(row, byId) : null;
+    if (page !== null) lost.set(page, (lost.get(page) ?? 0) + 1);
+  }
+  const used = new Set(Object.values(checked.sources).map(({ line }) => line));
+  const unused = (page: number): number => lines.filter(line => line.page === page && !used.has(line.id) && amountsIn(line.text).filter(({ money }) => money).length > 1).length;
+  return [...lost].filter(([page, rows]) => rows > 1 && unused(page) > 1).map(([page]) => page).slice(0, MOST_AGAIN);
+}
+/** The rows with those of one page from another answer. */
+function withRowsOf(children: RawRecord['children'], fresh: RawRecord['children'], page: number, lines: Line[]): RawRecord['children'] {
+  const byId = new Map(lines.map(line => [line.id, line]));
+  return Object.fromEntries(Object.entries(children).map(([name, rows]) => {
+    const at = rows.findIndex(row => pageOf(row, byId) === page), others = rows.filter(row => pageOf(row, byId) !== page);
+    return [name, at < 0 ? rows : [...others.slice(0, at), ...(fresh[name] ?? []), ...others.slice(at)]];
+  }));
 }
 
 /** True for a document with a customer and a due date, an order number or payment terms, or with a customer that has an address. The answers of the model show it, also if the labels are not known. */
@@ -243,6 +270,21 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
   const answers: (() => void)[][] = parts.map(() => []);
   const raws: RawRecord[] = parts.map(() => ({ fields: Object.create(null), children: Object.create(null) }));
   const broken = new Set<number>();
+  /** The items of one page, from a question about this page alone. Null if there is no answer: the first answer then stays. */
+  const rowsOf = async (part: Part): Promise<RawRecord['children'] | null> => {
+    const { request, fields, children } = extractRequest(schema, part);
+    try {
+      const images = request.images && await Promise.all(request.images.map(async image => ({ ...image, data: await enlarged(image.data) })));
+      const { output, usage: used } = await ask<RawAnswer>(provider, { ...request, ...(images ? { images } : {}), signal });
+      count(used);
+      const answer: RawRecord = { fields: Object.create(null), children: Object.create(null) };
+      readAnswer(output, part, fields, children, answer);
+      return answer.children;
+    } catch (error) {
+      if (!(error instanceof AdapterError) || error.code === 'ABORTED') throw error;
+      return null;
+    }
+  };
   // The parts of a long record run at the same time. The record is checked when its last part arrives.
   const work = parts.flatMap((list, index) => list.map((part, position) => ({ part, index, position })));
   await pool(work, concurrency, async ({ part, index, position }) => {
@@ -264,8 +306,22 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
         clearTerms(schema, checked, within);
         return checked;
       };
-      const values = readAmounts(lines, () => withChargeRows(schema, withPrintedNames(schema, withoutContacts(schema, raw, lines), lines), lines));
-      found[index] = { record, raw: values, numbers, lines, check, checked: check(assume, lines, values) };
+      const read = (): Pick<Reading, 'raw' | 'checked'> => {
+        const values = readAmounts(lines, () => withChargeRows(schema, withPrintedNames(schema, withoutContacts(schema, raw, lines), lines), lines));
+        return { raw: values, checked: check(assume, lines, values) };
+      };
+      let result = read();
+      for (const page of numbers.length > 1 ? pagesWithLostRows(schema, result, lines) : []) {
+        const [alone] = partsOf({ ...record, segments: record.segments.filter(segment => segment.page === page) }, byNumber);
+        const fresh = await rowsOf(alone!);
+        if (!fresh) continue;
+        const before = raw.children;
+        raw.children = withRowsOf(before, fresh, page, lines);
+        const next = read();
+        if (lostRows(schema, next.checked).length < lostRows(schema, result.checked).length && next.checked.review.length < result.checked.review.length) result = next;
+        else raw.children = before;
+      }
+      found[index] = { record, ...result, numbers, lines, check };
     } catch (error) {
       if (!(error instanceof AdapterError) || error.code === 'ABORTED') throw error;
       if (broken.has(index)) return;

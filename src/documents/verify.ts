@@ -6,7 +6,7 @@ import { normalizeName, similarity } from '../names.js';
 import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, TableSchema, TotalCheck } from '../types.js';
 import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, isWhole, joinMarks, joinedDate, labelAt, labelFor, labelIn, namedDate, notSale, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
-import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isIntro, isRegistration, isRivalName, isScrap, letters, notName, sameBrand, withoutIntro } from './parties.js';
+import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isFilledField, isIntro, isRegistration, isRivalName, isScrap, letters, notName, sameBrand, withoutIntro } from './parties.js';
 import { isMisreadOnce } from './lookalike.js';
 import { tableHeader } from './table-header.js';
 import { CONTACT } from './tidy.js';
@@ -40,6 +40,8 @@ export interface ValueSource { page: number; line: number; text: string }
 export interface TotalResult { equals: string; sum: string[]; expected: number | null; actual: number | null; ok: boolean | null }
 
 export interface Cited { value: string | null; line: number | null; page: number | null }
+/** The message for each value of a row that no line of the document shows. */
+export const NO_LINE = 'The line of this item was not found in the document.';
 export interface CitedRow { line: number | null; lastLine: number | null; page: number | null; cells: Record<string, string | null> }
 /** Several answers for one field come from the parts of a long record. */
 export interface RawRecord {
@@ -482,7 +484,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
           if (column.required) add(path, 'missing', `The document shows no ${column.name} for this line.`);
           continue;
         }
-        if (!span) { add(path, 'not-found', 'The line of this item was not found in the document.', value); continue; }
+        if (!span) { add(path, 'not-found', NO_LINE, value); continue; }
         if (mixed[position] || disordered[position]) { add(path, 'same-source', 'The lines of two items overlap, so this value can belong to the other item.', value); continue; }
         const accepted = checkCell(column, value, within, header, path, proof, shown);
         if (!accepted) continue;
@@ -705,8 +707,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     }
     try {
       const text = lines[place.index]!.segments[place.segment]!.text;
-      // A spot in front of the price on a scan: the count and the amount have no sign, so the price has none.
-      const spots = concept === 'price' && proven && lines[place.index]!.fromImage ? within.flatMap(index => lines[index]!.segments.filter(({ text }) => /[-−–]/.test(text) && !/\p{L}/u.test(text))).length : 0;
+      // A spot in front of the price or the count on a scan: the other one and the amount have no sign, so this one has none.
+      const spots = (concept === 'price' || concept === 'quantity') && proven && lines[place.index]!.fromImage ? within.flatMap(index => lines[index]!.segments.filter(({ text }) => /(?:^|[^\p{L}\p{N}])[-−–](?![-−–])|\d\s*[-−–]\s*$/u.test(text) && !/\p{L}/u.test(text))).length : 0;
       if (kind === 'money' && spots !== 1 && signApart(place, amountsIn(text).find(item => item.start === place.start)!, header)) throw new ConversionError('The amount has a sign or a credit mark that stands apart', value);
       const amount = kind === 'money' ? amountsIn(text).find(item => item.start === place.start)! : null;
       const plain = !amount ? dateText(column, place, value) : (concept === 'quantity' && proven && plainNumber(amount.number, mark) === null ? plainQuantity(amount.number) : null) ?? convertAmount(amount);
@@ -1118,7 +1120,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
 
   /**
    * "CGST 210.37, SGST 210.37" or "GST 1,085.24, PST 1,519.34": a document can print several taxes and no sum of them. The tax is then
-   * their sum, if the total proves it and the model returned one of them, all of them or the sum. Returns the name of the column if several taxes are printed.
+   * their sum, if the total proves it and the model returned one of them, all of them, the sum or nothing. Returns the name of the column if several taxes are printed.
    */
   function severalTaxes(): string | null {
     const column = schema.columns.find(item => isNumeric(item) && conceptOf([item.name, ...(item.aliases ?? [])], 'money') === 'tax');
@@ -1138,7 +1140,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     // One tax can stand in the summary and in a table too.
     for (const list of [parts.filter(part => part.clear), parts, parts.filter((part, at) => parts.findIndex(other => other.name === part.name && other.value === part.value) === at)]) {
       const sum = cents(list.reduce((all, { value }) => all + value, 0));
-      if (list.length < 2 || !said.length || !said.every(value => near(value, Math.abs(sum)) || list.some(part => near(value, Math.abs(part.value)))) || !proves(sum)) continue;
+      if (list.length < 2 || !said.every(value => near(value, Math.abs(sum)) || list.some(part => near(value, Math.abs(part.value)))) || !proves(sum)) continue;
       const result = convert(column, String(sum), column.name, String(sum));
       if (!result) return column.name;
       review.splice(0, review.length, ...others);
@@ -1149,10 +1151,23 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     return column.name;
   }
 
+  /** Where the names of the items start, the first line of an item, and the first subtotal, tax or total below it. */
+  let itemPlace: { starts: Set<number>; first: number; sum: number } | undefined;
+  function placeOfItems(): { starts: Set<number>; first: number; sum: number } {
+    const first = [...usedLines].reduce((least, index) => Math.min(least, index), Infinity);
+    const starts = new Set([...usedLines].flatMap(index => lines[index]!.segments.flatMap(({ text, x0 }) => /\p{L}{3}/u.test(text) ? [-10, -5, 0, 5, 10].map(more => Math.round((x0 + more) / 5)) : [])));
+    return { starts, first, sum: flow.steps.reduce((least, { concept, index }) => ['subtotal', 'total', 'tax'].includes(concept ?? '') && index > first ? Math.min(least, index) : least, Infinity) };
+  }
+  /** True for a fee in the table of the items, such as "Fuel surcharge | 81.00": its name starts where the names of the items start, and no subtotal is above it. */
+  function isFeeItem(index: number): boolean {
+    const name = lines[index]!.segments.find(({ text }) => labelIn(text, 'money')?.concept === 'fee');
+    const { starts, sum } = itemPlace ??= placeOfItems();
+    return name !== undefined && starts.has(Math.round(name.x0 / 5)) && index < sum;
+  }
   /** What the document adds to the total, and no column has: a fee, and the rounding, which is often printed without its sign. */
   function extras(): { name: string; value: number }[] {
     const has = (concept: string): boolean => schema.columns.some(item => isNumeric(item) && conceptOf([item.name, ...(item.aliases ?? [])], 'money') === concept);
-    const fees = has('fee') ? [] : flow.steps.filter(item => item.concept === 'fee' && item.labelIndex === item.index && !/\b(?:ship|deliver|freight|carriage|courier|post|handling|haul|transport|cart)/i.test(lines[item.index]!.text) && !isFeeSentence(lines[item.index]!));
+    const fees = has('fee') ? [] : flow.steps.filter(item => item.concept === 'fee' && item.labelIndex === item.index && !/\b(?:ship|deliver|freight|carriage|courier|post|handling|haul|transport|cart)/i.test(lines[item.index]!.text) && !isFeeSentence(lines[item.index]!) && !isFeeItem(item.index));
     const fee = cents(fees.slice(0, 6).reduce((sum, { value }) => sum + value, 0)), round = has('rounding') ? 0 : flow.steps.findLast(item => item.concept === 'rounding' && Math.abs(item.value) < 1)?.value ?? 0;
     return [...(fee ? [{ name: 'fee', value: fee }] : []), ...(round ? [fee, 0].slice(fee ? 0 : 1).flatMap(more => [round, -round].map(value => ({ name: more ? 'fee + rounding' : 'rounding', value: cents(more + value) }))) : [])];
   }
@@ -1222,7 +1237,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const phrase = /\b(?:invoiced?\s+(?:from|by)|(?:sold|issued|billed)\s+(?:from|by)|payee|remittance|(?:remit(?:tance)?(?:\s+(?:all\s+)?(?:payments?|checks?|cheques?))?|send\s+(?:all\s+|your\s+)?(?:payments?|checks?|cheques?|remittances?))\s+to|payable\s+to|pay\s+to(?:\s+the\s+order\s+of)?|thank\s+you\s+for\s+(?:choosing|visiting|shopping\s+(?:at|with)))\s*:?\s*(.*)$/i.exec(text);
       if (!phrase && (!label || (!label[1] && label[2]))) continue;
       const below = lines[index + 1]?.page === line.page ? lines[index + 1]!.segments.find(item => item.x0 < x1 && item.x1 > x0)?.text : undefined;
-      const name = squash((phrase ? phrase[1] : label![2]) || line.segments[segment + 1]?.text || below || '');
+      // "Remit to: | Amount Due $45.00" has the name in the next line.
+      const beside = line.segments[segment + 1]?.text;
+      const name = squash((phrase ? phrase[1] : label![2]) || (beside && !isFilledField(beside) ? beside : below) || '');
       if ((name.match(/\p{L}/gu)?.length ?? 0) < 3 || datesIn(name).length || labelIn(name, 'code')) continue;
       // "Remit to: PO Box 12" and "payable to us" have no name.
       if (phrase && (/^\W*(?:\d|p\.?\s?o\.?\s+box|\p{Ll})/u.test(name) || /^\W*p\.?\s?o\.?\s+box/i.test(name) || /\b(?:address|above|below|following|accounts?|bank|us|our|lock\s?box|billing|accounting|finance|treasury|collections|department|dept|office)\b|@|www\.|https?:/i.test(name))) continue;

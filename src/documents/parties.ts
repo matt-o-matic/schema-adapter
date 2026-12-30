@@ -1,5 +1,5 @@
 // The lines at the top of a document: which of them can be the name of the company that wrote it.
-import { datesIn, labelIn } from './labels.js';
+import { amountsIn, datesIn, labelIn } from './labels.js';
 
 const COMPANIES = 'inc|llc|ltd|limited|corp|corporation|co|company|gmbh|ag|plc|lp|llp|sa|s\\.\\s?a|srl|s\\.\\s?r\\.\\s?l|bv|b\\.\\s?v|pty|kg|ohg|oy|ab|aps|sdn\\.?\\s?bhd|bhd|s\\/b|pte|pvt|ltda|lda|sarl|s\\.\\s?l|nv|n\\.\\s?v';
 export const COMPANY_SUFFIX = new RegExp(`^[\\s,]*(?:${COMPANIES})\\b`, 'i');
@@ -61,6 +61,12 @@ const OTHER_FIELD = /^\W*(?:www\.|https?:)|\S@\S+\.\p{L}|\d:\d\d|[$€£]\s?\d|^
 /** "Invoice No. A-1" and "Date: 2026-02-03" have their own value, so they say nothing about the name beside them. */
 export const hasOwnLabel = (text: string): boolean => ['invoice', 'receipt', 'quote', 'document'].includes(labelIn(text, 'code')?.concept ?? '');
 const hasOwnValue = (text: string): boolean => (datesIn(text).length > 0 && labelIn(text, 'date') !== null) || (/\d\W*$/.test(text) && hasOwnLabel(text));
+/** True for a field that stands beside a name and is no name: "Amount Due $1,787.48", "Due date: 5 May 2026", and "Amount enclosed $" for the hand of the customer. */
+export function isFilledField(text: string): boolean {
+  if (hasOwnValue(text) || /\p{L}[^\p{L}]*(?:[:$€£]|_{2,})\W*$/u.test(text)) return true;
+  const label = labelIn(text, 'money'), amounts = amountsIn(text);
+  return label !== null && amounts.length === 1 && !/\p{L}{3}/u.test(text.slice(0, label.start) + text.slice(label.end, amounts[0]!.start) + text.slice(amounts[0]!.end));
+}
 const isVendorLabel = (text: string): boolean => VENDOR_INTRO.test(text) || VENDOR_CELL.test(text) || DOCUMENT_TITLE.test(text);
 /** True for a text that can stand in front of the name of the vendor. */
 export const isIntro = (text: string): boolean => (!/\p{L}{2,}/u.test(text) && !/\bc\/o\b/i.test(text)) || hasOwnValue(text) || isVendorLabel(text) || FIELD.test(text);

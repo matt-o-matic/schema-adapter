@@ -46,11 +46,16 @@ const signs = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}
 /** "S1/0000689" and "P0-48308" mix letters and digits. "SI/0000689" has a group of letters and a group of digits. */
 const orderly = (text: string): boolean => text.split(/[^\p{L}\p{N}]+/u).every(part => /^(?:\p{L}*|\p{N}*|\p{L}+\p{N}+)$/u.test(part));
 
+/** True for an amount with a minus or a bracket, also with the minus behind it: "20.00-". */
+const isSigned = (text: string): boolean => /^\W*[-−–(]|\d\s*[-−–]\W*$/.test(text);
+
 /** Money with the same digits and the same number of decimals: "9.793.20" and "9,793.20". */
 function sameDigits(model: string, ocr: string): boolean {
   const decimals = (text: string): number => /[^\d](\d+)\D*$/.exec(text)?.[1]!.length ?? 0;
-  return digitsOf(model).length >= 3 && digitsOf(model) === digitsOf(ocr) && decimals(model) === decimals(ocr) && /^\W*\d(?:\W?\d)*\W*$/.test(ocr) && /^\W*[-−–(]/.test(model) === /^\W*[-−–(]/.test(ocr);
+  return digitsOf(model).length >= 3 && digitsOf(model) === digitsOf(ocr) && decimals(model) === decimals(ocr) && /^\W*\d(?:\W?\d)*\W*$/.test(ocr) && isSigned(model) === isSigned(ocr);
 }
+/** True for "131850" as the reading of "1,318.50": OCR lost the point and the comma, and all digits agree. */
+const isWithoutPoint = (model: string, ocr: string): boolean => /^\D{0,4}\d{3,9}\W?$/.test(ocr) && !/\p{L}/u.test(ocr) && /\d[.,]\d\d\W*$/.test(model) && digitsOf(model) === digitsOf(ocr) && isSigned(model) === isSigned(ocr);
 /** The number of digits that can differ if arithmetic proves the number. OCR loses and adds digits where dirt touches them. */
 const closeTo = (wanted: string, text: string): number => { const far = distance(digitsOf(wanted), digitsOf(text)); return digitsOf(text) && far <= Math.max(1, Math.ceil(digitsOf(wanted).length / 2)) ? far : Infinity; };
 
@@ -85,6 +90,8 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     const plain = amount && !others.length ? plainNumber(amount.number, mark) ?? plainNumber(amount.number, usualMark([], text!)) : null;
     return plain === null ? null : Number(plain) * (amount!.negative ? -1 : 1);
   };
+  /** True if the amounts of the document have cents. An amount without them has then lost its point. */
+  const withCents = mark !== null && lines.reduce((sum, { segments }) => sum + segments.filter(({ text }) => /\d[.,]\d\d\W*$/.test(text)).length, 0) >= 4;
   const near = (a: number, b: number): boolean => Math.abs(a - b) < 0.0051;
   const change = (index: number, segment: number, start: number, end: number, text: string): void => {
     changed = true;
@@ -130,7 +137,7 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
       if (row.page !== null && lines[index]!.page !== row.page) continue;
       const have = normalizeName(lines[index]!.text).split(' ');
       const named = words.length ? words.filter(word => have.some(other => other === word || (word.length >= 4 && distance(word, other, 3) * 4 <= word.length))).length / words.length : 0;
-      const counted = numbers.length ? numbers.filter(value => holds(index, value)).length / numbers.length : 0;
+      const counted = numbers.length ? numbers.filter(value => holds(index, value) || (withCents && lines[index]!.segments.some(({ text }) => isWithoutPoint(value, text.trim())))).length / numbers.length : 0;
       const score = named + counted;
       if (score >= 0.8 && (!best || score > best.score + 0.01)) best = { index, score };
       if (score >= 1.9) break;
@@ -183,7 +190,7 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     const named = new Set(child.columns.filter(item => !isNumeric(item)).flatMap(column => (row.cells[column.name] ?? '').toLowerCase().split(/\s+/)));
     for (const cell of missing) {
       const free = tokens(index).filter(token => (!named.has(token.text.toLowerCase()) || token.text === out[index]!.segments[token.segment]!.text.trim()) && !cells.some(other => other !== cell && amountsIn(token.text)[0]?.number === amountsIn(other.text)[0]?.number));
-      const same = free.filter(token => sameDigits(cell.text, token.text));
+      const same = free.filter(token => sameDigits(cell.text, token.text) || (withCents && cell.concept !== 'quantity' && token.text === out[index]!.segments[token.segment]!.text.trim() && isWithoutPoint(cell.text, token.text)));
       const place = (cell.concept === 'amount' ? same.at(-1) : same[0]) ?? (proven ? misreadCell(cell.text, free, cell.concept, index) : undefined);
       if (!place) continue;
       if (same.includes(place) && printedForm(cell.text, place.text)) { row.cells[cell.name] = place.text; changed = true; } else change(index, place.segment, place.start, place.end, cell.text);
@@ -193,6 +200,8 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
   /** The word that stands where the missing number must be. */
   function misreadCell(wanted: string, free: Token[], concept: string | null, index: number): Token | undefined {
     const close = nearest(wanted, free);
+    // An amount with a minus is a return or a credit, and the model can leave the minus out. The sums do not show it if they have the same error.
+    if (close && concept === 'amount' && isSigned(close.text) !== isSigned(wanted)) return undefined;
     if (close) return close;
     // A quantity of one digit is often read as a letter or a sign, and dirt can make a word of a price.
     if (concept !== 'quantity' && concept !== 'price') return undefined;

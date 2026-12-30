@@ -1559,11 +1559,93 @@ test('a page whose count OCR lost has its place between its neighbors', async ()
 test('a letter or a mark that OCR lost on one page does not make another number', async () => {
   const read = (printed, claimed) => longScan(5, n => `Sheet ${n} of 5`, n => n === 3 ? printed : 'T-40713', n => n === 3 ? claimed ?? 'T-40713' : 'T-40713');
   assert.deepEqual([await read('T40713'), await read('-40713', '-40713')], [[[5]], [[5]]]);
-  assert.notDeepEqual(await read('T-40718'), [[5]]);
+  // One digit that looks like the right one, on one page of five that follow each other. Another digit is another number.
+  assert.deepEqual([await read('T-40718'), await read('T-40718', 'T-40718')], [[[5]], [[5]]]);
+  assert.notDeepEqual(await read('T-40712'), [[5]]);
+  assert.notDeepEqual(await read('T-40712', 'T-40712'), [[5]]);
 });
 
 test('a customer with a place below the name is on an invoice, so it is not read again as a receipt is', async () => {
   const read = async (below, readings = []) => { await one(`${head}\nBill to\nHarbor Hotel\n${below}\n${table}`, { ...facts, customer: 'Harbor Hotel', total: '$99.00' }, { look: () => ({}), readings }); return readings.filter(text => /picture of one receipt/.test(text)).length; };
   assert.deepEqual(await Promise.all(['Thane 400604', 'Leeds LS9 8AG', 'Fremantle WA 6160', 'Shop 6, Laxmi Market'].map(place => read(place))), [0, 0, 0, 0]);
   assert.equal(await read('Thank you'), 1);
+});
+
+test('a field with its own amount beside "Remit to:" is not the name of the vendor', async () => {
+  const read = async (beside, below = 'Alder Electric') => reasons(await one(`${head}\n${table}\nHarbor Hotel | Remit to: | ${beside}\nInvoice No A-1 | ${below}`), 'vendor');
+  for (const beside of ['Amount Due $38.50', 'Balance due: 38.50', 'Amount Enclosed $', 'Due date: 2026-03-03', 'Amount Paid: ____']) assert.deepEqual(await read(beside), [], beside);
+  assert.deepEqual([await read('Birch Supply Ltd'), await read('Amount Due $38.50', 'Birch Supply Ltd')], [['conflict'], ['conflict']]);
+  assert.deepEqual(await read('Total Wine 24'), ['conflict']);
+});
+
+test('a sign without an amount on a scan is dirt and not another currency', async () => {
+  const read = async line => { const record = await one(`${head}\n${line}\n${table}`); return [record.data.currency, reasons(record, 'currency')]; };
+  assert.deepEqual([await read('¢ | Please detach this part'), await read('Harbor Hotel | ¥')], [['USD', []], ['USD', []]]);
+  assert.deepEqual((await read('Deposit | € | 12.00'))[1], ['conflict']);
+});
+
+test('two taxes are added also if the model could not choose one of them', async () => {
+  const read = async second => { const record = await one(`${head}\n${table.replace('Tax | | | 3.50', `State Tax (6%) | | | 1.75\nCounty Tax (6%) | | | ${second}`)}`, { ...facts, tax: null }); return [record.data.tax, reasons(record, 'tax').length > 0]; };
+  assert.deepEqual([await read('1.75'), await read('1.95')], [[3.5, false], [null, true]]);
+});
+
+test('a dash in front of a count is dirt, if the price and the amount have no sign', async () => {
+  // The dash stands in a cell of its own between the name and the count, and the part number has a dash too.
+  const dash = { text: '-', x0: 183, x1: 186 }, columns = ['Part No.', 'Item', 'Quantity', 'Unit Price', 'Amount'];
+  const lines = [...head.split('\n'), columns.join(' | '), '420-9691 | Copper pipe | 2 | 10.00 | 20.00', '815-2260 | Pump seal kit | 3 | 5.00 | 15.00', 'Total | | | | $35.00'].map((line, at) => lineOf(line, at + 1, 1));
+  lines[3].segments[1].x1 = 130; lines[4].segments.splice(2, 0, dash); lines[4].text = lines[4].segments.map(({ text }) => text).join('  ');
+  const provider = { name: 'fake', async complete({ task, responseSchema }) {
+    if (task === 'split') return { output: { pages: [{ page: 1, segments: [start(null, { number: 'A-1' })] }] } };
+    const answer = { ...facts, subtotal: null, tax: null, total: '$35.00' };
+    return { output: Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type, items }]) => [key, type === 'object' ? { value: answer[key] ?? null } : rows.map(row => ({ ...Object.fromEntries(Object.keys(items.properties).map(name => [name, null])), ...row }))])) };
+  } };
+  const { records: [record] } = await extractPages([{ page: 1, images: [new Uint8Array(1)], lines }], { schema: invoice, provider, assume: { dollar: 'USD' }, concurrency: 1 });
+  assert.deepEqual([record.children.lines[0].quantity, opened(record)], [2, []]);
+});
+
+test('a minus behind an amount is not dirt, also if the model leaves it out', async () => {
+  const read = async (count, amount, total) => { const record = await one(`${head}\nItem | Quantity | Unit Price | Amount\nCopper pipe | ${count} | 10.00 | ${amount}\nTotal | | | ${total}`, { ...facts, subtotal: null, tax: null, total: '$20.00', rows: [rowOf('2', 'Copper pipe', '10.00', '20.00')] }); return [record.data.total, reasons(record, 'total').length > 0, record.children.lines[0].amount]; };
+  for (const [count, amount, total] of [['2', '20.00-', '$20.00-'], ['- 2', '20.00-', '$20.00-'], ['2', '20.00', '$20.00-'], ['-2', '-20.00', '$-20.00']]) assert.deepEqual(await read(count, amount, total), [null, true, amount === '20.00' ? 20 : null], total);
+});
+
+test('the second page of two belongs to the page before it with the same number, also if the column for amounts is called "Total"', async () => {
+  const first = place => `Alder Electric | Invoice No | A-1\n${place}\nDate: 2026-02-03\nQuantity | Description | Unit Price | Total\n2 | Copper pipe | 10.00 | 20.00\nTotal | | | 20.00`;
+  const second = 'Alder Electric | Invoice No | A-1\nPage 2 of 2\nQuantity | Description | Unit Price | Total\n3 | Pump seal kit | 5.00 | 15.00\nSubtotal | | | 35.00\nTax | | | 3.50\nTotal | | | $38.50';
+  const read = async place => (await scan([first(place), second], [facts, facts], { numbers: ['A-1', 'A-1'], roles: ['start', 'continues'] })).map(({ pages }) => pages);
+  assert.deepEqual([await read('Page age 1 Lo 2'), await read('Page 2 of 2')], [[[1, 2]], [[1], [2]]]);
+});
+
+test('a page whose rows the model invented is read once more on its own', async () => {
+  const page = n => `Alder Electric | Invoice No | A-1\nPage ${n} of 2\n${n === 1 ? 'Date: 2026-02-03\n' : ''}Quantity | Description | Unit Price | Amount\n${n === 1 ? '2 | Copper pipe | 10.00 | 20.00\n3 | Pump seal kit | 5.00 | 15.00' : '4 | Brass elbow | 2.00 | 8.00\n5 | Gate valve | 3.00 | 15.00\nSubtotal | | | 58.00\nTotal | | | $58.00'}`;
+  const [good, wrong] = [[rowOf('4', 'Brass elbow', '2.00', '8.00'), rowOf('5', 'Gate valve', '3.00', '15.00')], [rowOf('6', 'Steel plate', '7.00', '42.00'), rowOf('1', 'Floor drain', '9.00', '9.00')]]; const paged = (list, page) => list.map(row => ({ ...row, page }));
+  const answer = own => ({ ...facts, subtotal: '58.00', tax: null, total: '$58.00', rows: own });
+  const all = own => answer([...paged(rows, 1), ...paged(own, 2)]);
+  const read = async (...answers) => { const readings = []; const [record] = await scan([page(1), page(2)], answers, { numbers: ['A-1', 'A-1'], roles: ['start', 'continues'], readings }); return [readings.length, record.children.lines.map(({ description }) => description), opened(record).length > 0]; };
+  const names = ['Copper pipe', 'Pump seal kit', 'Brass elbow', 'Gate valve'];
+  assert.deepEqual([await read(all(good)), await read(all(wrong), answer(good))], [[1, names, false], [2, names, false]]);
+  // The second answer is not better, so the first one stays and a person looks at it.
+  assert.deepEqual((await read(all(wrong), answer(wrong))).at(-1), true);
+});
+
+test('a dot in one of many equal names of a scan is dirt', async () => {
+  const name = 'Month end close and review', page = names => `${head}\nDescription | Amount\n${names.map((text, at) => `${text} | ${at + 1}.00`).join('\n')}\nTotal | $10.00`;
+  const read = async (printed, given) => { const record = await one(page([name, name, printed, name]), { ...facts, subtotal: null, tax: null, total: '$10.00', rows: [name, name, given, name].map((text, at) => rowOf(null, text, null, `${at + 1}.00`)) }); return [record.children.lines[2].description, opened(record).length]; };
+  for (const [printed, given] of [['Month end close.and review', 'Month end close.and review'], ['Month end close.and review', name], ['Month end close and review.', name]]) assert.deepEqual(await read(printed, given), [name, 0], `${printed} / ${given}`);
+  assert.equal((await read('Month end close and reviews', 'Month end close and reviews'))[0], 'Month end close and reviews');
+});
+
+test('an amount that lost its point is the amount of its own row', async () => {
+  const page = `${head}\nDescription | Amount\nCleaning, two floors | 131850\nMulch, front beds | 1,318.50\nLumper fee | 20.25\nFuel surcharge | 4750\nLine haul | 12.00\nTotal | $2,716.75`;
+  const names = [['Cleaning, two floors', '1,318.50'], ['Mulch, front beds', '1,318.50'], ['Lumper fee', '20.25'], ['Fuel surcharge', '47.50'], ['Line haul', '12.00']];
+  const record = await one(page, { ...facts, subtotal: null, tax: null, total: '$2,716.75', rows: names.map(([text, amount]) => rowOf(null, text, null, amount)) });
+  assert.deepEqual([record.children.lines.map(({ description, amount }) => [description, amount]), opened(record)], [[[names[0][0], 1318.5], [names[1][0], 1318.5], ['Lumper fee', 20.25], ['Fuel surcharge', 47.5], ['Line haul', 12]], []]);
+});
+
+test('a fee in the table of the items is an item, and a left-out one goes to a person', async () => {
+  const names = [['Line haul, 412 miles', '120.25'], ['Fuel surcharge', '81.00'], ['Lumper fee', '186.50']];
+  const page = names => `${head}\nDate | Description | Amount\n${names.map(([name, amount]) => `2026-01-05 | ${name} | ${amount}`).join('\n')}\n | Total | $387.75`;
+  const read = async (...left) => { const record = await one(page(names), { ...facts, subtotal: null, tax: null, total: '$387.75', rows: names.filter((_, at) => !left.includes(at)).map(([name, amount]) => rowOf(null, name, null, amount)) }); return opened(record).length > 0; };
+  assert.deepEqual([await read(), await read(0), await read(1), await read(2), await read(1, 2)], [false, true, true, true, true]);
+  // A fee below the subtotal is a part of the total and no item.
+  assert.deepEqual(opened(await one(`${head}\n${table.replace('Total | | | $38.50', 'Fuel surcharge | | | 2.00\nTotal | | | $40.50')}`, { ...facts, total: '$40.50' })), []);
 });
