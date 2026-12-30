@@ -54,3 +54,18 @@ test('a name that comes again, also with other capitals, never gives a column wi
   assert.equal(price.status, 'review');
   assert.match(price.why, /2 columns share this name/);
 });
+
+test('a row without a name has the name above if a key says so', async () => {
+  const columns = ['Handle', 'Product', 'Scent', 'Price', 'Picture'];
+  const rows = [['soap-bar', 'Soap bar', 'Lime', 4.5, 'a.png'], ['soap-bar', null, 'Rose', 4.5, 'b.png'], ['soap-bar', null, 'Mint', 5, null], ['candle', 'Candle', 'Pine', 12, 'c.png'], ['candle', null, 'Rose', 13, null]];
+  const sure = await suggest(table(columns, rows));
+  assert.deepEqual([sure.fillDown, sure.status], [true, 'review']);
+  assert.match(sure.why, /3 rows have no name.*"Handle" has the same value.*turn off fillDown/);
+  // Rows with only a picture are no products, so a person decides.
+  const pictures = await suggest(table(columns, [...rows, ['candle', null, null, null, 'd.png'], ['candle', null, null, null, 'e.png'], ['candle', null, null, null, 'f.png']]));
+  assert.deepEqual([pictures.fillDown, pictures.status], [undefined, 'review']);
+  assert.match(pictures.why, /turn on fillDown/);
+  // Another key, or a key that says nothing.
+  const other = await suggest(table(columns, rows.map((row, index) => index === 2 ? ['brush', ...row.slice(1)] : row)));
+  assert.equal(other.fillDown, undefined);
+});

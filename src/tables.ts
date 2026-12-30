@@ -3,7 +3,7 @@
 // not line up with the header.
 import { AdapterError } from './errors.js';
 import type { Cell, Row, Table } from './types.js';
-import { isBlank, toText } from './ops.js';
+import { isBlank, readNumber, toText } from './ops.js';
 import { readsLikeColumnName } from './names.js';
 
 export interface RawTable {
@@ -38,7 +38,7 @@ export interface RawTable {
   problems?: (string | undefined)[];
 }
 
-const NUMERIC = /^[-+(]?\s*(?:[$€£]|EUR|USD|GBP|CHF)?\s*-?\d[\d,.\s]*\)?\s*(?:[%€£$]|EUR|USD|GBP|CHF)?$/;
+const NUMERIC = /^[-+(]?\s*(?:\p{Sc}|EUR|USD|GBP|CHF)?\s*-?\d[\d,.\s]*\)?\s*(?:[%\p{Sc}]|EUR|USD|GBP|CHF)?$/u;
 const DATE = /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b/;
 const YEAR = /^(19|20)\d\d$/;
 const EMAIL = /\S@\S+\.\S/;
@@ -224,15 +224,46 @@ function afterForm(lines: Line[], start: number, raw: RawTable): number {
  * legend, or the labels of groups. Null if there is none, or if the lines above are a table of their own.
  */
 function namesBelow(lines: Line[], start: number, end: number, raw: RawTable): number | null {
-  let widestLine = 0;
+  let widestLine = 0, table = false;
   for (let at = start; at < lines.length - 1 && at <= start + FORM_LINES; at++) {
     const { cells } = lines[at]!;
     const filled = countFilled(cells);
-    if (at > start && widestLine > 1 && isApart(raw, lines[at - 1]!, lines[at]!)) return null;
-    if (at >= end && filled >= 4 && filled >= widestLine * 2 && couldBeNames(cells, true) && readLikeNames(cells)) return at;
+    if (at > start && table && isApart(raw, lines[at - 1]!, lines[at]!)) return null;
+    if (at >= end && filled >= 4 && filled >= widestLine * 2 && couldBeNames(cells, true)
+      && (readLikeNames(cells) || wordsOverValues(cells, lines.slice(at + 1, at + 201).map(line => line.cells)) >= 2)) return at;
     widestLine = Math.max(widestLine, filled);
+    // Long texts and addresses are the head of a letter. Short names or values can be a table of their own.
+    table ||= filled > 1 && (couldBeNames(cells) || cells.some(isValue));
   }
   return null;
+}
+
+const FEWEST_RECORDS = 5;
+/**
+ * True if the first line is a record and no row of names: each column with numbers has a number there too, or nothing,
+ * and other columns have the text of that line again below it. Without a number, many lines must share a text with it.
+ */
+function startsWithRecord(lines: Line[]): boolean {
+  const [first, ...rest] = lines;
+  const names = first!.cells.map(text), filled = names.filter(Boolean).length;
+  // Names that come again as a row are the header of the next block.
+  const body = rest.slice(0, 1000).filter(({ cells }) => cells.filter((cell, column) => names[column] && text(cell) === names[column]).length < filled * 0.6);
+  let numbers = 0, again = 0;
+  const alike = new Set<Line>();
+  for (const [column, cell] of first!.cells.entries()) {
+    const below = body.map(line => line.cells[column]).filter(value => !isBlank(value));
+    const values = below.filter(isValue).length;
+    if (below.length >= FEWEST_RECORDS && values >= below.length * 0.8) {
+      if (isBlank(cell)) continue;
+      if (!isValue(cell)) return false;
+      numbers += 1;
+    } else if (/\p{L}/u.test(names[column]!) && names[column]!.length > 1) {
+      const same = body.filter(line => text(line.cells[column]) === names[column]);
+      if (same.length) again += 1;
+      for (const line of same) alike.add(line);
+    }
+  }
+  return again > 0 && (numbers > 0 || (again >= 2 && alike.size >= body.length * 0.2));
 }
 
 export type HeaderRows = Record<string, number | 'none'>;
@@ -260,6 +291,7 @@ function findHeader(lines: Line[], raw: RawTable, forced: number | 'none' | unde
   for (const end = afterForm(lines, start, raw); start < end; start++) titles.push(lines[start]!.cells.map(text).filter(Boolean).join(' '));
   const rest = lines.slice(start);
   if (rest.length > 1 && looksLikeData(rest[0]!.cells) && looksLikeData(rest[1]!.cells)) return { titles, header: [], body: rest, headerless: true };
+  if (rest.length > FEWEST_RECORDS && startsWithRecord(rest)) return { titles, header: [], body: rest, headerless: true };
   const header = rest.slice(0, 1);
   const merged = (line: Line | undefined): boolean => Boolean(line && raw.merges?.some(merge => merge.rowIndex === line.rawIndex));
   while (header.length && header.length < 3 && rest.length > header.length + 1) {
@@ -420,6 +452,7 @@ const TOTAL_START = /^(?:(?:grand|report|page|section)\s+)?(?:sub-?\s?)?totals?\
 const LONGEST_LONE_NAME = 60;
 const NOTE_LENGTH = 40;
 const TITLE_WITH_NOTE = 'The row has the format of a section label and not of a record';
+const TITLE_WITH_SUM = 'The row holds the sum of the rows below it, so it looks like a section label and not a record';
 
 /**
  * Says for each row if it has the font and the fill of a record or of a title. A title has the face of a row with
@@ -438,6 +471,54 @@ function faceRoles(rows: Row[], filled: number[], faces: string[] | undefined): 
   const count = (test: (face: string) => boolean): number => rows.filter((_, index) => test(faces[index]!)).length;
   if (count(face => titles.has(face)) > count(usual)) return () => null;
   return index => !titles.size ? null : usual(faces[index]!) ? 'record' : titles.has(faces[index]!) ? 'title' : faces[index]!.startsWith('b') ? null : 'plain';
+}
+
+/** The columns with a value, for a row with one text and one number or a few. Null for each other row. */
+function labelShape(cells: Cell[]): string | null {
+  const at = cells.flatMap((cell, column) => isBlank(cell) ? [] : [column]);
+  return at.length > 1 && !isValue(cells[at[0]!]) && at.slice(1).every(column => typeof cells[column] === 'number' || NUMERIC.test(text(cells[column]))) ? at.join() : null;
+}
+
+function amountOf(cell: Cell | undefined): number {
+  if (isBlank(cell)) return 0;
+  if (typeof cell === 'number') return cell;
+  const read = readNumber(text(cell)) ?? readNumber(text(cell), ',');
+  return read ? Number(read.digits) * (read.negative ? -1 : 1) : 0;
+}
+
+const MOST_SHAPES = 5;
+/**
+ * The rows with a title and the sum of the amounts below it, as in "Small tools | 1,809.39". Two such sums must be right,
+ * and more than half of them. Then each row with the same cells filled is a title of this kind.
+ */
+function titlesWithSum(rows: Row[], filled: number[], typical: number): Set<number> {
+  const found = new Set<number>(), sparse = rows.flatMap((row, index) => {
+    const shape = !row.problem && filled[index]! <= Math.max(2, typical / 2) && filled[index]! < typical ? labelShape(row.cells) : null;
+    return shape ? [{ index, shape, columns: shape.split(',').slice(1).map(Number) }] : [];
+  });
+  const groups = new Map<string, typeof sparse>();
+  for (const item of sparse) { const group = groups.get(item.shape); if (group) group.push(item); else groups.set(item.shape, [item]); }
+  for (const group of [...groups.values()].sort((a, b) => b.length - a.length).slice(0, MOST_SHAPES)) {
+    if (group.length < 2 || group.length * 2 > rows.length) continue;
+    for (const column of group[0]!.columns) {
+      const checks = group.map(({ index }, at) => {
+        const end = group[at + 1]?.index ?? rows.length, own = amountOf(rows[index]!.cells[column]);
+        const fits = (): boolean => Math.abs(own - sum) <= 0.011;
+        let sum = 0, parts = 0, right = false;
+        for (let next = index + 1; next < end && !right; next++) {
+          // A name alone can be the title of the next section.
+          if (rows[next]!.problem) { right = parts >= 2 && fits(); continue; }
+          const amount = amountOf(rows[next]!.cells[column]);
+          sum += amount;
+          if (amount) parts += 1;
+        }
+        return { index, right: right || fits(), parts };
+      });
+      const proven = checks.filter(({ right, parts }) => right && parts >= 2).length;
+      if (proven >= 2 && checks.filter(({ right }) => right).length >= checks.length * 0.6) for (const { index } of checks) found.add(index);
+    }
+  }
+  return found;
 }
 
 /** Marks section labels, subtotals and totals. They stay in the table, but they are not records. */
@@ -467,6 +548,7 @@ function markSummaries(rows: Row[], faces?: string[]): number {
       : filled[index] === 1 ? 'The row holds only one value, so it looks like a section label and not a record' : TITLE_WITH_NOTE;
     marked += 1;
   });
+  for (const index of titlesWithSum(rows, filled, typical)) { rows[index]!.problem = TITLE_WITH_SUM; marked += 1; }
   return marked;
 }
 
@@ -496,9 +578,22 @@ function sharedLabel(sections: (string | null)[]): string | null {
  */
 function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: Line[], body: Line[], { sectionEnds: breaks = [], problems = [], titled, section: over }: RawTable, faces?: string[]): (string | null)[] | null {
   const ends = new Set<Row>();
+  // Titles with a sum can stand over a later column. Then a name alone in that column is a title too if it has their capitals.
+  const summed = rows.filter(row => row.problem === TITLE_WITH_SUM), nameColumn = summed.length ? summed[0]!.cells.findIndex(cell => !isBlank(cell)) : 0;
+  const isUpper = (value: string): boolean => value === value.toUpperCase() && value !== value.toLowerCase();
+  const inCapitals = summed.length > 0 && summed.every(row => isUpper(text(row.cells[nameColumn])));
   const labelText = (row: Row): string | null => {
-    if (!row.problem || isBlank(row.cells[0])) return null;
+    if (!row.problem || (isBlank(row.cells[0]) && !summed.length)) return null;
     const filled = row.cells.filter(cell => !isBlank(cell));
+    if (row.problem === TITLE_WITH_SUM) return text(filled[0]);
+    if (summed.length) {
+      const alone = text(row.cells[nameColumn]);
+      if (filled.length !== 1 || !alone || TOTAL_START.test(alone)) return null;
+      if (inCapitals) return isUpper(alone) ? alone : null;
+      // A name alone can be a product or a title of its own.
+      ends.add(row);
+      return null;
+    }
     // "Category:" and "Bolts" can stand in two cells.
     const pair = filled.length === 2 && text(filled[0]).endsWith(':') && !isValue(filled[1]);
     if (filled.length !== 1 && !pair && row.problem !== TITLE_WITH_NOTE) return null;

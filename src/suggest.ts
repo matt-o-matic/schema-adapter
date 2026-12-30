@@ -100,6 +100,31 @@ function otherSizes(table: Table, profile: ColumnProfile, profiles: ColumnProfil
   return { rows, column: sizes[holds.indexOf(most)]!.label, sure: sure && Math.min(most, priced) >= rows * 0.9 };
 }
 
+/**
+ * A list of products with variants gives the name once, and a key such as "Handle" on each row. Gives the rows without a
+ * name whose key is the key of the name above, if that is true for all of them and each other name starts a new key.
+ * `sure` is false if some rows have no price, because they can hold only a picture or a note.
+ */
+function sameGroup(table: Table, profile: ColumnProfile, profiles: ColumnProfile[]): { rows: number; column: string; sure: boolean } | null {
+  if (!profile.blank || profile.filled < 2) return null;
+  const records = table.rows.filter(row => !row.problem).map(row => row.cells);
+  const priced = records.filter(cells => isBlank(cells[profile.index] ?? null) && profiles.some(item => item.shares.number >= 0.9 && item.meanWords <= 1.5 && PRICE_LABEL.test(normalizeName(item.label)) && !isBlank(cells[item.index] ?? null))).length;
+  for (const item of profiles) {
+    if (item === profile || item.label === table.sectionColumn || item.blank || item.distinct > profile.filled || item.distinct < 2) continue;
+    // A size or an amount can come again by chance.
+    if (item.shares.date >= 0.5 || (!CODE_LABEL.test(normalizeName(item.label)) && (item.shares.number >= 0.5 || SIZE_NAME.test(normalizeName(item.label)) || item.values.some(value => SIZE.test(value.trim()))))) continue;
+    let key: string | null = null, rows = 0, starts = 0, repeats = 0, fits = true;
+    for (const cells of records) {
+      const own = toText(cells[item.index] ?? null).trim();
+      if (isBlank(cells[profile.index] ?? null)) { rows += 1; if (own !== key) { fits = false; break; } } else if (own === key) repeats += 1; else starts += 1;
+      key = own;
+    }
+    if (fits && rows >= 2 && starts >= 2 && repeats <= starts * 0.1) return { rows, column: item.label, sure: priced >= rows * 0.9 };
+  }
+  return null;
+}
+const PRICE_LABEL = /\b(?:price|cost|amount|msrp|rrp)\b/;
+
 const UNIT_LABEL = /^(?:Column \d+|(?:units?|uom|um|measures?|units? of (?:measure|size))(?: \(\d+\))?)$/i;
 
 /** "oz", "lb", "gal", "tablets": short words, and many of them are measures. */
@@ -119,6 +144,9 @@ export function joinUnits(schema: TableSchema, profiles: ColumnProfile[], fields
   }
 }
 
+const NUMBERED = /^Column \d+$/;
+const SIGN = /^\s*(?:x|[^\p{L}\p{N}\s]{1,3})\s*$/iu;
+
 /** Facts from the file. They apply whichever engine suggested the column, and a model cannot override them. */
 export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, table: Table, profiles: ColumnProfile[]): SuggestedField {
   const notes: string[] = [];
@@ -130,6 +158,10 @@ export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, ta
   }
   if (profile && (field.op === 'number' || field.op === 'integer') && profile.filled >= 5 && profile.shares.number < 0.5 && !column.required) {
     return { op: 'skip', confidence: 0, status: 'review', why: `Only ${Math.round(profile.shares.number * profile.filled)} of ${profile.filled} cells in the column "${profile.label}" are numbers. Each other row would be set aside, so this target stays empty.` };
+  }
+  // "Price | x | Quantity | = | Total": the sign is there for the eye.
+  if (profile && !column.required && profile.distinct === 1 && NUMBERED.test(profile.label) && SIGN.test(profile.values[0] ?? '')) {
+    return { op: 'skip', confidence: 0, status: 'review', why: `The column "${profile.label}" has no name and holds only the sign "${profile.values[0]!.trim()}".` };
   }
   if (field.op === 'sum') {
     const { sources } = field;
@@ -145,8 +177,14 @@ export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, ta
     if (twins.length > 1) { limit = 0.6; notes.push(`${twins.length} columns share this name. Check that this is the right one.`); }
     if (!table.headerSuspect && !sameRole([column.name, ...(column.aliases ?? [])], baseLabel(profile.label))) { limit = Math.min(limit, 0.6); notes.push('The two names are about different people or parties.'); }
     if (!profile.filled) { limit = Math.min(limit, 0.5); notes.push('This column is empty.'); }
-    const sizes = field.op === 'text' && column.type === 'string' && (describes(column.name) || PART_NAME.test(normalizeName(column.name))) && (describes(profile.label) || PART_NAME.test(normalizeName(profile.label))) ? otherSizes(table, profile, profiles) : null;
-    if (sizes) {
+    const isName = field.op === 'text' && column.type === 'string' && [column.name, profile.label].every(name => describes(name) || PART_NAME.test(normalizeName(name)));
+    const sizes = isName ? otherSizes(table, profile, profiles) : null, group = isName && !sizes?.sure ? sameGroup(table, profile, profiles) : null;
+    if (group) {
+      limit = Math.min(limit, 0.8);
+      const facts = `${group.rows === 1 ? '1 row has' : `${group.rows} rows have`} no name, and the column "${group.column}" has the same value there as in the row above.`;
+      if (group.sure) (field as { fillDown?: boolean }).fillDown = true;
+      notes.push(group.sure ? `${facts} This looks like the same product, so its name is repeated. If this is wrong, turn off fillDown.` : `${facts} If each of these rows is a variant of the same product, turn on fillDown.`);
+    } else if (sizes) {
       limit = Math.min(limit, 0.8);
       const facts = `${sizes.rows === 1 ? '1 row has' : `${sizes.rows} rows have`} no name, and most of them have another value in the column "${sizes.column}" than the row above.`;
       if (sizes.sure) (field as { fillDown?: boolean }).fillDown = true;
