@@ -471,6 +471,8 @@ function compareAmounts(schema: TableSchema, table: Table, profiles: ColumnProfi
 }
 
 const OWN_PRICE = /\b(?:prices?|costs?)\b/;
+/** The word for a price in other languages, and the short names of a price for customers. */
+const PRICE_WORD = /(?<!\p{L})(?:prices?|costs?|msrp|rrp|srp|retail|цен[аы]|розница|розничная|прайс|precios?|\p{L}*preis|prix|prezz[io]|preços?|prijs|cena|ceny|pris|fiyat|harga|giá)(?!\p{L})|[價价価]|가격|단가/u;
 const EXTRA_PRICE = /\b(?:shipping|delivery|freight|postage|tax|vat|deposit|setup|labou?r|total|ext|extended)\b/;
 /** Amounts of money that are the price of no item: "MAX $" is a limit, and "Sums" belongs to the whole row. */
 const OTHER_MONEY = /\b(?:sums?|max|maximum|min|minimum|limits?|budgets?|sales|revenue|purchases|profit|margin|balance|credit|debit|inventory|inv)\b/;
@@ -478,7 +480,8 @@ const SPECIAL_PRICE = /\b(?:dealer|wholesale|cost|sale|discount|sold|reserve|min
 const TYPICAL = /\b(?:median|average|avg|mean|middle)\b/;
 /**
  * No target has a price yet. "Less accessories" with cells such as $149.00 can be one, because the format says so, and a model can
- * refuse "Median price", because nobody sells for it. Such a column goes to a person if it is the only one.
+ * refuse "Median price", because nobody sells for it, or "Retail" for a target "unit_cost". An empty field hides that the file has a
+ * price, so the closest column goes to a person.
  */
 function fillMoney(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
   const note = table.notes.find(item => item.startsWith(MONEY_NOTE));
@@ -486,15 +489,34 @@ function fillMoney(schema: TableSchema, table: Table, profiles: ColumnProfile[],
   if (!targets.length || targets.some(column => fields[column.name]!.op !== 'skip')) return;
   const used = new Set(Object.values(fields).flatMap(sourcesOf));
   const free = profiles.filter(item => !used.has(item.label) && item.filled * 2 >= table.rows.length && item.shares.number >= 0.9 && !item.product);
-  const named = free.filter(item => OWN_PRICE.test(normalizeName(item.label)) && !EXTRA_PRICE.test(normalizeName(item.label)));
+  const named = free.filter(item => PRICE_WORD.test(normalizeName(item.label)) && !EXTRA_PRICE.test(normalizeName(item.label)) && !OTHER_MONEY.test(normalizeName(item.label)));
   const typical = named.filter(item => TYPICAL.test(normalizeName(item.label)));
   const byFormat = named.length ? [] : free.filter(item => note?.includes(JSON.stringify(item.label)) && !EXTRA_PRICE.test(normalizeName(item.label)) && !OTHER_MONEY.test(normalizeName(item.label)));
-  const [best, ...others] = named.length > 1 ? typical : [...named, ...byFormat];
-  if (!best || others.length) return;
+  if (byFormat.length > 1) return;
+  // "P25 price" beside "P75 price", or a price for each year: a number in the name says that none of them is simply the price.
+  const plain = named.length > 1 ? named.filter(item => !/\d/.test(item.label)) : named;
+  const best = byFormat[0] ?? (typical.length === 1 ? typical[0] : plain.reduce<ColumnProfile | undefined>((most, item) => !most || item.filled > most.filled ? item : most, undefined));
+  if (!best) return;
   // A price without more words is no dealer price and no sale price, if the target has another one.
   const column = targets.find(target => !SPECIAL_PRICE.test(normalizeName(`${target.name} ${target.description ?? ''}`))) ?? targets[0];
-  const why = byFormat.length ? `No name fits this target, but the cells of the column "${best.label}" have the format of an amount of money.` : `The model found no price for this target. The column "${best.label}" is the closest one.`;
+  const others = named.filter(item => item !== best).map(item => JSON.stringify(item.label));
+  const why = byFormat.length ? `No name fits this target, but the cells of the column "${best.label}" have the format of an amount of money.`
+    : `The model found no price for this target. The column "${best.label}" is the closest one.${others.length ? ` ${others.slice(0, 5).join(', ')} ${others.length === 1 ? 'holds a price' : 'hold prices'} too. Check which one this target needs.` : ''}`;
   fields[column!.name] = applyColumnFacts({ ...operationFor(column!, best.label), confidence: 0.5, why }, column!, table, profiles);
+}
+
+/** A name that says "quantity" and at most the unit, such as "Qty (EA)". "Carton qty" and "Qty in" say something else. */
+const PLAIN_COUNT = /^(?:(?:current|available|total) )?(?:(?:in )?stock|on hand|(?:stock )?(?:qty|quantity|quantities|count)|количество|кол во|остаток|остатки|cantidad|cant|existencias?|menge|anzahl|bestand|quantité|qté|giacenza|quantità|aantal|voorraad|數量|数量|库存|庫存|수량|재고)(?: (?:on hand|in stock|available|ea|each|pcs?|pieces?|units?|nos?|шт|m|ft))?$/u;
+
+/** No target has a count yet, and a column says only "quantity". It goes to a person. */
+function fillCount(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  const targets = schema.columns.filter(column => (column.type === 'number' || column.type === 'integer') && COUNT_NAME.test(normalizeName(column.name)) && !BREAK_NAME.test(normalizeName(column.name)) && !PRICE.test(normalizeName(column.name)));
+  if (!targets.length || targets.some(column => fields[column.name]!.op !== 'skip')) return;
+  const used = new Set(Object.values(fields).flatMap(sourcesOf));
+  const [best, ...others] = profiles.filter(item => !used.has(item.label) && item.filled * 2 >= table.rows.length && item.shares.number >= 0.9 && !item.currencies.length && PLAIN_COUNT.test(normalizeName(item.label)));
+  if (!best) return;
+  const why = `The model found no quantity for this target. The column "${best.label}" is the closest one.${others.length ? ` ${others.slice(0, 5).map(item => JSON.stringify(item.label)).join(', ')} ${others.length === 1 ? 'holds a quantity' : 'hold quantities'} too. Check which one this target needs.` : ''}`;
+  fields[targets[0]!.name] = applyColumnFacts({ ...operationFor(targets[0]!, best.label), confidence: 0.5, why }, targets[0]!, table, profiles);
 }
 
 const SALE = /\b(?:sale|discount(?:ed)?|special|offer|promo(?:tion)?(?:al)?|reduced|clearance|deal)\b/;
@@ -718,6 +740,7 @@ export async function suggestByModel(schema: TableSchema, table: Table, profiles
   checkCodes(schema, profiles, fields);
   regularPrice(schema, table, profiles, fields);
   fillMoney(schema, table, profiles, fields);
+  fillCount(schema, table, profiles, fields);
   nameFromGroup(schema, table, profiles, fields);
   checkWhole(schema, table, profiles, fields);
   dropCopies(schema, table, profiles, fields);

@@ -252,3 +252,24 @@ test('codes such as F7711 in a column "Cod" are codes of articles and no parts o
   assert.deepEqual([code.source, code.status], ['Cod', 'ok']);
   assert.deepEqual(profileTable(table(['Ref'], many(40, index => [`${'CRUL'[index % 4]}${index + 1}`])))[0].looks, ['reference designators']);
 });
+
+test('if the model leaves all prices or all quantities empty, the closest column goes to a person', async () => {
+  const stock = { name: 'stock', columns: [column('name'), column('on_hand', 'number', { description: 'Quantity on hand' }), column('unit_cost', 'number', { description: 'Cost of one unit' }), column('total_value', 'number')] };
+  const none = [answer('on_hand', null), answer('unit_cost', null), answer('total_value', null)];
+  const fields = async (labels, row) => (await suggestMapping({ schema: stock, table: table(['Item', ...labels], many(20, index => [`Lamp ${index}`, ...row(index)])), provider: says(answer('name', 'c1'), ...none) })).fields;
+  const retail = (await fields(['Розница'], index => [100 + index * 5])).unit_cost;
+  assert.deepEqual([retail.source, retail.status], ['Розница', 'review']);
+  assert.match(retail.why, /found no price for this target/);
+  // The column with the most values wins, and the reason names the other one.
+  const two = (await fields(['Precio USD', 'Precio'], index => [index % 3 ? 4 + index : null, 900 + index])).unit_cost;
+  assert.deepEqual([two.source, two.status], ['Precio', 'review']);
+  assert.match(two.why, /"Precio USD" holds a price too/);
+  // 規格 is a size, and an amount for the freight or for the whole row is the price of no item.
+  assert.equal((await fields(['規格'], index => [10 + index])).unit_cost.op, 'skip');
+  assert.equal((await fields(['Freight cost', 'Max price'], index => [10 + index, 50])).unit_cost.op, 'skip');
+  const count = (await fields(['Qty (EA)', 'Quantity (M)'], index => [1 + index, 6 * index + 6])).on_hand;
+  assert.deepEqual([count.source, count.status], ['Qty (EA)', 'review']);
+  assert.match(count.why, /"Quantity \(M\)" holds a quantity too/);
+  // The size of a carton and the pieces that came in are no stock.
+  assert.equal((await fields(['Carton qty', 'Qty in'], index => [12, index])).on_hand.op, 'skip');
+});
