@@ -9,6 +9,8 @@ export interface Row {
   cells: Cell[];
   /** Why the row cannot be used: it does not line up with the header, or it is a section label or a total. Such a row always goes to quarantine. */
   problem?: string;
+  /** Why the section title of the row is not certain. The row goes to quarantine only if the mapping reads a section column. */
+  titleProblem?: string;
 }
 
 export interface Table {

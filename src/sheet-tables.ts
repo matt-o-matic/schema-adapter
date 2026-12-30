@@ -643,8 +643,13 @@ export function settleHidden(table: Placed, { sheet, width, isShown, shown, kind
   return unknown;
 }
 
+/** The rows that need a look after a comparison of the readings: `alone` with a reason each, and the ones whose title is not certain. */
+export interface Marks { alone: Map<number, string>; titles: Set<number> }
+const NO_MARKS: Marks = { alone: new Map(), titles: new Set() };
+const OTHER_TITLE = 'The readings of this row do not agree on the title above it. Compare the section with the original.';
+
 /** Makes the table from the values of the file. `count` is the number of tables on the sheet. */
-export function toRawTable(table: Placed, sheet: Sheet, place: string, count: number, maxRows: number, marks = new Map<number, string>()): RawTable {
+export function toRawTable(table: Placed, sheet: Sheet, place: string, count: number, maxRows: number, marks: Marks = NO_MARKS): RawTable {
   const { rows, rowNumbers } = sheet, { columns, spread } = table;
   const all = columns.map(({ at }) => at), options = spread?.options ?? [], given = new Set<number>();
   type Line = { index: number; own: Cell[]; options: Cell[][]; labels?: (string | null)[]; problem?: string; sections: (string | null)[] };
@@ -693,7 +698,7 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
       }
       own.forEach((cell, at) => { if (isBlank(cell) && !isBlank(head[at])) own[at] = head[at]!; });
       last = [...own];
-      record = { index, own, options: values, labels, sections, ...(marks.has(index) ? { problem: marks.get(index)! } : unsure ? { problem: `Row ${unsure} above it can be its title, but the provider did not see that row` } : {}) };
+      record = { index, own, options: values, labels, sections, ...(marks.alone.has(index) ? { problem: marks.alone.get(index)! } : unsure ? { problem: `Row ${unsure} above it can be its title, but the provider did not see that row` } : {}) };
       lines.push(record);
       continue;
     }
@@ -726,6 +731,7 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
     if (out.length > maxRows) throw new AdapterError('LIMIT_EXCEEDED', `The file has more than ${maxRows} table rows.`);
   }
   const letter = (names: number[]): string => names.map(column => letters(column)).join(', ');
+  const doubted = lines.filter(line => !line.problem && marks.titles.has(line.index)).map(line => rowNumbers[line.index]!);
   const guessed = columns.filter(({ proposed }) => proposed), more = [...(spread ? [spread.of, ...spread.values] : [])].filter(({ proposed }) => proposed);
   const notes = [
     ...(sheet.notes ?? []),
@@ -736,7 +742,8 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
     ...(filled ? [`${filled} blank cells in the columns ${letter(all.filter(column => table.fill.includes(column)))} were filled with the value above them.`] : []),
     ...(beside.length ? [`The cells ${beside.slice(0, 12).join(', ')}${beside.length > 12 ? ' and more' : ''} stand beside records but are no part of them, such as a total, so they were left out.`] : []),
     ...(joined ? [`${joined} rows hold more text for the row above them, so they were joined to it.`] : []),
-    ...(again ? [`${again} repeated header rows were skipped.`] : [])
+    ...(again ? [`${again} repeated header rows were skipped.`] : []),
+    ...(doubted.length ? [`The readings do not agree on the title above ${doubted.length === 1 ? 'row' : 'the rows'} ${ranges(doubted)}.${levels.length ? ' If a mapping reads a section column, these rows are set aside.' : ''}`] : [])
   ];
   return {
     kind: sheet.kind, sheet: sheet.sheet ?? null, heading: sheet.heading ?? null,
@@ -746,7 +753,7 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
     ...(table.title ? { titles: [table.title] } : {}),
     ...(sheet.money ? { money: positions.flatMap((column, index) => sheet.money!.includes(column) ? [index] : []) } : {}),
     notes,
-    settled: { positions, named: table.namesAt >= 0, proposed: proposals.flatMap((proposed, index) => proposed ? [index] : []), sections: levels.map(level => [null, ...out.map(({ line }) => line.sections[level]!)]) }
+    settled: { positions, named: table.namesAt >= 0, proposed: proposals.flatMap((proposed, index) => proposed ? [index] : []), sections: levels.map(level => [null, ...out.map(({ line }) => line.sections[level]!)]), titleProblems: [undefined, ...out.map(({ line }) => marks.titles.has(line.index) ? OTHER_TITLE : undefined)] }
   };
 }
 

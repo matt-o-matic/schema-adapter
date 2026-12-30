@@ -41,9 +41,10 @@ export interface RawTable {
   /**
    * The reader knows the role of each row, so nothing is detected. `positions` has the column of the source for each
    * column, or -1. `named` is false if the names in the first row are not from the file, and `proposed` has the columns
-   * whose own name is not from there. `sections` has the titles over each row, for one level or two.
+   * whose own name is not from there. `sections` has the titles over each row, for one level or two, and `titleProblems`
+   * the reason for each row whose title is not certain.
    */
-  settled?: { positions: number[]; named: boolean; proposed: number[]; sections: (string | null)[][] };
+  settled?: { positions: number[]; named: boolean; proposed: number[]; sections: (string | null)[][]; titleProblems?: (string | undefined)[] };
 }
 
 const NUMERIC = /^[-+(]?\s*(?:\p{Sc}|EUR|USD|GBP|CHF)?\s*-?\d[\d,.\s]*\)?\s*(?:[%\p{Sc}]|EUR|USD|GBP|CHF)?$/u;
@@ -550,9 +551,11 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
     if (sections.some((section, index) => index > titled && !section && !rows[index]!.problem)) notes.push('A long text stands between the rows, and it is not clear if it is a title. The rows below it have no section.');
   }
   const proposedNames = used.flatMap((column, index) => raw.settled?.proposed.includes(column) ? [columns[index]!] : []);
+  if (raw.settled?.sections.length) data.forEach((line, index) => { const problem = raw.settled!.titleProblems?.[line.rawIndex]; if (problem) rows[index]!.titleProblem = problem; });
   const levels = raw.settled ? raw.settled.sections.map(titles => data.map(line => titles[line.rawIndex] ?? null)) : sections ? [sections] : [];
   for (const [level, titles] of levels.entries()) {
-    const shared = sharedLabel(titles);
+    // A masked request hides the name of the first section column if it is a text of the file. The second one has a fixed name.
+    const shared = level ? null : sharedLabel(titles);
     const name = shared ? uniqueLabels([...columns, shared], [...used, -1]).at(-1)! : (level ? ['Subsection'] : ['Section', 'Section title']).find(name => !columns.includes(name)) ?? uniqueLabels([...columns, 'Section'], [...used, -1]).at(-1)!;
     sectionColumn ??= name;
     columns.push(name);

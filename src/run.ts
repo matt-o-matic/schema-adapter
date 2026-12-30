@@ -16,6 +16,18 @@ export interface MovedRecord {
 
 type Fields = Record<string, SuggestedField>;
 
+/** The added columns that hold the titles above each row: the section column, and the added ones after it. */
+export function sectionLabels({ columns, sectionColumn, columnIndexes }: Table): string[] {
+  const first = sectionColumn === undefined ? -1 : columns.indexOf(sectionColumn);
+  return first < 0 ? [] : columns.filter((_, index) => index === first || (index > first && columnIndexes?.[index] === -1));
+}
+
+/** The targets that read a section title. */
+function titledTargets(table: Table, schema: TableSchema, fields: Fields): string[] {
+  const titles = new Set(sectionLabels(table));
+  return schema.columns.map(({ name }) => name).filter(name => { const field = fields[name]!; return ('sources' in field ? field.sources : 'source' in field ? [field.source] : []).some(source => titles.has(source)); });
+}
+
 function reader(table: Table, fields: Fields) {
   const positions = new Map(table.columns.map((label, index) => [label, index]));
   const lastSeen = new Map<string, Cell>();
@@ -39,8 +51,8 @@ export function executeMapping(schema: TableSchema, table: Table, fields: Fields
   const { note, read } = reader(table, fields);
   const rows: OutputRow[] = [];
   const rowSources: MappingResult['rowSources'] = [];
-  const quarantine: MappingResult['quarantine'] = [];
-  for (const { row, page, cells, problem } of table.rows) {
+  const quarantine: MappingResult['quarantine'] = [], titled = titledTargets(table, schema, fields);
+  for (const { row, page, cells, problem, titleProblem } of table.rows) {
     const errors: { column: string; value: string; reason: string }[] = [];
     if (problem) errors.push({ column: '', value: cells.map(toText).join(' | ').slice(0, 200), reason: problem });
     else {
@@ -62,6 +74,7 @@ export function executeMapping(schema: TableSchema, table: Table, fields: Fields
       for (const group of schema.requireOneOf ?? []) {
         if (group.every(name => output[name] === null || failed.has(name))) errors.push({ column: group.join(', '), value: '', reason: 'At least one of these columns needs a value' });
       }
+      if (titleProblem) for (const name of titled) if (!failed.has(name)) errors.push({ column: name, value: toText(output[name]), reason: titleProblem });
       if (!errors.length) { rows.push(output); rowSources.push({ row, page }); }
     }
     if (errors.length) quarantine.push({ row, page, errors });
@@ -73,8 +86,8 @@ const MOVES = new Set(['text', 'number', 'integer', 'boolean', 'date', 'datetime
 
 export function moveCells(schema: TableSchema, table: Table, fields: Fields): MovedRecord[] {
   const { note, read } = reader(table, fields);
-  const targets = schema.columns.map(column => column.name).filter(name => fields[name]!.op !== 'skip');
-  return table.rows.map(({ row, page, cells, problem }) => {
+  const targets = schema.columns.map(column => column.name).filter(name => fields[name]!.op !== 'skip'), titled = titledTargets(table, schema, fields);
+  return table.rows.map(({ row, page, cells, problem, titleProblem }) => {
     if (!problem) note(cells);
     const values: Record<string, Cell> = {};
     const errors: MovedRecord['errors'] = [];
@@ -88,6 +101,7 @@ export function moveCells(schema: TableSchema, table: Table, fields: Fields): Mo
         errors.push({ column: name, value: toText(error.value), reason: error.message });
       }
     }
+    if (titleProblem) for (const name of titled) if (!errors.some(error => error.column === name)) errors.push({ column: name, value: toText(values[name]), reason: titleProblem });
     return { row, page, values, cells, errors, ...(problem ? { problem } : {}) };
   });
 }

@@ -5,7 +5,7 @@ import { AdapterError, type Problem } from './errors.js';
 import { DEFAULT_LIMITS } from './limits.js';
 import { NAME_PARTS, OPERATION_NAMES } from './ops.js';
 import { runTask } from './pool.js';
-import type { MovedRecord } from './run.js';
+import { sectionLabels, type MovedRecord } from './run.js';
 import { requireSchema } from './schema.js';
 import type { ApprovedMapping, DateOrder, Mapping, MappingResult, NumberFormat, Operation, SuggestedField, Table, TableSchema } from './types.js';
 
@@ -112,10 +112,11 @@ export function approveMapping({ schema, table, mapping, reviewed }: { schema: T
   return { ...saved, digest: fingerprint(saved) };
 }
 
-/** Next month's file can have no section titles, so the added column counts only if a field reads it. */
+/** Next month's file can have no section titles, so an added column counts only if a field reads it. */
 const columnsFor = (table: Table, fields: Record<string, Operation>): string[] => {
   const read = new Set(Object.values(fields).flatMap(field => 'sources' in field ? field.sources : 'source' in field ? [field.source] : []));
-  return table.columns.filter(label => label !== table.sectionColumn || read.has(label));
+  const added = new Set(sectionLabels(table));
+  return table.columns.filter(label => !added.has(label) || read.has(label));
 };
 
 // "Balance (2)" and "Column 3" name a position, and so does a name that a provider proposed. Those files must keep their column order.
@@ -146,7 +147,7 @@ function requireValuesReviewed(table: Table, valuesReviewed: boolean): void {
 }
 
 const taskOptions = ({ timeoutMs, maxMemoryMb, signal }: RunOptions) => ({ timeoutMs: timeoutMs ?? DEFAULT_LIMITS.timeoutMs, maxMemoryMb: maxMemoryMb ?? DEFAULT_LIMITS.maxMemoryMb, signal });
-const payload = (schema: TableSchema, table: Table, fields: Mapping['fields']) => ({ schema, fields, table: { columns: table.columns, rows: table.rows } });
+const payload = (schema: TableSchema, table: Table, fields: Mapping['fields']) => ({ schema, fields, table: { columns: table.columns, sectionColumn: table.sectionColumn, columnIndexes: table.columnIndexes, rows: table.rows } });
 
 /** Runs a draft, so a person can see the result before approval. The result is never `ready`. */
 export async function previewMapping({ schema, table, mapping, ...options }: { schema: TableSchema; table: Table; mapping: Mapping } & RunOptions): Promise<MappingResult> {

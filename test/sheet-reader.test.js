@@ -292,6 +292,33 @@ test('if the readings do not agree, the rows that differ get a mark', async () =
   assert.equal(held(table)[0][0], 4);
 });
 
+test('if only the title above a row is in doubt, only a mapping that reads the title sets the row aside', async () => {
+  const rows = [['Article', 'Name', 'Price'], ['Hooks'], ['K-100', 'Wall hook', 4.1], ['Brass'], ['K-200', 'Door hook', 5.2], ['Rails'], ['Steel'], ['K-300', 'Coat rail', 9.9], ['K-400', 'Towel rail', 12.4]];
+  const one = extra => sheet({ columns: ['A A1', 'B B1', 'C C1'], records: '3-9', ...extra });
+  const provider = model(one({ titles: 'A2', leftOut: { note: '4, 6-7' } }), one({ titles: 'A4', leftOut: { note: '2, 6-7' } }), one({ titles: 'A2 A7', leftOut: { note: '4, 6' } }));
+  const { tables: [table] } = await read(workbook({ Stock: rows }), provider);
+  assert.equal(provider.seen.length, 3);
+  assert.deepEqual(good(table).map(([row]) => row), [3, 5, 8, 9]);
+  const doubted = table.rows.filter(row => row.titleProblem).map(({ row }) => row);
+  assert.deepEqual(doubted, [8, 9]);
+  assert.match(table.notes.join(' '), /do not agree on the title above/);
+  const schema = { name: 'articles', columns: [{ name: 'code', type: 'string', required: true }, { name: 'price', type: 'number' }, { name: 'category', type: 'string' }] };
+  const run = async category => { const fields = { code: { op: 'text', source: 'Article' }, price: { op: 'number', source: 'Price' }, category }; const mapping = { ...await suggestMapping({ schema, table }), fields: Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, { ...field, status: 'ok' }])) }; return applyMapping({ schema, table, approved: approveMapping({ schema, table, mapping, reviewed: ['code', 'price', 'category'] }) }); };
+  const without = await run({ op: 'skip' }), withTitle = await run({ op: 'text', source: table.sectionColumn });
+  assert.deepEqual(without.rowSources.map(({ row }) => row), [3, 5, 8, 9]);
+  assert.deepEqual(withTitle.quarantine.filter(({ errors }) => errors[0].column === 'category').map(({ row }) => row), doubted);
+  assert.ok(withTitle.quarantine.every(({ row, errors }) => !doubted.includes(row) || /agree on the title above it/.test(errors[0].reason)));
+});
+
+test('an approved mapping does not need the added columns that it does not read', async () => {
+  const rows = [['Article', 'Name', 'Price'], ['Hooks'], ['Brass'], ['K-100', 'Wall hook', 4.1], ['Steel'], ['K-200', 'Door hook', 5.2]], schema = { name: 'articles', columns: [{ name: 'code', type: 'string', required: true }] };
+  const { tables: [table] } = await read(workbook({ Stock: rows }), model(sheet({ columns: ['A A1', 'B B1', 'C C1'], records: '4-6', titles: 'A2', subtitles: 'A3 A5' })));
+  assert.deepEqual(table.columns, ['Article', 'Name', 'Price', 'Section', 'Subsection']);
+  const mapping = { ...await suggestMapping({ schema, table }), fields: { code: { op: 'text', source: 'Article', status: 'ok' } } }, approved = approveMapping({ schema, table, mapping, reviewed: ['code'] });
+  const { tables: [next] } = await readDocument(workbook({ Stock: [rows[0], rows[3], rows[5]] }));
+  assert.equal((await applyMapping({ schema, table: next, approved })).rows.length, 2);
+});
+
 test('if no answer fits the sheet, the tables of the rules stay for a review', async () => {
   const provider = model(sheet({ columns: ['A A1', 'Z Z1'], records: '2-5' })), { tables: [table], warnings } = await read(workbook({ Stock: LIST }), provider);
   assert.equal(provider.seen.length, 9);

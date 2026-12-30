@@ -3,7 +3,7 @@
 import { AdapterError } from './errors.js';
 import { isBlank } from './ops.js';
 import { ask } from './provider.js';
-import { kindsOf, placeOf, placeTables, plain, ranges, sectionsOf, settleHidden, shareNames, SHEET_INSTRUCTIONS, SHEET_RESPONSE, sheetInput, toRawTable, viewOf, widthOf, type Checked, type Sheet, type SheetAnswer, type View } from './sheet-tables.js';
+import { kindsOf, placeOf, placeTables, plain, ranges, sectionsOf, settleHidden, shareNames, SHEET_INSTRUCTIONS, SHEET_RESPONSE, sheetInput, toRawTable, viewOf, widthOf, type Checked, type Marks, type Sheet, type SheetAnswer, type View } from './sheet-tables.js';
 import { buildTables, checkTableLimits, type HeaderRows, type RawTable } from './tables.js';
 import type { Cell, Limits, ModelProvider, Table, ValueReview } from './types.js';
 
@@ -151,14 +151,13 @@ const equal = (a: ReadRow[], b: ReadRow[]): boolean => {
 const FAILED: ValueReview = { reason: 'read-by-rules', message: 'No answer of the model fits the sheet, so these rows come from the rules. Compare the table with the original.' };
 const APART: ValueReview = { reason: 'two-readings', message: 'The readings of this table do not agree. Compare the table with the original.' };
 const ALONE = 'The readings of this row do not agree. Compare the row with the original.';
-const OTHER_TITLE = 'The readings of this row do not agree on the title above it. Compare the section with the original.';
 
-interface Reading extends Named { checked: Checked; hidden: number[]; rows: ReadRow[]; built: (marks?: Map<number, string>[], reviews?: Set<number>) => Built }
+interface Reading extends Named { checked: Checked; hidden: number[]; rows: ReadRow[]; built: (marks?: Marks[], reviews?: Set<number>) => Built }
 
 /** Makes the tables of an answer. The rows are made only when a comparison needs them. */
 async function build(checked: Checked, view: View, limits: Limits, texts: Numbers): Promise<Reading> {
   const hidden = checked.tables.flatMap(table => settleHidden(table, view));
-  const raw = (marks: Map<number, string>[] = []): RawTable[] => checked.tables.map((table, index) => {
+  const raw = (marks: Marks[] = []): RawTable[] => checked.tables.map((table, index) => {
     const place = placeOf(table, checked.tables, view.sheet), made = toRawTable(table, view.sheet, place, checked.tables.length, limits.maxRows, marks[index]);
     // The label must tell the tables of a sheet apart.
     return index && made.heading ? { ...made, heading: `${made.heading}, ${place}` } : made;
@@ -232,7 +231,8 @@ function votesOf(readings: ReadRow[][], numberOf: (row: ReadRow) => number): Map
 
 /**
  * No two readings agree on the whole sheet. The best one has the most rows that another one has too. A row that no
- * other reading has gets a mark, and a table without a row that two others have gets a review.
+ * other reading has gets a mark, and a table without a row that two others have gets a review. If the others only have
+ * another title above a row, the row stays, and its title gets the mark.
  */
 async function chooseReading(readings: Reading[], known: ReadRow[], sheet: Sheet, rules: Table[]): Promise<Settled> {
   const all = [known, ...readings.map(({ rows }) => rows)], values = votesOf(all, row => row.values), full = votesOf(all, row => row.full);
@@ -244,12 +244,12 @@ async function chooseReading(readings: Reading[], known: ReadRow[], sheet: Sheet
   const scores = readings.map(({ rows }) => -2 * lost(rows).length + rows.reduce((sum, row) => sum + (full.get(row.full)! > 1 ? 1 : values.get(row.values)! > 1 ? 0.9 : -1), 0));
   const best = readings[scores.indexOf(Math.max(...scores))]!;
   const indexOf = new Map(sheet.rowNumbers.map((number, index) => [number, index]));
-  const marks = best.checked.tables.map(() => new Map<number, string>()), others = new Map<number, ReadRow[]>();
+  const marks: Marks[] = best.checked.tables.map(() => ({ alone: new Map(), titles: new Set() })), others = new Map<number, ReadRow[]>();
   for (const row of all.filter(rows => rows !== best.rows).flat()) { const list = others.get(row.values); if (list) list.push(row); else others.set(row.values, [row]); }
   for (const row of best.rows) {
     const same = others.get(row.values);
-    if (!same) marks[row.table]!.set(indexOf.get(row.row)!, ALONE);
-    else if (!same.some(other => sameSection(row.section, other.section))) marks[row.table]!.set(indexOf.get(row.row)!, OTHER_TITLE);
+    if (!same) marks[row.table]!.alone.set(indexOf.get(row.row)!, ALONE);
+    else if (!same.some(other => sameSection(row.section, other.section))) marks[row.table]!.titles.add(indexOf.get(row.row)!);
   }
   await pause();
   const apart = new Set<number>(), missing = lost(best.rows);
