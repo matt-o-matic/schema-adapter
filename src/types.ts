@@ -158,7 +158,7 @@ export interface Limits {
 export type JsonSchema = Record<string, unknown>;
 
 export interface ModelRequest {
-  task: 'mapping' | 'schema' | 'read-table' | 'split' | 'extract' | 'look';
+  task: 'mapping' | 'schema' | 'read-table' | 'split' | 'extract' | 'look' | 'label';
   instructions: string;
   input: string;
   images?: { mediaType: 'image/png'; data: Uint8Array }[];

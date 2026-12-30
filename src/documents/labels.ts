@@ -1,6 +1,7 @@
 // What the words next to a printed value mean, and where values are printed. All rules are
 // strict: a value that they do not understand goes to review.
 import { normalizeName } from '../names.js';
+import { conceptOfName } from './label-names.js';
 import type { Line } from './pages.js';
 
 export type Kind = 'money' | 'date' | 'code' | 'party' | 'cell';
@@ -107,8 +108,27 @@ export interface Label { concept: string; start: number; end: number }
 /** OCR reads "TOTAL" as "T0TAL". The text keeps its length. */
 const letterO = (text: string): string => /\p{L}0\p{L}/u.test(text) ? text.replace(/(?<=\p{L})0(?=\p{L})/gu, 'O') : text;
 
+/** The labels and the amounts of the cells that one step read. Most steps read the same cells many times. */
+interface Memory { labels: Record<Kind, Map<string, Label | null>>; amounts: Map<string, readonly Amount[]>; whole: Map<string, readonly Amount[]> }
+let memory: Memory | null = null;
+/** Runs a step that reads each cell once. The step is synchronous, so no text of a document stays here after it. */
+export function remembering<T>(run: () => T): T {
+  const before = memory;
+  memory ??= { labels: { money: new Map(), date: new Map(), code: new Map(), party: new Map(), cell: new Map() }, amounts: new Map(), whole: new Map() };
+  try { return run(); } finally { memory = before; }
+}
 /** The label nearest to the end of the text, or null. */
 export function labelIn(text: string, kind: Kind): Label | null {
+  const known = memory?.labels[kind].get(text);
+  if (known !== undefined) return known;
+  const label = findLabel(text, kind);
+  memory?.labels[kind].set(text, label);
+  return label;
+}
+
+/** The parts of a text between numbers, colons, brackets and wide spaces. Each part can be a complete label. */
+const BETWEEN = /\s{2,}|[\p{N}:;|()[\]=*_•]+/gu;
+function findLabel(text: string, kind: Kind): Label | null {
   if (text.length > 400) text = text.slice(-400);
   text = letterO(text);
   let best: Label | null = null;
@@ -118,6 +138,14 @@ export function labelIn(text: string, kind: Kind): Label | null {
       // A label that holds the other one is the more specific one.
       if (!best || (found.end > best.end && found.start > best.start) || (found.start <= best.start && found.end >= best.end && found.end - found.start > best.end - best.start)) best = found;
     }
+  }
+  // "Settle by" is a label if it is the complete text in front of a value. In a sentence, these words say nothing.
+  let from = 0;
+  for (const { index, 0: gap } of [...text.matchAll(BETWEEN), { index: text.length, 0: '' }]) {
+    const part = text.slice(from, index), concept = part.length < 50 && /\p{L}/u.test(part) ? conceptOfName(part, kind) : null;
+    const start = from + part.search(/[\p{L}#]/u), end = from + part.trimEnd().length;
+    if (concept && (!best || end > best.end || (start <= best.start && end >= best.end))) best = { concept, start, end };
+    from = index + gap.length;
   }
   return best;
 }
@@ -390,12 +418,22 @@ export const readsWhole = (): boolean => whole;
  * count or an unclear number in all others. The checks run in one go, so the setting holds for all of them.
  */
 export function readAmounts<T>(lines: Line[], run: () => T): T {
-  const before = whole;
-  whole = wholeAmounts(lines) !== null;
-  try { return run(); } finally { whole = before; }
+  return remembering(() => {
+    const before = whole;
+    whole = wholeAmounts(lines) !== null;
+    try { return run(); } finally { whole = before; }
+  });
 }
 
-export function amountsIn(text: string): Amount[] {
+export function amountsIn(text: string): readonly Amount[] {
+  const read = whole ? memory?.whole : memory?.amounts;
+  const known = read?.get(text);
+  if (known) return known;
+  const found = findAmounts(text);
+  read?.set(text, found);
+  return found;
+}
+function findAmounts(text: string): Amount[] {
   const dates = datesIn(text);
   return [...text.matchAll(AMOUNT)].filter(match => !dates.some(date => match.index < date.end && match.index + match[0].length > date.start)).map(match => {
     const { open, close, minus, minus2, symbol, after } = match.groups!;

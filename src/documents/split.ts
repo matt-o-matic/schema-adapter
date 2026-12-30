@@ -3,7 +3,7 @@
 import { AdapterError } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse } from '../types.js';
-import { amountsIn, codeSpots, CURRENCIES, hasWords, isMisreadPage, isSummary, labelIn, pageOf, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
+import { amountsIn, codeSpots, CURRENCIES, hasWords, isMisreadPage, isSummary, labelIn, pageOf, remembering, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
 import { distance, hasExtraLetter, isMisreadOnce, looksSame, shape } from './lookalike.js';
 import { DOCUMENT_TITLE } from './parties.js';
 import { tableHeader } from './table-header.js';
@@ -287,7 +287,7 @@ export async function splitPages(pages: Page[], { provider, concurrency, signal,
     }
     onDone(window.length);
   });
-  return { ...join(pages, answers, failed), failed: failed.sort((a, b) => a.pages[0]! - b.pages[0]!), errors };
+  return { ...remembering(() => join(pages, answers, failed)), failed: failed.sort((a, b) => a.pages[0]! - b.pages[0]!), errors };
 }
 
 /**

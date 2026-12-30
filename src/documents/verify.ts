@@ -4,7 +4,7 @@ import { amountFlow, isBefore, near } from './flow.js';
 import { coerce, ConversionError, parseDate } from '../ops.js';
 import { normalizeName, similarity } from '../names.js';
 import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, TableSchema, TotalCheck } from '../types.js';
-import { CURRENCIES, amountsIn as readAmountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, isWhole, joinMarks, joinedDate, labelAt, labelFor, labelIn, namedDate, notSale, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
+import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, isWhole, joinMarks, joinedDate, labelAt, labelFor, labelIn, namedDate, notSale, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
 import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isIntro, isRegistration, isRivalName, isScrap, letters, notName, sameBrand, withoutIntro } from './parties.js';
 import { isMisreadOnce } from './lookalike.js';
@@ -69,7 +69,7 @@ const CARRIED = /(?<!\p{L})(?:[bc]\s?[/.]?\s?f(?:wd)?|(?:brought|carried)\s+(?:f
 const FEE_RULE = /(?<!\p{L})(?:fees?|charge[ds]?|penalt(?:y|ies)|minimum|(?:orders?|purchases?)\s+(?:over|under|above|below))(?!\p{L})/iu;
 function isFeeSentence({ segments }: Line): boolean {
   if (segments.length !== 1 || !FEE_RULE.test(segments[0]!.text)) return false;
-  const text = segments[0]!.text, [amount, ...others] = readAmountsIn(text);
+  const text = segments[0]!.text, [amount, ...others] = amountsIn(text);
   if (!amount || others.length || (text.match(/\p{L}{2,}/gu) ?? []).length < 4) return false;
   // Behind the amount of a charge on this invoice there are no more words.
   return /\p{L}{2,}|^\s*\.\s*$/u.test(text.slice(amount.start + amount.text.length)) && !/\b(?:totals?|pay|payable|amount|balance|(?<!past\s)due)\b/i.test(text);
@@ -141,17 +141,26 @@ export function dayOf(printed: string, assume: Assume, order = assume.dateOrder)
   }
   return parseDate(text, { order })!;
 }
+const DOLLARS = /^(?:USD|CAD|AUD|NZD|SGD|HKD|TWD)$/;
+/** The words of a line such as "All amounts are in Australian dollars (AUD)" or "Amount due (CAD)". */
+const DECLARES = /\b(?:all|the|our|your|this|on|of|invoices?|invoiced|billed|amounts?|prices?|priced|values?|figures|(?:sub-?\s?)?totals?|charges?|rates?|sums?|are|is|in|as|shown|stated|quoted|given|expressed|listed|calculated|currency|code|unless|otherwise|noted|due|payable|net|gross|grand|unit|line|ext(?:ended)?|balance|to|pay|excl?(?:uding)?|incl?(?:uding)?|tax(?:es)?|gst|hst|pst|qst|vat|(?:us|u\.s\.|american|canadian|australian|new\s+zealand|singapore|hong\s+kong|taiwan)|dollars?|funds)\b/gi;
+/**
+ * The dollar that the document names for "$", such as AUD in "All amounts in AUD". Null if it names none or two, if the words speak
+ * of something else ("Canadian customers: prices in CAD on request"), or if this dollar has amounts of its own, as in "CAD 61.20".
+ */
+function namedDollar(lines: Line[]): string | null {
+  const named = new Set<string>(), used = new Set<string>();
+  for (const [index, { segments }] of lines.entries()) {
+    for (const { text } of segments) for (const { symbol } of amountsIn(text)) if (symbol && symbol !== '$') used.add(symbol.toUpperCase());
+    for (const code of declaredCurrencies(lines, index)) if (DOLLARS.test(code) && segments.some(({ text }) => (text.toUpperCase().includes(code) || /\bdollars?\b/i.test(text)) && !/\p{L}/u.test(text.replace(new RegExp(`\\b${code}\\b`, 'gi'), ' ').replace(DECLARES, ' ')))) named.add(code);
+  }
+  const [code] = named;
+  return named.size === 1 && ![...used].some(symbol => DOLLARS.test(symbol) || symbol.endsWith('$')) ? code! : null;
+}
+
 
 export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: Line[], pages: Page[], assume: Assume, number: string | null): CheckedRecord {
-  seenCells = new Map();
-  try { return readAmounts(printedLines, () => checkLines(schema, raw, printedLines, pages, assume, number)); } finally { seenCells = null; }
-}
-/** The amounts of each cell while one record is checked. The checks look at the same cells many times. */
-let seenCells: Map<string, Amount[]> | null = null;
-function amountsIn(text: string): Amount[] {
-  let found = seenCells?.get(text);
-  if (!found) { found = readAmountsIn(text); seenCells?.set(text, found); }
-  return found;
+  return readAmounts(printedLines, () => checkLines(schema, raw, printedLines, pages, assume, number));
 }
 
 function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], pages: Page[], assume: Assume, number: string | null): CheckedRecord {
@@ -364,7 +373,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     });
     return places;
   }
-  const sourceOf = ({ index }: Place): ValueSource => ({ page: lines[index]!.page, line: lines[index]!.id, text: squash(lines[index]!.text) });
+  const sourceOf = ({ index }: Place): ValueSource => ({ page: lines[index]!.page, line: lines[index]!.id, text: squash((lines[index]!.renamed ?? []).reduceRight((text, [now, printed]) => text.replace(now, () => printed), lines[index]!.text)) });
   const cite = (place: Place, path: string): void => {
     const key = `${place.index}:${place.segment}:${place.start}`;
     cited.set(key, [...cited.get(key) ?? [], path]);
@@ -379,6 +388,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   });
   addSymbols(false);
   if (!symbols.size) addSymbols(true);
+  const ownDollar = namedDollar(lines);
 
   // --- Line items first, so that their lines are not read as totals. ---
   for (const child of schema.children ?? []) checkRows(child, raw.children[child.name] ?? []);
@@ -1273,7 +1283,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   function currencyField(column: SchemaColumn): void {
     const codes = new Set([...symbols].map(currencyCode));
     // "$" is the dollar that the document names, if it names one only.
-    const dollars = [...codes].filter(code => code && /^(?:USD|CAD|AUD|NZD|SGD|HKD|TWD)$/.test(code));
+    const dollars = [...codes].filter(code => code && DOLLARS.test(code));
     if (!assume.dollar && dollars.length === 1 && [...symbols].every(symbol => symbol === '$' || currencyCode(symbol) !== null)) codes.delete(null);
     const answer = raw.fields[column.name]?.find(item => item.value)?.value ?? null;
     if (!symbols.size) {
@@ -1287,7 +1297,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     if (result) data[column.name] = result.value;
   }
   function currencyCode(symbol: string): string | null {
-    return ({ '$': assume.dollar ?? null, 'US$': 'USD', 'C$': 'CAD', 'CA$': 'CAD', 'A$': 'AUD', 'AU$': 'AUD', 'NZ$': 'NZD', 'HK$': 'HKD', 'R$': 'BRL', 'S$': 'SGD', 'MX$': 'MXN', 'NT$': 'TWD', '€': 'EUR', '£': 'GBP', '¥': null, '₹': 'INR', '₩': 'KRW', '₱': 'PHP', '₫': 'VND', '₪': 'ILS', '₺': 'TRY', '₴': 'UAH', '₦': 'NGN', '฿': 'THB', '₽': 'RUB', 'ZŁ': 'PLN', 'KČ': 'CZK', 'RM': 'MYR', 'KSH': 'KES', 'KSHS': 'KES', 'DH': 'AED', 'DHS': 'AED', 'TK': 'BDT', 'FT': 'HUF', 'LE': 'EGP', 'L.E': 'EGP', 'L.E.': 'EGP', 'SR': 'SAR', 'QR': 'QAR', 'TL': 'TRY', 'KD': 'KWD', 'BD': 'BHD', 'JD': 'JOD', 'RO': 'OMR', 'R.O': 'OMR', 'R.O.': 'OMR', 'RP': 'IDR', 'RP.': 'IDR', 'Đ': 'VND', '円': 'JPY', '원': 'KRW', '元': 'CNY', 'EURO': 'EUR', 'EUROS': 'EUR' } as Record<string, string | null>)[symbol] ?? (CURRENCIES.has(symbol) ? symbol : null);
+    return ({ '$': ownDollar ?? assume.dollar ?? null, 'US$': 'USD', 'C$': 'CAD', 'CA$': 'CAD', 'A$': 'AUD', 'AU$': 'AUD', 'NZ$': 'NZD', 'HK$': 'HKD', 'R$': 'BRL', 'S$': 'SGD', 'MX$': 'MXN', 'NT$': 'TWD', '€': 'EUR', '£': 'GBP', '¥': null, '₹': 'INR', '₩': 'KRW', '₱': 'PHP', '₫': 'VND', '₪': 'ILS', '₺': 'TRY', '₴': 'UAH', '₦': 'NGN', '฿': 'THB', '₽': 'RUB', 'ZŁ': 'PLN', 'KČ': 'CZK', 'RM': 'MYR', 'KSH': 'KES', 'KSHS': 'KES', 'DH': 'AED', 'DHS': 'AED', 'TK': 'BDT', 'FT': 'HUF', 'LE': 'EGP', 'L.E': 'EGP', 'L.E.': 'EGP', 'SR': 'SAR', 'QR': 'QAR', 'TL': 'TRY', 'KD': 'KWD', 'BD': 'BHD', 'JD': 'JOD', 'RO': 'OMR', 'R.O': 'OMR', 'R.O.': 'OMR', 'RP': 'IDR', 'RP.': 'IDR', 'Đ': 'VND', '円': 'JPY', '원': 'KRW', '元': 'CNY', 'EURO': 'EUR', 'EUROS': 'EUR' } as Record<string, string | null>)[symbol] ?? (CURRENCIES.has(symbol) ? symbol : null);
   }
   if (!schema.columns.some(column => /currency/.test(normalizeName(column.name)))) {
     const foreign = [...symbols].filter(symbol => symbol !== '$' && currencyCode(symbol) !== (assume.dollar ?? 'USD'));

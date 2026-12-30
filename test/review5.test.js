@@ -122,7 +122,7 @@ test('R11 and R12: a rerun loses nothing and adds nothing twice', async () => {
         splits += 1;
         return { usage, output: { pages } };
       }
-      if (task === 'look') { looks += 1; return { usage, output: { answers: [] } }; }
+      if (task === 'look' || task === 'label') { looks += 1; return { usage, output: { answers: [] } }; }
       if (input.includes(second) && fails[calls++]) throw new Error('No connection.');
       return { usage, output: Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type }]) => [key, type === 'object' ? { value: null, line: null } : []])) };
     } };

@@ -19,6 +19,8 @@ export interface Line {
   segments: Segment[];
   text: string;
   fromImage: boolean;
+  /** The labels that a second look replaced, with the printed words: "Due date:" for "Kindly remit:". */
+  renamed?: [now: string, printed: string][];
 }
 export interface Page {
   page: number;

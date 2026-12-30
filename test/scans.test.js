@@ -6,6 +6,7 @@ import { extractPages } from '../dist/documents/extract.js';
 import { joinReadings, visualLines, wantedWords } from '../dist/documents/reading.js';
 import { partsOfImage, withoutDarkBands, withoutHoles, withoutRules, withoutShade } from '../dist/documents/scan-image.js';
 import { askAgain, boxesOf } from '../dist/documents/second-look.js';
+import { labelIn } from '../dist/documents/labels.js';
 import { tableHeader } from '../dist/documents/table-header.js';
 import { tidyLines } from '../dist/documents/tidy.js';
 import { extract, invoice, only as record, reasons, start } from './record-helpers.js';
@@ -17,9 +18,12 @@ const lineOf = (content, id, page) => {
   const segments = content.split('|').map((item, at) => ({ text: item.replace('~', '').trim(), x0: at * 100 + (item.includes('~') ? 60 : 0), x1: at * 100 + (item.includes('~') ? 180 : 80) })).filter(item => item.text);
   return { id, page, segments, text: segments.map(item => item.text).join('  '), fromImage: true };
 };
+/** What the model answers about labels that the package does not know. */
+const MEANT = { Cartage: 'delivery charge', Haulage: 'delivery charge', Handling: 'delivery charge', 'Kindly remit': 'due date', Howmany: 'quantity', Invoicee: 'customer', 'Booked For': 'customer', 'Funds Wanted': 'due date' };
+const meantBy = (input, means = label => MEANT[label.replace(/\W+$/, '')]) => ({ output: { answers: [...input.matchAll(/^(\d+)\. The label (".*") names/gm)].map(([, question, label]) => ({ question: +question, meaning: means(JSON.parse(label)) ?? 'something else' })) } });
 /** Extracts from scanned pages. `pages` has the OCR lines, `numbers` the number that the split call returns for each page, and `answers` one entry for each record.
  * `look` answers a question of the second look, and `requests` receives these requests. */
-async function scan(pages, answers, { numbers = [], roles = [], second, look, requests = [], schema = invoice } = {}) {
+async function scan(pages, answers, { numbers = [], roles = [], second, look, means, requests = [], schema = invoice } = {}) {
   let id = 0, next = 0;
   const list = pages.map((content, index) => ({
     page: index + 1, images: [new Uint8Array(1)], lines: content.trim().split('\n').map(line => lineOf(line, ++id, index + 1)),
@@ -30,6 +34,7 @@ async function scan(pages, answers, { numbers = [], roles = [], second, look, re
     name: 'fake',
     async complete({ task, input, instructions, images, responseSchema }) {
       if (task === 'look') { requests.push({ input, instructions, images }); return { output: { answers: input.split('\n').filter(line => /^\d+\. Image/.test(line)).map((line, index) => ({ question: index + 1, value: null, label: null, ...look?.(line) })) } }; }
+      if (task === 'label') { requests.push({ input, instructions }); return meantBy(input, means); }
       if (task === 'split') return { output: { pages: list.map(({ page }, index) => ({ page, segments: [start(null, { role: roles[index] ?? 'start', number: numbers[index] ?? null })] })) } };
       const { rows = [], ...fields } = [answers].flat()[next++];
       return { output: Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type, items, properties }]) => [key, type === 'object' ? { value: fields[key] ?? null, ...(properties?.page ? { page: null } : {}) } : rows.map(row => ({ ...Object.fromEntries(Object.keys(items.properties).map(name => [name, null])), ...row }))])) };
@@ -865,8 +870,9 @@ test('the question about a total goes to the last page of the document', async (
   const pages = [`${head}\n${table.split('\n').slice(0, 2).join('\n')}`, `Alder Electric\n${table.split('\n').filter((_, index) => index !== 1).join('\n')}`];
   const requests = [];
   await scan(pages.map(page => page.replace('Total |', 'Altogether |')), [{ ...facts, total: null }], { numbers: ['A-1', 'A-1'], roles: ['start', 'continues'], requests, look: () => ({ value: '$38.50', label: 'Altogether' }) });
-  assert.match(requests[0].input, /total/);
-  assert.equal((await sharp(requests[0].images[0].data).metadata()).height, 610);
+  const question = requests.find(({ images }) => images);
+  assert.match(question.input, /total/);
+  assert.equal((await sharp(question.images[0].data).metadata()).height, 610);
 });
 
 test('a closer look at a number that starts with "1" can show the letter "I"', async () => {
@@ -964,19 +970,20 @@ test('the name of an item gets the printed number back that the model left out',
 });
 
 test('an invoice with unknown labels gets a closer look and not the readings of a receipt', async () => {
-  const page = `${head}\nCustomer Details | Harbor Hotel\nPayable On | 2026-03-05\n${table}`;
+  const page = `${head}\nBooked For | Harbor Hotel\nFunds Wanted | 2026-03-05\n${table}`;
   const tasks = [];
   const lines = page.split('\n').map((line, index) => lineOf(line, index + 1, 1));
   const answer = { ...facts, customer: 'Harbor Hotel', due_date: '2026-03-05' };
   const provider = { name: 'fake', async complete({ task, input, responseSchema }) {
     tasks.push(task);
     if (task === 'split') return { output: { pages: [{ page: 1, segments: [start(null, { number: 'A-1' })] }] } };
-    if (task === 'look') return { output: { answers: input.split('\n').filter(line => /^\d+\. Image/.test(line)).map((line, index) => ({ question: index + 1, ...(/customer/.test(line) ? { value: 'Harbor Hotel', label: 'Customer Details' } : { value: '2026-03-05', label: 'Payable On' }) })) } };
+    if (task === 'label') return meantBy(input);
+    if (task === 'look') return { output: { answers: input.split('\n').filter(line => /^\d+\. Image/.test(line)).map((line, index) => ({ question: index + 1, ...(/customer/.test(line) ? { value: 'Harbor Hotel', label: 'Booked For' } : { value: '2026-03-05', label: 'Funds Wanted' }) })) } };
     const { rows: list, ...fields } = answer;
     return { output: Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type, items: item, properties }]) => [key, type === 'object' ? { value: fields[key] ?? null, ...(properties?.page ? { page: null } : {}) } : list.map(row => ({ ...Object.fromEntries(Object.keys(item.properties).map(name => [name, null])), ...row }))])) };
   } };
   const { records } = await extractPages([{ page: 1, images: [blank], words: [wordsOf(page)], lines }], { schema: invoice, provider, assume: { dollar: 'USD' }, concurrency: 1 });
-  assert.deepEqual([tasks, records[0].data.due_date, records[0].review], [['split', 'extract', 'look'], '2026-03-05', []]);
+  assert.deepEqual([tasks, records[0].data.due_date, records[0].review], [['split', 'extract', 'look', 'label'], '2026-03-05', []]);
 });
 
 test('the due date is not a second form of the invoice date', async () => {
@@ -1004,7 +1011,7 @@ test('the rows that prove themselves show what the columns with other names hold
   }
   // Two names that stand in one cell are two columns.
   const header = names => tableHeader({ ...lineOf(names, 1, 1), fromImage: false })?.map(({ concept }) => concept);
-  assert.deepEqual(header('Service Date | What we did | Rate per Unit Qty Supplied | Cost'), ['date', 'unknown', 'price', 'quantity', 'amount']);
+  assert.deepEqual(header('Service Date | Our Effort | Rate per Unit Qty Supplied | Cost'), ['date', 'unknown', 'price', 'quantity', 'amount']);
   assert.deepEqual(header('Description | Quantity | Unit Price | Amount'), ['description', 'quantity', 'price', 'amount']);
 });
 
@@ -1354,4 +1361,87 @@ test('an answer without items goes to a person, also if the title looks like a h
   const answer = { ...facts, vendor: 'Nutmeg Tree Service LLC' };
   assert.deepEqual((await one(page, answer)).review, []);
   assert.ok((await one(page, { ...answer, rows: [] })).review.some(entry => entry.reason === 'uncited-amount'));
+});
+
+test('a complete label with a usual name counts, and the same words in a sentence do not', async () => {
+  const concept = (text, kind) => labelIn(text, kind)?.concept ?? null;
+  for (const [kind, wanted, labels] of [
+    ['date', 'due', ['Settle by', 'Settle by: ', 'Last Date for Payment', 'To be paid by', 'Due Dt.', 'Net Due By']], ['date', 'issue', ['Raised On', 'Invoiced on:', 'Inv. Dt.', 'Date of Bill']], ['date', 'ship', ['Date of Supply', 'Despatched on']],
+    ['code', 'order', ['P/O', 'P.O. #', "Buyer's Order No.", 'Your Order Ref']], ['code', 'invoice', ['Inv Ref No', 'Inv. No.', 'Credit Note No']], ['code', 'ship', ['E-Way Bill No.', 'Bill of Lading No', 'Delivery Challan No.']], ['code', 'tax-id', ['GSTIN/UIN', 'ABN', 'PAN No.']],
+    ['party', 'customer', ['Bill-To', 'Buyer (Bill to)', 'Payer', 'M/s.', 'Invoiced Party']], ['party', 'ship-to', ['Consignee', 'Job Site', 'Place of Supply']], ['party', 'vendor', ['Make cheques payable to', 'Service Provider']],
+    ['money', 'tax', ['CGST', 'SGST @ 9%', 'GST/HST', 'State Tax (6%)']], ['money', 'subtotal', ['Total Excl. VAT', 'Goods Value', 'Items total', 'Amount net of tax']], ['money', 'total', ['Total Incl. GST', 'Total Cost', 'Overall Total']], ['money', 'due', ['Sum Due', 'Amount to Remit', 'Pay this amount']], ['money', 'shipping', ['P&P', 'S&H', 'Freight Fee', 'Courier Charges']], ['money', 'previous', ['Past Due', 'Balance B/F']],
+    ['cell', 'amount', ['Total price', 'Line cost', 'Ext. Price']], ['cell', 'price', ['Price/Unit', 'Unit Fee', 'Rate per Hour']], ['cell', 'quantity', ['Qnty', 'Nos.']], ['cell', 'code', ['HSN/SAC', 'Stock Code']], ['cell', 'description', ['Article', 'Particulars', 'Description of Goods']]
+  ]) for (const label of labels) assert.equal(concept(label, kind), wanted, label);
+  for (const [text, kind] of [['Settle by cash or card', 'date'], ['Raised on a small farm', 'date'], ['The payer keeps this copy', 'party'], ['Pay 45.00 or remit by post', 'date'], ['Sum of all parts', 'money']]) assert.equal(concept(text, kind), null, text);
+});
+
+test('a label that nobody knows needs a third answer, and this question shows no value and no field', async () => {
+  const page = `${head}\nBooked For | Harbor Hotel\nCut-off for funds | 2026-03-05\n${table}`;
+  const answer = { ...facts, customer: 'Harbor Hotel', due_date: '2026-03-05' };
+  const look = line => /customer/.test(line) ? { value: 'Harbor Hotel', label: 'Booked For' } : /due date/.test(line) ? { value: '2026-03-05', label: 'Cut-off for funds' } : undefined;
+  const means = { 'Booked For': 'customer', 'Cut-off for funds': 'due date' };
+  const requests = [], ready = await one(page, answer, { look, means: label => means[label], requests });
+  assert.deepEqual([ready.data.customer, ready.data.due_date, ready.review], ['Harbor Hotel', '2026-03-05', []]);
+  const { input } = requests.find(request => /The label/.test(request.input));
+  assert.match(input, /<<Cut-off for funds>> \| \[date\]/);
+  assert.doesNotMatch(input, /2026-03-05|38\.50|due_date/);
+  for (const other of ['something else', 'delivery or work date', 'document date']) {
+    const record = await one(page, answer, { look, means: label => label === 'Booked For' ? 'customer' : other });
+    assert.deepEqual([record.data.due_date, reasons(record, 'due_date').length > 0, reasons(record, 'customer')], [null, true, []], other);
+  }
+});
+
+test('each unknown label of a file is asked once', async () => {
+  const pages = ['A-1', 'A-2', 'A-3'].map(number => `${head.replace('A-1', number)}\nCut-off for funds | 2026-03-05\n${table}`);
+  const requests = [];
+  const records = await scan(pages, ['A-1', 'A-2', 'A-3'].map(number => ({ ...facts, invoice_number: number, due_date: '2026-03-05' })), {
+    numbers: ['A-1', 'A-2', 'A-3'], look: line => /due date/.test(line) ? { value: '2026-03-05', label: 'Cut-off for funds' } : undefined, means: () => 'due date', requests
+  });
+  assert.deepEqual([records.map(record => record.review), requests.filter(({ input }) => /The label/.test(input)).length], [[[], [], []], 1]);
+});
+
+test('a right value under a wrong field stays in the review, also if its label is not known', async () => {
+  const names = { 'Day of writing': 'document date', 'Cut-off for funds': 'due date', 'Whole lot before levies': 'subtotal', 'All told': 'total', 'Works done at': 'delivery place', 'Booked For': 'customer', 'Your paperwork': 'order number', 'Our paperwork': 'document number' };
+  const page = `Alder Electric\nOur paperwork | A-1501\nYour paperwork | 77123\nDay of writing | 2026-02-03\nCut-off for funds | 2026-03-05\nBooked For | Harbor Hotel\nWorks done at | Harbor Annex\n${table.replace('Subtotal', 'Whole lot before levies').replace('Total |', 'All told |')}`;
+  const truth = { invoice_number: ['A-1501', 'Our paperwork'], po_number: ['77123', 'Your paperwork'], issue_date: ['2026-02-03', 'Day of writing'], due_date: ['2026-03-05', 'Cut-off for funds'], customer: ['Harbor Hotel', 'Booked For'], subtotal: ['35.00', 'Whole lot before levies'], total: ['$38.50', 'All told'] };
+  const fields = { 'invoice number': 'invoice_number', 'purchase order': 'po_number', 'date of the document': 'issue_date', 'last day to pay': 'due_date', customer: 'customer', 'sum of the items': 'subtotal', 'final amount': 'total' };
+  const look = line => { const field = Object.entries(fields).find(([words]) => line.includes(words))?.[1]; return field && { value: truth[field][0], label: truth[field][1] }; };
+  const answer = { ...facts, ...Object.fromEntries(Object.entries(truth).map(([name, [value]]) => [name, value])) };
+  const read = values => one(page, { ...answer, ...values }, { look, means: label => names[label], numbers: ['A-1501'] });
+  assert.deepEqual((await read({})).review, []);
+  for (const wrong of [{ issue_date: '2026-03-05', due_date: '2026-02-03' }, { total: '35.00' }, { subtotal: '$38.50' }, { customer: 'Harbor Annex' }, { invoice_number: '77123', po_number: 'A-1501' }, { due_date: '2026-02-03' }]) {
+    const record = await read(wrong);
+    assert.ok(record.review.length > 0, JSON.stringify(wrong));
+    for (const name of Object.keys(wrong)) assert.notDeepEqual([record.data[name], reasons(record, name)], [wrong[name], []], name);
+  }
+});
+
+test('a label with a word for shipping counts as shipping if its meaning is an extra charge', async () => {
+  const page = label => `${head}\n${table.replace('Tax | | | 3.50', `${label} | | | 3.50`)}`;
+  const read = async label => reasons(await one(page(label), { ...facts, tax: null, shipping: '3.50' }, { look: line => /shipping/.test(line) ? { value: '3.50', label } : undefined, means: () => 'other charge' }), 'shipping').length;
+  assert.deepEqual([await read('Handling'), await read('Late paperwork')], [0, 1]);
+});
+
+test('the dollar that the document names is the meaning of "$"', async () => {
+  const read = async (words, extra = '') => { const { data, review } = await onText(`${head}\n${words}\n${table}${extra}`); return data.currency ?? review.filter(({ path }) => path === 'currency').map(({ reason }) => reason)[0]; };
+  for (const [words, code] of [['All amounts are in Australian dollars (AUD).', 'AUD'], ['Currency: NZD', 'NZD'], ['Currency | CAD', 'CAD'], ['All prices in Canadian dollars', 'CAD'], ['Thank you', 'USD'], ['Currency: USD', 'USD']]) assert.equal(await read(words), code, words);
+  for (const [words, extra] of [['Canadian customers: prices in CAD on request'], ['Currency: CAD', '\nPlease pay | AUD 40.10'], ['Prices in USD / CAD'], ['Thank you', '\nTotal in Canada | CAD 61.20']]) assert.equal(await read(words, extra), 'conflict', words);
+});
+
+test('a value that the model did not return is found by the meaning of its label', async () => {
+  const answer = { ...facts, customer: 'Harbor Hotel' }, page = `${head}\nBill to: | Harbor Hotel\nCut-off for funds: | 2026-03-05\nYour paperwork: | 77123\nDay you asked | 2026-01-20\nNapier 4110\n${table}`;
+  const means = label => ({ 'Cut-off for funds:': 'due date', 'Your paperwork:': 'order number', 'Day you asked': 'order date' })[label];
+  const requests = [], open = await one(page, answer, { means, requests });
+  assert.deepEqual([reasons(open, 'due_date'), reasons(open, 'po_number'), reasons(open, 'issue_date')], [['maybe-missed'], ['maybe-missed'], []]);
+  assert.doesNotMatch(requests.map(({ input }) => input).join('\n'), /The label "Napier/);
+  const look = line => /last day to pay/.test(line) ? { value: '2026-03-05', label: 'Cut-off for funds:' } : /purchase order/.test(line) ? { value: '77123', label: 'Your paperwork:' } : undefined;
+  const ready = await one(page, answer, { means, look });
+  assert.deepEqual([ready.data.due_date, ready.data.po_number, ready.review], ['2026-03-05', '77123', []]);
+  assert.match(ready.sources.due_date.text, /^Cut-off for funds:/);
+  assert.deepEqual((await one(page, answer, { means: () => undefined })).review, []);
+});
+
+test('an unknown label that names some reference does not prove an order number', async () => {
+  const read = async meaning => reasons(await one(`${head}\nBuyer shelf: | TAM081\n${table}`, { ...facts, customer: 'Harbor Hotel', po_number: 'TAM081' }, { look: line => /purchase order/.test(line) ? { value: 'TAM081', label: 'Buyer shelf:' } : undefined, means: () => meaning }), 'po_number');
+  assert.deepEqual([await read('order number'), await read('reference'), await read('customer number')], [[], ['no-label'], ['no-label']]);
 });

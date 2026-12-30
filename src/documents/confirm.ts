@@ -2,9 +2,11 @@
 // not show the first answer. Two equal answers show what an unknown label means, or which word OCR misread. The lines get the
 // known label or the correct word, and then all checks run again: the other amounts, the columns and the sums must still agree.
 import { distance, looksSame, withLetters } from './lookalike.js';
-import { amountsIn, codeSpots, conceptOf, datesIn, labelIn, type Kind } from './labels.js';
+import { amountsIn, codeSpots, conceptOf, datesIn, labelIn, remembering, type Kind } from './labels.js';
+import { throwIfAborted } from '../errors.js';
 import { normalizeName } from '../names.js';
 import type { ModelProvider, ModelResponse, SchemaColumn, TableSchema } from '../types.js';
+import { LabelMeanings, type PrintedLabel } from './label-meaning.js';
 import type { Line, Page } from './pages.js';
 import { rowsOf } from './reading.js';
 import { askAgain, boxesOf, formsOfVendors, markDoubt, type Box, type Look, type Question, type Reading } from './second-look.js';
@@ -102,17 +104,24 @@ const CORRECTION = /\b(?:credit|debit|correction|corrective|corrected|amended|re
 /** "Reference invoice 915" is the number of the document if it has no other number. A credit note prints the number of another document there. */
 const isOnlyNumber = (lines: Line[]): boolean => !codeSpots(lines, [...NUMBERS]).length && !lines.some(({ segments }) => segments.some(({ text }) => CORRECTION.test(text)));
 
-/** True if the printed words are the label of something else, for example "Ship date" for the date of an invoice. */
-function isOther(label: string, kind: Kind, concept: string | null, lines: Line[]): boolean {
+/** The known concept of a label. "Settlement date" is only known as a date, so its meaning is a question for the model. */
+function knownConcept(label: string, kind: Kind): string | null {
+  const found = labelIn(label, kind);
+  return found?.concept === 'date' && kind === 'date' && /\p{L}{3,}/u.test(label.slice(0, found.start) + label.slice(found.end)) ? null : found?.concept ?? null;
+}
+/** True if the printed words are the label of something else, for example "Ship date" for the date of an invoice. For words that this package does not know, `meanings` must have the concept. */
+function isOther(label: string, kind: Kind, concept: string | null, lines: Line[], meanings: string[]): boolean {
   // "Inv Ref No" is the number of the invoice, and "Invoice reference" is one of its forms.
   if (kind === 'code' && concept === 'invoice' && INVOICE_REFERENCE.test(label)) return false;
   if (kind === 'code' && concept === 'invoice' && labelIn(label, kind)?.concept === 'original') return !isOnlyNumber(lines);
-  if (kind === 'date') return Boolean(concept && OTHER_DATES[concept]?.test(label));
-  const known = labelIn(label, kind)?.concept;
+  const known = knownConcept(label, kind), accepted = [concept, ...(ACCEPTED[concept ?? ''] ?? [])];
+  // "Buyer file" is a reference, but not the number of the order. "Handling" is an extra charge and a kind of shipping, and "Late charge" is not.
+  if (concept && !known) return !meanings.some(meaning => (accepted.includes(meaning) && meaning !== 'reference') || (meaning === 'fee' && concept === 'shipping' && SHIPPING.test(label)));
+  if (kind === 'date') return Boolean(concept && (OTHER_DATES[concept]?.test(label) || !accepted.includes(known!)));
   // "Delivery fee" is a kind of shipping, and "Late fee" is not.
   if (kind === 'money' && concept === 'shipping' && known === 'fee') return !SHIPPING.test(label);
   // "Goods total", "Items total" and "Taxable amount" are a kind of subtotal. The sum of the items decides.
-  return Boolean(known && known !== concept && !(ACCEPTED[concept ?? ''] ?? []).includes(known) && !(kind === 'money' && concept === 'subtotal' && ['total', 'count', 'part'].includes(known)) && !(kind === 'cell' && known === 'quantity' && /^\W*units?\W*$/i.test(label)));
+  return Boolean(known && !accepted.includes(known) && !(kind === 'money' && concept === 'subtotal' && ['total', 'count', 'part'].includes(known)) && !(kind === 'cell' && known === 'quantity' && /^\W*units?\W*$/i.test(label)));
 }
 
 /** True if a cell shows the printed words that the model returned as a label. OCR can misread one letter in five, and add a sign for dirt behind the words. */
@@ -123,34 +132,57 @@ function isLabel(text: string, label: string, scanned: boolean): boolean {
   return scanned && ((have.length === wanted.length + 1 && have.startsWith(wanted)) || (wanted.length >= 5 && distance(have, wanted) * 5 <= wanted.length) || (wanted.length === 4 && have.length === 4 && distance(have, wanted) === 1));
 }
 
-/** Puts a known label in the place of the printed words that name a value. Null if these words do not stand beside the value or above it. */
-function relabel(lines: Line[], spot: Spot, label: string, kind: Kind, concept: string | null, name: string): Line[] | null {
-  if (!signs(label) || isOther(label, kind, concept, lines)) return null;
-  const known = LABELS[kind][concept ?? ''] ?? normalizeName(name);
-  const { segments, page, fromImage } = lines[spot.index]!;
+/** The printed words that name a value, beside it or above it. Null if they stand in no such place. */
+function placeOfLabel(lines: Line[], spot: Spot, kind: Kind, names: (text: string) => boolean): Spot | null {
+  const { segments, page } = lines[spot.index]!;
   const own = segments[spot.segment]!;
+  if (kind !== 'cell') {
+    if (names(own.text.slice(0, spot.start))) return { ...spot, start: 0, end: spot.start };
+    for (let at = spot.segment - 1; at >= 0; at--) if (names(segments[at]!.text)) return { index: spot.index, segment: at, start: 0, end: segments[at]!.text.length };
+  }
+  for (let up = spot.index - 1; up >= Math.max(0, spot.index - (kind === 'cell' ? 80 : 3)) && lines[up]!.page === page; up--) {
+    const at = lines[up]!.segments.findIndex(({ text, x0, x1 }) => names(text) && x0 < own.x1 + 12 && x1 > own.x0 - 12);
+    if (at >= 0) return { index: up, segment: at, start: 0, end: lines[up]!.segments[at]!.text.length };
+  }
+  return null;
+}
+
+/** The lines with a known label in the place of the printed one. The line remembers the printed one for the source of the value. */
+function withLabel(lines: Line[], place: Spot, known: string, spot: Spot): Line[] {
+  const text = place.index === spot.index ? place.segment === spot.segment ? `${known}: ` : `${known}:` : known, printed = textAt(lines, place);
+  return withText(lines, place, text).map((line, at) => at === place.index ? { ...line, renamed: [...line.renamed ?? [], [text, printed]] } : line);
+}
+
+/** Puts a known label in the place of the printed words that name a value. Null if these words do not stand beside the value or above it. */
+function relabel(lines: Line[], spot: Spot, label: string, kind: Kind, concept: string | null, name: string, meanings: string[]): Line[] | null {
+  if (!signs(label) || isOther(label, kind, concept, lines, meanings)) return null;
+  // "Funds wanted" is the amount to pay. It is the total only if nothing was paid before, and the checks look at this for "Amount due".
+  const known = LABELS[kind][concept === 'total' && meanings.includes('due') ? 'due' : concept ?? ''] ?? normalizeName(name);
+  const { fromImage } = lines[spot.index]!;
   // "Balance due" is an accepted label of the total, and it names the balance too, so it stays.
   const shared = labelIn(label, kind)?.concept;
   const stays = kind === 'money' && (shared === 'balance' || (shared === 'due' && !/\bnet\b/i.test(label))) && shared !== concept && (ACCEPTED[concept ?? ''] ?? []).includes(shared);
   const names = (text: string): boolean => isLabel(text, label, Boolean(fromImage)) && !(stays && signs(text) === signs(label));
-  if (kind !== 'cell') {
-    if (names(own.text.slice(0, spot.start))) return withText(lines, { ...spot, start: 0, end: spot.start }, `${known}: `);
-    for (let at = spot.segment - 1; at >= 0; at--) if (names(segments[at]!.text)) return withText(lines, { index: spot.index, segment: at, start: 0, end: segments[at]!.text.length }, `${known}:`);
-  }
-  for (let up = spot.index - 1; up >= Math.max(0, spot.index - (kind === 'cell' ? 80 : 3)); up--) {
-    const line = lines[up]!;
-    if (line.page !== page) break;
-    const at = line.segments.findIndex(({ text, x0, x1 }) => names(text) && x0 < own.x1 + 12 && x1 > own.x0 - 12);
-    if (at < 0) continue;
-    if (kind !== 'cell') return withText(lines, { index: up, segment: at, start: 0, end: line.segments[at]!.text.length }, known);
-    // The header of a table stands on each page.
-    const { x0, x1 } = line.segments[at]!;
-    return lines.reduce((all, other, index) => {
-      const same = other.segments.length < 3 || /\d/.test(other.text) ? -1 : other.segments.findIndex(item => names(item.text) && item.x0 < x1 + 30 && item.x1 > x0 - 30);
-      return same < 0 ? all : withText(all, { index, segment: same, start: 0, end: other.segments[same]!.text.length }, known);
-    }, lines);
-  }
-  return null;
+  const place = placeOfLabel(lines, spot, kind, names);
+  if (!place) return null;
+  if (kind !== 'cell') return withLabel(lines, place, known, spot);
+  // The header of a table stands on each page.
+  const { x0, x1 } = lines[place.index]!.segments[place.segment]!;
+  return lines.reduce((all, other, index) => {
+    const same = other.segments.length < 3 || /\d/.test(other.text) ? -1 : other.segments.findIndex(item => names(item.text) && item.x0 < x1 + 30 && item.x1 > x0 - 30);
+    return same < 0 ? all : withText(all, { index, segment: same, start: 0, end: other.segments[same]!.text.length }, known);
+  }, lines);
+}
+
+/** The label that the second answer returned, with its place in the lines, if this package does not know it. */
+function unknownLabel({ kind, child }: Target, { value, label }: Look, item: Reading): { lines: Line[]; label: PrintedLabel } | null {
+  const labels: Kind | null = child ? 'cell' : kindOfLabels(kind);
+  if (!labels || !value || !label || !/\p{L}/u.test(label) || knownConcept(label, labels)) return null;
+  const scanned = item.lines.some(line => line.fromImage);
+  const place = spotsOf(kind, value, item.lines).map(spot => placeOfLabel(item.lines, spot, labels, text => isLabel(text, label, scanned))).find(Boolean);
+  // OCR can misread the label or join it with the next one. The question then has the label only.
+  const line: Line = { id: 0, page: 0, fromImage: scanned, text: label, segments: [{ text: label, x0: 0, x1: 0 }] };
+  return place ? { lines: item.lines, label: { kind: labels, text: label, ...place } } : { lines: [line], label: { kind: labels, text: label, index: 0, segment: 0, start: 0, end: label.length } };
 }
 
 /** The lines without the cells in front of the name of the vendor, for example a title such as "Work Statement". Null if the name is not in the first lines. */
@@ -397,8 +429,10 @@ function joined(boxes: Box[]): Box | null {
 
 /** `number` is the number of the document, if the pages were assigned with a misread one. */
 interface Change { raw: RawRecord; lines: Line[]; number?: string; /** Sums with these fields must prove the change. */ proofs?: string[] }
+/** A second answer, and the concepts that its label can stand for if this package does not know the label. */
+interface Answered { target: Target; look: Look; meanings: string[] }
 /** The record with what the two answers prove. Null if they prove nothing. */
-function settle(target: Target, answer: Look, item: Reading, pages: Map<number, Page>, { raw: values, lines }: Change, forms: Set<string>): Change[] {
+function settle({ target, look: answer, meanings }: Answered, item: Reading, pages: Map<number, Page>, { raw: values, lines }: Change, forms: Set<string>): Change[] {
   const { kind, concept, column, child, row } = target;
   if (!answer.value) return [];
   // "W0133631" and "WO133631": the other numbers of the vendor show which one is right.
@@ -465,7 +499,7 @@ function settle(target: Target, answer: Look, item: Reading, pages: Map<number, 
     return placesOf(text).flatMap(spot => {
       if (kind === 'party' && (!look.label || concept !== 'customer')) { const changed = withoutFront(text, spot); return changed ? [{ raw: values, lines: changed, ...number }] : []; }
       if (!look.label) return [];
-      const named = (from: Line[], at: Spot): Line[] | null => relabel(from, at, look.label!, labels, concept, column.name);
+      const named = (from: Line[], at: Spot): Line[] | null => relabel(from, at, look.label!, labels, concept, column.name, meanings);
       const cells = kind === 'party' ? null : isolated(text, spot, look.label, labels);
       const changes = [cells && labelIn(look.label, labels)?.concept === concept ? cells : null, named(text, spot), ...(cells ? placesOf(cells).map(at => named(cells, at)) : [])];
       return changes.flatMap(changed => changed ? [{ raw: values, lines: changed, ...number }] : []);
@@ -497,51 +531,104 @@ async function lookForLetters(schema: TableSchema, item: Reading, pages: Map<num
   }
 }
 
+/** Changes a record by the second answers. A change stays only if fewer values need a review. */
+function settleAll(schema: TableSchema, item: Reading, answered: Answered[], pages: Map<number, Page>, assume: Assume, forms: Set<string>): void {
+  const isOpen = ({ target }: Answered): boolean => targetsOf(schema, item).some(({ path }) => path === target.path);
+  const keep = (change: Change): boolean => {
+    const number = change.number ?? item.number;
+    const checked = item.check(assume, change.lines, change.raw, number);
+    if (change.proofs?.some(field => !checked.checks.some(({ ok, equals, sum }) => ok && [equals, ...sum].some(name => name.replace(/^-/, '') === field)))) return false;
+    if (change.proofs?.length && checked.review.some(({ path }) => !item.checked.review.some(entry => entry.path === path))) return false;
+    if (left(checked) >= left(item.checked)) return false;
+    Object.assign(item, { checked, raw: change.raw, lines: change.lines, number });
+    return true;
+  };
+  // Two unknown columns can need their labels at the same time.
+  for (const part of [answered, answered.filter(({ target }) => target.child)]) {
+    let all: Change = { raw: item.raw, lines: item.lines };
+    for (const answer of part) if (isOpen(answer)) {
+      const changes = settle(answer, item, pages, all, forms);
+      const next = changes.findLast(change => !change.proofs) ?? changes.at(-1);
+      if (next) all = { ...all, ...next, proofs: [...(all.proofs ?? []), ...(next.proofs ?? [])] };
+    }
+    if ((all.lines !== item.lines || all.raw !== item.raw || all.number) && keep(all)) break;
+  }
+  for (const answer of answered) if (isOpen(answer)) settle(answer, item, pages, { raw: item.raw, lines: item.lines }, forms).some(keep);
+  // The split stage and both answers agree on the number, so OCR misread the other one.
+  const { data, review } = item.checked;
+  if (answered.some(({ target: { path, kind, concept }, look }) => kind === 'code' && NUMBERS.has(concept ?? '') && look.value === item.record.number && data[path] === look.value && !review.some(entry => entry.path === path))) item.record.flags = item.record.flags.filter(flag => !isTwoNumbers(flag));
+}
+
+/** Words of a label in front of a value: a few words without numbers. */
+const isWords = (text: string): boolean => /\p{L}{2,}/u.test(text) && !/\d/.test(text) && text.trim().split(/\s+/).length <= 6;
+/** A file with more unknown labels than this is not a set of forms. */
+const MOST_LABELS = 60;
+const KINDS_OF_LABELS = ['money', 'date', 'code', 'party'] as const;
+/** The fields without a value, and the values that no field has and whose label this package does not know, such as "Cut-off for funds | 2026-03-05". */
+function unusedValues(schema: TableSchema, { raw, checked, lines }: Reading): { label: PrintedLabel; spot: Spot; fields: string[] }[] {
+  const columns = schema.columns.flatMap(column => { const kind = kindOf(column); return kind === 'date' || kind === 'code' || kind === 'money' ? [{ column, kind, concept: conceptOf([column.name, ...(column.aliases ?? [])], kind) }] : []; });
+  return (['date', 'code', 'money'] as const).flatMap(kind => {
+    const own = columns.filter(item => item.kind === kind && item.concept);
+    const fields = own.flatMap(({ column, concept }) => checked.data[column.name] === null && !checked.review.some(({ path }) => path === column.name) && LABELS[kind][concept!] ? [concept!] : []);
+    if (!fields.length) return [];
+    const used = new Set(own.flatMap(({ column }) => (raw.fields[column.name] ?? []).flatMap(({ value }) => value ? [keyOf(kind, value)] : [])));
+    // A row of the table has several amounts, and its header is not a label of the document.
+    const isRow = ({ segments }: Line): boolean => kind !== 'date' && segments.flatMap(({ text }) => amountsIn(text)).length > 1;
+    return lines.flatMap((line, index) => isRow(line) ? [] : line.segments.flatMap(({ text }, segment) => {
+      const found = kind === 'date' ? datesIn(text) : kind === 'money' ? amountsIn(text).filter(({ money }) => money) : [...text.matchAll(/\S*\d\S*$/g)].map(match => ({ start: match.index, end: text.length, text: match[0] }));
+      if (found.length !== 1 || used.has(keyOf(kind, found[0]!.text)) || (kind === 'code' && (datesIn(text).length || amountsIn(text).some(({ money }) => money)))) return [];
+      const spot = { index, segment, start: found[0]!.start, end: found[0]!.end };
+      // In "Napier 4110" and "Suite 204" the words are no label. A label has its own cell, or a mark behind it.
+      const inside = text.slice(0, spot.start), alone = !/[\p{L}\p{N}]/u.test(inside + text.slice(spot.end));
+      const place = alone || (isWords(inside) && (kind !== 'code' || /[:#]\s*$/.test(inside))) ? placeOfLabel(lines, spot, kind, isWords) : null;
+      const label = place && textAt(lines, place).trim();
+      return label && !KINDS_OF_LABELS.some(other => other === kind ? knownConcept(label, other) : labelIn(label, other)) ? [{ label: { kind, text: label, ...place }, spot, fields }] : [];
+    }));
+  });
+}
+
+/** Asks for the meaning of labels that the package does not know, if a field has no value. "Cut-off for funds" is then a due date that the model did not return. */
+async function findMissed(schema: TableSchema, found: Reading[], assume: Assume, labels: LabelMeanings): Promise<void> {
+  const all = found.flatMap(item => remembering(() => unusedValues(schema, item)).map(value => ({ item, value })));
+  const names = [...new Set(all.map(({ value }) => value.label.text))].slice(0, MOST_LABELS);
+  const open = all.filter(({ value }) => names.includes(value.label.text));
+  const meant = await labels.of(open.map(({ item, value }) => ({ lines: item.lines, label: value.label })));
+  for (const [at, { item, value: { label, spot, fields } }] of open.entries()) {
+    const concept = fields.find(field => meant[at]!.includes(field));
+    if (!concept || signs(textAt(item.lines, label)) !== signs(label.text)) continue;
+    const lines = withLabel(item.lines, label, LABELS[label.kind][concept]!, spot);
+    Object.assign(item, { lines, checked: item.check(assume, lines, item.raw, item.number) });
+  }
+}
+
 /** Gives the values that did not pass the checks a second look of the model. A record changes only if fewer values need a review. */
 export async function confirmValues(schema: TableSchema, found: (Reading | null)[], pages: Map<number, Page>, assume: Assume, options: ConfirmOptions): Promise<void> {
   const { provider, concurrency, signal, onUsage } = options;
+  const labels = new LabelMeanings({ provider, signal, onUsage });
+  await findMissed(schema, found.filter((item): item is Reading => item !== null), assume, labels);
   const open = found.filter((item): item is Reading => Boolean(item && targetsOf(schema, item).length));
   const formsOf = formsOfVendors(schema, found);
-  await pool(open, concurrency, async item => {
-    const forms = formsOf(item);
-    const seen = new Set<string>();
-    // A part of the page that did not show the value.
-    const again = new Set<string>();
-    for (let round = 0; round < 3; round++) {
-      const targets = targetsOf(schema, item).filter(({ path }) => !seen.has(path) || again.has(path));
-      const chosen = chooseCells(targets);
-      const asked = chosen.flatMap(target => { seen.add(target.path); const question = questionFor(target, item, pages, again.has(target.path)); return question ? [{ target, question }] : []; });
+  let states = open.map(item => ({ item, seen: new Set<string>(), /** A part of the page did not show these values. */ again: new Set<string>() }));
+  for (let round = 0; round < 3 && states.length; round++) {
+    // The labels of all records are collected before the question, so the same file always gives the same questions.
+    const looked: { target: Target; look: Look; label: ReturnType<typeof unknownLabel> }[][] = [];
+    await pool(states, concurrency, async ({ item, seen, again }, index) => {
+      const chosen = chooseCells(targetsOf(schema, item).filter(({ path }) => !seen.has(path) || again.has(path)));
+      const asked = remembering(() => chosen.flatMap(target => { seen.add(target.path); const question = questionFor(target, item, pages, again.has(target.path)); return question ? [{ target, question }] : []; }));
       again.clear();
-      if (!asked.length) return;
-      const looks = await askAgain(provider, asked.map(({ question }) => question), { signal, onUsage });
-      const keep = (change: Change): boolean => {
-        const number = change.number ?? item.number;
-        const checked = item.check(assume, change.lines, change.raw, number);
-        if (change.proofs?.some(field => !checked.checks.some(({ ok, equals, sum }) => ok && [equals, ...sum].some(name => name.replace(/^-/, '') === field)))) return false;
-        if (change.proofs?.length && checked.review.some(({ path }) => !item.checked.review.some(entry => entry.path === path))) return false;
-        if (left(checked) >= left(item.checked)) return false;
-        Object.assign(item, { checked, raw: change.raw, lines: change.lines, number });
-        return true;
-      };
+      const looks = asked.length ? await askAgain(provider, asked.map(({ question }) => question), { signal, onUsage }) : [];
       for (const [at, { target, question }] of asked.entries()) if (question.place && !target.child && !looks[at]?.value) again.add(target.path);
-      const answered = asked.flatMap(({ target }, at) => looks[at] ? [{ target, look: looks[at]! }] : []);
-      // Two unknown columns can need their labels at the same time.
-      for (const part of [answered, answered.filter(({ target }) => target.child)]) {
-        let all: Change = { raw: item.raw, lines: item.lines };
-        for (const { target, look } of part) if (targetsOf(schema, item).some(({ path }) => path === target.path)) {
-          const changes = settle(target, look, item, pages, all, forms);
-          const next = changes.findLast(change => !change.proofs) ?? changes.at(-1);
-          if (next) all = { ...all, ...next, proofs: [...(all.proofs ?? []), ...(next.proofs ?? [])] };
-        }
-        if ((all.lines !== item.lines || all.raw !== item.raw || all.number) && keep(all)) break;
-      }
-      for (const { target, look } of answered) if (targetsOf(schema, item).some(({ path }) => path === target.path)) settle(target, look, item, pages, { raw: item.raw, lines: item.lines }, forms).some(keep);
-      // The split stage and both answers agree on the number, so OCR misread the other one.
-      const { data, review } = item.checked;
-      if (answered.some(({ target: { path, kind, concept }, look }) => kind === 'code' && NUMBERS.has(concept ?? '') && look.value === item.record.number && data[path] === look.value && !review.some(entry => entry.path === path))) item.record.flags = item.record.flags.filter(flag => !isTwoNumbers(flag));
-      if (!targetsOf(schema, item).length) return;
+      looked[index] = asked.flatMap(({ target }, at) => looks[at] ? [{ target, look: looks[at]!, label: unknownLabel(target, looks[at]!, item) }] : []);
+    });
+    const meant = await labels.of(looked.flatMap(answers => answers.flatMap(({ label }) => label ? [label] : [])));
+    for (const [at, answers] of looked.entries()) {
+      throwIfAborted(signal);
+      const { item } = states[at]!;
+      const answered = answers.map(({ target, look, label }): Answered => ({ target, look, meanings: label ? meant.shift()! : [] }));
+      remembering(() => settleAll(schema, item, answered, pages, assume, formsOf(item)));
     }
-  });
+    states = states.filter(({ item, again }, at) => (looked[at]!.length || again.size) && targetsOf(schema, item).length);
+  }
   await pool(found.filter((item): item is Reading => item !== null), concurrency, item => lookForLetters(schema, item, pages, assume, options));
 }
 
