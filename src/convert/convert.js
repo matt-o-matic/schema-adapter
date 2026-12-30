@@ -28,7 +28,7 @@ function relationships(xml, base) {
   return map;
 }
 
-async function office(bytes, type, limits, warnings) {
+async function office(bytes, type, limits, warnings, withLooks) {
   if (Buffer.from(bytes).readUInt32LE(0) !== 0x04034b50) fail('INVALID_FILE', 'The Office file is not a valid document container.');
   const directory = await openArchive(bytes);
   if (directory.files.length > limits.maxArchiveEntries) fail('LIMIT_EXCEEDED', 'The document contains too many archive entries.');
@@ -115,7 +115,7 @@ async function office(bytes, type, limits, warnings) {
     if (!name || !entries.has(name)) { warnings.push(`The sheet ${sheet.name} is not in the file. The other sheets were read.`); continue; }
     if (!/^xl\/worksheets\//.test(name)) { warnings.push(`Non-worksheet sheet ignored: ${sheet.name}`); continue; }
     const notes = [];
-    const grid = readWorksheet(await read(name), { shared, styles, date1904, limits, budget, fail, notes });
+    const grid = readWorksheet(await read(name), { shared, styles, date1904, limits, budget, fail, notes, withLooks });
     cache.delete(name);
     if (!grid) continue;
     const heading = sheet.name || 'Sheet';
@@ -123,7 +123,7 @@ async function office(bytes, type, limits, warnings) {
     if (grid.unreadable) notes.push(`${grid.unreadable} cells have a formula with no saved result, or are damaged. They show as #VALUE!. Open and save the file in a spreadsheet program.`);
     if (grid.mergedDown) notes.push('Cells that are merged down a column were repeated on each row that they cover.');
     parts.push(`## ${heading}\n\n${preview(grid.rows)}`);
-    tables.push({ heading, sheet: heading, kind: 'sheet', rows: grid.rows, rowNumbers: grid.rowNumbers, faces: grid.faces, money: grid.money, merges: grid.merges, notes });
+    tables.push({ heading, sheet: heading, kind: 'sheet', rows: grid.rows, rowNumbers: grid.rowNumbers, faces: grid.faces, money: grid.money, merges: grid.merges, notes, ...(withLooks ? { looks: grid.looks, covers: grid.covers } : {}) });
   }
   return { markdown: parts.join('\n\n'), tables, inspection };
 }
@@ -451,7 +451,7 @@ function htmlToMarkdown(text, maxColumns) {
 }
 
 /** `withPieces` also gives the text of each PDF page in numbered pieces, for a provider that reads the layout. The provider reads the tables again, so the warnings about them are left out. */
-export async function convert({ bytes, format, limits, withPieces = false }) {
+export async function convert({ bytes, format, limits, withPieces = false, withLooks = false }) {
   const warnings = [];
   let markdown;
   let tables = [];
@@ -462,7 +462,7 @@ export async function convert({ bytes, format, limits, withPieces = false }) {
   let clipped = false;
   let pageCount = null;
   let pieces = [];
-  if (['docx', 'xlsx', 'xlsm', 'pptx'].includes(format)) ({ markdown, tables, inspection } = await office(bytes, format, limits, warnings));
+  if (['docx', 'xlsx', 'xlsm', 'pptx'].includes(format)) ({ markdown, tables, inspection } = await office(bytes, format, limits, warnings, withLooks));
   else if (format === 'pdf') {
     const drawn = await drawnPages(bytes, limits);
     ({ markdown, blankPages, heads, pageCount, pieces } = await pdf(bytes, limits, warnings, drawn, withPieces));

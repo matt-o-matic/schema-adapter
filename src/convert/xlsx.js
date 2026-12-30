@@ -34,6 +34,11 @@ const CURRENCY = /\p{Sc}|(?<!\p{L})(?:USD|EUR|GBP|CHF|CAD|AUD|NZD|SEK|NOK|DKK|PL
 /** The built-in formats for amounts, and each own format with the sign or the code of a currency. "[$-409]" only names a language. */
 const isMoney = (id, code) => code === undefined ? [5, 6, 7, 8, 42, 44].includes(id) : CURRENCY.test(code.replace(/\[\$-[^\]]*\]/gu, ''));
 
+const isPercent = (id, code) => code === undefined ? id === 9 || id === 10 : code.replace(/"[^"]*"/gu, '').includes('%');
+
+/** The bits of the look of a cell. `sum` is a formula that adds cells. The number of the fill stands above them. */
+export const LOOK = { bold: 1, money: 2, percent: 4, formula: 8, sum: 16, fill: 32 };
+
 /** Styles that change how a number reads: dates, times and leading zeros. Index is the cell style. */
 export function parseStyles(xml) {
   const custom = new Map(), codes = new Map();
@@ -50,6 +55,8 @@ export function parseStyles(xml) {
   styles.faces = [];
   // The styles that show a number as an amount of money.
   styles.money = new Set();
+  // The look of each style as one number: see LOOK.
+  styles.looks = [];
   const formats = /<cellXfs(?:\s[^>]*)?>([\s\S]*?)<\/cellXfs>/u.exec(xml)?.[1] ?? '';
   [...formats.matchAll(/<xf(?:\s([^>]*))?\/?>/gu)].forEach((match, index) => {
     const id = Number(/numFmtId=["'](\d+)["']/u.exec(match[1] ?? '')?.[1]);
@@ -58,6 +65,8 @@ export function parseStyles(xml) {
     if (isMoney(id, codes.get(id))) styles.money.add(index);
     const [font, fill] = ['fontId', 'fillId'].map(name => Number(new RegExp(`${name}=["'](\\d+)["']`, 'u').exec(match[1] ?? '')?.[1] ?? 0));
     styles.faces[index] = `${bold[font] ? 'b' : ''}${font}/${fill}`;
+    // The first two fills of each workbook are "none" and a pattern that no program shows.
+    styles.looks[index] = (bold[font] ? LOOK.bold : 0) + (styles.money.has(index) ? LOOK.money : 0) + (isPercent(id, codes.get(id)) ? LOOK.percent : 0) + (fill > 1 && fill < 2048 ? fill * LOOK.fill : 0);
   });
   return styles;
 }
@@ -139,13 +148,15 @@ function copiesToTheEnd(cells, beyond, limit) {
 /**
  * Returns { rows, rowNumbers, faces, money, merges, mergedDown, unreadable } or null for a sheet with no cells. `budget.cells` is shared by all sheets.
  * Empty cells do not count for the limit of columns. Copies up to the last column are left out only if the caller gives
- * a list for `notes`, so that the user reads about it.
+ * a list for `notes`, so that the user reads about it. With `withLooks`, the result also has the look of each cell in
+ * `looks`, row after row, and each merged range in `covers`, with the row numbers of the sheet.
  */
-export function readWorksheet(xml, { shared, styles, date1904, limits, budget, fail, notes }) {
+export function readWorksheet(xml, { shared, styles, date1904, limits, budget, fail, notes, withLooks = false }) {
   const tooWide = () => fail('LIMIT_EXCEEDED', `The worksheet has more than ${limits.maxColumns} columns.`);
   const grid = [];
   const rowNumbers = [];
   const faces = [];
+  const seen = [];
   // For each column, the cells with a number and those with the format of a currency.
   const numbers = [], amounts = [];
   let width = 0;
@@ -158,6 +169,7 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
     if (!rowMatch[2]) continue;
     const cells = [];
     const beyond = new Map();
+    const looks = [];
     let next = 0, face;
     for (const match of rowMatch[2].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gu)) {
       const attributes = match[1];
@@ -189,6 +201,7 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
       if (!isEmpty(value)) {
         const style = Number(/(?:^|\s)s=["'](\d+)["']/u.exec(attributes)?.[1] ?? 0);
         face ??= styles.faces?.[style] ?? '';
+        if (withLooks) looks[column] = (styles.looks?.[style] ?? 0) + (/<f\b/u.test(body) ? /<f\b[^>]*>[^<]*\b(?:SUM|SUBTOTAL)\(/iu.test(body) ? LOOK.formula + LOOK.sum : LOOK.formula : 0);
         if (typeof value === 'number') {
           numbers[column] = (numbers[column] ?? 0) + 1;
           if (styles.money?.has(style)) amounts[column] = (amounts[column] ?? 0) + 1;
@@ -207,6 +220,7 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
     grid.push(cells);
     rowNumbers.push(number);
     faces.push(face ?? '');
+    if (withLooks) seen.push(looks);
     if (++budget.rows > limits.maxRows) fail('LIMIT_EXCEEDED', `The workbook has more than ${limits.maxRows} rows.`);
   }
   if (!grid.length) return null;
@@ -214,19 +228,26 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
 
   // A merged cell holds its value once. A merge down one column applies to every row it covers.
   const position = new Map(rowNumbers.map((number, index) => [number, index]));
-  const merges = [];
+  const merges = [], covers = [];
   let mergedDown = false;
   for (const [, from, top, to, bottom] of xml.matchAll(/<mergeCell\s[^>]*ref=["']([A-Z]+)(\d+):([A-Z]+)(\d+)["']/gu)) {
     const [left, right] = [columnNumber(from), columnNumber(to)];
     const start = position.get(Number(top));
+    if (withLooks) covers.push({ from: left, top: Number(top), to: right, bottom: Number(bottom) });
     if (start === undefined) continue;
     if (right > left && right - left + 1 < width) merges.push({ rowIndex: start, from: left, to: right });
     if (right !== left || bottom === top || grid[start][left] === null || grid[start][left] === undefined) continue;
-    for (let index = start + 1; index < grid.length && rowNumbers[index] <= Number(bottom); index++) grid[index][left] = grid[start][left];
+    for (let index = start + 1; index < grid.length && rowNumbers[index] <= Number(bottom); index++) {
+      grid[index][left] = grid[start][left];
+      if (withLooks) seen[index][left] = seen[start][left];
+    }
     mergedDown = true;
   }
   const money = [...amounts.keys()].filter(column => amounts[column] >= 2 && amounts[column] * 2 > numbers[column]);
-  return { rows: grid, rowNumbers, faces, money, merges, mergedDown, unreadable };
+  if (!withLooks) return { rows: grid, rowNumbers, faces, money, merges, mergedDown, unreadable };
+  const looks = new Uint16Array(grid.length * width);
+  seen.forEach((row, index) => row.forEach((look, column) => { if (column < width) looks[index * width + column] = look; }));
+  return { rows: grid, rowNumbers, faces, money, merges, mergedDown, unreadable, looks, covers };
 }
 
 /** Some writers put a prefix on every tag, such as <x:row>. */
