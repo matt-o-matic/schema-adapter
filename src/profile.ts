@@ -41,6 +41,7 @@ const CELL_ERROR = /^#(?:N\/A|[A-Z/0]{2,12}[!?])$/;
 const DATE_TIME = /\d[T ]+\d{1,2}:\d{2}/;
 
 const HAS_DIGIT = /\d/;
+const NAMES_THE_ITEM = /(?:^|[^\p{L}])(?:lot|sku|code|asset|serial)(?![\p{L}])/iu;
 
 /** The mark that starts the decimals, if the text proves it. 1,666 proves nothing. */
 function decimalMark(printed: string): '.' | ',' | 'either' | null {
@@ -121,7 +122,8 @@ function profileColumn(label: string, index: number, table: Table, exact: boolea
     decimal: comma !== point ? comma ? ',' : '.' : comma ? 'ambiguous' : either ? 'either' : null,
     percents, errors, currencies: [...currencies],
     hasTime, leadingZeros, longDigits, maxLength, meanWords: words / (filled || 1),
-    looks: looksOf(counts, table.rows.filter(row => !row.problem).map(row => row.cells[index] ?? null))
+    // The lots of an auction count up from one too, but their numbers name the lots.
+    looks: looksOf(counts, table.rows.filter(row => !row.problem).map(row => row.cells[index] ?? null)).filter(look => look !== 'row numbers' || !NAMES_THE_ITEM.test(label))
   };
 }
 

@@ -36,7 +36,8 @@ const INSTRUCTIONS = `You map the columns of an imported table to a target table
 Return one entry for each target column, in the order of the target. Use the target name exactly as given.
 Compare each target column with every source column before you answer. Use "skip" if no source column holds that kind of value.
 Refer to a source column only by its id, such as "c3".
-A likely match with a low confidence is better than "skip", because a person checks every match below 0.85. Do not use a column that holds another kind of value. Never invent data.
+A likely match with a low confidence is better than "skip", because a person checks every match below 0.85. The column must hold what the target describes, and the same type of value is not enough: the quantity in a pack is not the stock, and a delivery date is not the last day of a sale. Never invent data.
+If two columns could identify the item, use the one with a value in more rows and with more distinct values.
 A target name with a number or a month needs a source column with the same number or month.
 Use "text", "number", "integer", "boolean", "date" or "datetime" to copy one column.
 Use "name" with a part only to split a full name. For a first name use "given", or "first" if the schema also has a middle name.

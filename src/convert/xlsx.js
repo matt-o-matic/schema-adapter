@@ -40,11 +40,17 @@ export function parseStyles(xml) {
     if (Number.isInteger(id)) custom.set(id, style);
   }
   const styles = new Map();
+  const fonts = /<fonts(?:\s[^>]*)?>([\s\S]*?)<\/fonts>/u.exec(xml)?.[1] ?? '';
+  const bold = [...fonts.matchAll(/<font(?:\s[^>]*)?(?:\/>|>([\s\S]*?)<\/font>)/gu)].map(match => /<b(?:\s*\/|\s*>|\s+val=["'](?:1|true)["'])/u.test(match[1] ?? ''));
+  // The font and the fill of each style, so that a title can look different from a record.
+  styles.faces = [];
   const formats = /<cellXfs(?:\s[^>]*)?>([\s\S]*?)<\/cellXfs>/u.exec(xml)?.[1] ?? '';
   [...formats.matchAll(/<xf(?:\s([^>]*))?\/?>/gu)].forEach((match, index) => {
     const id = Number(/numFmtId=["'](\d+)["']/u.exec(match[1] ?? '')?.[1]);
     const style = custom.has(id) ? custom.get(id) : BUILTIN.get(id);
     if (style) styles.set(index, style);
+    const [font, fill] = ['fontId', 'fillId'].map(name => Number(new RegExp(`${name}=["'](\\d+)["']`, 'u').exec(match[1] ?? '')?.[1] ?? 0));
+    styles.faces[index] = `${bold[font] ? 'b' : ''}${font}/${fill}`;
   });
   return styles;
 }
@@ -117,7 +123,7 @@ function copiesToTheEnd(cells, beyond, limit) {
 }
 
 /**
- * Returns { rows, rowNumbers, merges, mergedDown, unreadable } or null for a sheet with no cells. `budget.cells` is shared by all sheets.
+ * Returns { rows, rowNumbers, faces, merges, mergedDown, unreadable } or null for a sheet with no cells. `budget.cells` is shared by all sheets.
  * Empty cells do not count for the limit of columns. Copies up to the last column are left out only if the caller gives
  * a list for `notes`, so that the user reads about it.
  */
@@ -125,6 +131,7 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
   const tooWide = () => fail('LIMIT_EXCEEDED', `The worksheet has more than ${limits.maxColumns} columns.`);
   const grid = [];
   const rowNumbers = [];
+  const faces = [];
   let width = 0;
   let lastNumber = 0;
   let unreadable = 0;
@@ -135,7 +142,7 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
     if (!rowMatch[2]) continue;
     const cells = [];
     const beyond = new Map();
-    let next = 0;
+    let next = 0, face;
     for (const match of rowMatch[2].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gu)) {
       const attributes = match[1];
       const body = match[2] ?? '';
@@ -163,6 +170,7 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
         beyond.set(column, value);
         continue;
       }
+      if (!isEmpty(value)) face ??= styles.faces?.[Number(/(?:^|\s)s=["'](\d+)["']/u.exec(attributes)?.[1] ?? 0)] ?? '';
       while (cells.length < column) cells.push(null);
       cells[column] = value === '' ? null : value;
     }
@@ -175,6 +183,7 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
     width = Math.max(width, cells.length);
     grid.push(cells);
     rowNumbers.push(number);
+    faces.push(face ?? '');
     if (++budget.rows > limits.maxRows) fail('LIMIT_EXCEEDED', `The workbook has more than ${limits.maxRows} rows.`);
   }
   if (!grid.length) return null;
@@ -193,7 +202,7 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
     for (let index = start + 1; index < grid.length && rowNumbers[index] <= Number(bottom); index++) grid[index][left] = grid[start][left];
     mergedDown = true;
   }
-  return { rows: grid, rowNumbers, merges, mergedDown, unreadable };
+  return { rows: grid, rowNumbers, faces, merges, mergedDown, unreadable };
 }
 
 /** Some writers put a prefix on every tag, such as <x:row>. */

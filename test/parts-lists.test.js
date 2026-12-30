@@ -95,7 +95,7 @@ test('a column of texts stays out of an optional number, so that it does not sto
 
 test('names under the title of a group show their common words in a masked request', async () => {
   const groups = ['Kettle set', null, null, null, 'Lantern shop', null, 'Ladder shop', null];
-  const rows = [groups, ['Refs', 'Value', 'Footprint', 'Qty', 'Unit price', 'Order code', 'Unit price', 'Order code'], ['C1', '100n', 'RESC1608X55', 2, 0.5, 'KT-1', 0.6, 'L1'], ['R1', '10k', 'CAPC1005X30', 1, 0.2, 'KT-2', 0.3, 'L2'], ['R2', '22k', 'SOIC127P600X175-8', 1, 0.3, 'KT-3', 0.2, 'L3']];
+  const rows = [groups, ['Refs', 'Value', 'Footprint', 'Qty', 'Unit price', 'Order code', 'Unit price', 'Order code'], ['C1', '100n', 'RESC1608X55', '2 pcs', 'on request', 'KT-1', 'ask', 'L1'], ['R1', '10k', 'CAPC1005X30', '1 pcs', 'on request', 'KT-2', 'ask', 'L2'], ['R2', '22k', 'SOIC127P600X175-8', 1, 0.3, 'KT-3', 0.2, 'L3']];
   const [found] = sheet(rows, [[0, 0, 3], [0, 4, 5], [0, 6, 7]]);
   assert.deepEqual([found.headerSuspect, found.columns[2]], [true, 'Kettle set Footprint']);
   let sent;
@@ -179,7 +179,7 @@ test('a workbook with a row filled to the last column is read, and the table sho
 test('merged cells show that two rows are one header, so its names are not masked', async () => {
   const read = async merged => (await readDocument({ bytes: workbook({ Prices: [
     ['No.', 'Product_x000D_ name', 'Price from:', null], [null, null, 'Feb', 'Mar'],
-    [101, 'Kettle', 18.5, 19], [102, 'Lamp', 7.25, 7.25], [103, 'Ladder', 42, 40]
+    ['A-1', 'Kettle', 'on request', 'low'], ['A-2', 'Lamp', 'low', 'low'], ['A-3', 'Ladder', 'high', 'high']
   ] }, { sheetXml: { Prices: merged ? '<mergeCells><mergeCell ref="A1:A2"/><mergeCell ref="B1:B2"/><mergeCell ref="C1:D1"/></mergeCells>' : '' } }), fileName: 'prices.xlsx' })).tables[0];
   const found = await read(true);
   assert.deepEqual([found.headerSuspect, found.columns, found.rows.length], [false, ['No.', 'Product name', 'Price from: Feb', 'Price from: Mar'], 3]);
@@ -210,4 +210,56 @@ test('a workbook with a missing sheet, another prefix or a comment behind the zi
   const { bytes } = written(good);
   assert.equal((await readDocument({ fileName: 'list.xlsx', bytes: Buffer.concat([bytes, Buffer.alloc(300, 'x')]) })).tables[0].sheet, 'Stock');
   await assert.rejects(readDocument(written(missing)), { code: 'INVALID_FILE' });
+});
+
+test('names over columns of numbers are a header, also if one name comes again below it', () => {
+  const rows = names => [names, ['Tea', 'MI', 120, '500 g', 7.5], ['Coffee', 'MI', 121, '1 kg', 18], ['Cocoa', 'MI', 122, '250 g', 5.25]];
+  assert.equal(sheet(rows(['Group', 'MI', 'Order no.', 'Pack', 'Shelf price']))[0].headerSuspect, false);
+  // Two rows of names without merged cells.
+  const [two] = sheet([['Item', 'State', null, 'Pack', null], [null, null, 'Order no.', null, 'Shelf price'], ...rows([]).slice(1)]);
+  assert.deepEqual([two.headerSuspect, two.columns], [false, ['Item', 'State', 'Order no.', 'Pack', 'Shelf price']]);
+  // A first record has numbers there too, and words over words say nothing.
+  assert.equal(sheet(rows(['Tea', 'MI', 119, '100 g', 2]))[0].headerSuspect, true);
+  assert.equal(sheet([['Tea', 'MI', 'green'], ['Tea', 'MI', 'black'], ['Coffee', 'OH', 'brown'], ['Cocoa', 'MI', 'dark']])[0].headerSuspect, true);
+});
+
+test('a header with repeated names is found below the lines of an order form', () => {
+  const only = (column, value) => Array.from({ length: 8 }, (_, index) => index === column ? value : null);
+  const [found] = sheet([
+    only(2, 'Seedlings and order form'), only(2, 'www.example.com/seedlings'), only(2, 'orders@example.com'), only(2, 'Phone: 555-0100'), only(1, 'Company:'), only(1, 'Notes:'),
+    ['Do you want labels?', null, null, null, 'Next crop', null, null, null],
+    ['Botanical name', 'Size', 'Flat price', 'In stock now', 'Qty', 'Date', 'Qty', 'Date'],
+    only(0, 'Perennials'), ['Yarrow', 72, 82.5, 26, 6, '2026-05-17', 24, '2026-08-02'], ['Aster', 72, 82.5, 2, 7, '2026-02-22', 13, '2026-05-10'], ['Sage', 50, 93.4, 0, 9, '2026-08-23', 10, '2027-04-10'],
+    only(0, 'Grasses'), ['Sedge', 72, 60, 5, 1, '2026-05-17', 2, '2026-08-02'], ['Fescue', 72, 61, 5, 1, '2026-05-17', 2, '2026-08-02']
+  ]);
+  assert.deepEqual([found.headerRow, found.headerSuspect, found.columns], [8, false, ['Botanical name', 'Size', 'Flat price', 'In stock now', 'Qty', 'Date', 'Qty (2)', 'Date (2)', 'Section']]);
+  assert.deepEqual(found.rows.filter(row => !row.problem).map(row => [row.cells[0], row.cells.at(-1)]), [['Yarrow', 'Perennials'], ['Aster', 'Perennials'], ['Sage', 'Perennials'], ['Sedge', 'Grasses'], ['Fescue', 'Grasses']]);
+});
+
+const styled = '<styleSheet><fonts><font><sz val="10"/></font><font><b/><sz val="10"/></font></fonts><fills><fill/><fill/><fill/></fills><cellXfs><xf fontId="0" fillId="0"/><xf fontId="1" fillId="2"/></cellXfs></styleSheet>';
+const bold = value => ({ xml: `<c r="REF" s="1" t="inlineStr"><is><t>${value}</t></is></c>` });
+const plants = title => [
+  ['Name', 'Uses', 'Notes'], [title('Trees'), null, null], ['Bare roots 10, potted 15', null, null],
+  ['Plum', 'Fruit', 'Hardy'], ['Oak', 'Shade', 'Slow'], ['Mulberry', null, null], ['Sweet fern', null, null], ['Birch', 'Shade', 'Fast'],
+  [title('Perennials'), title('Potted plants cost 2 to 12 each, by the size of the pot'), null], ['Sedum', 'Cover', 'Hardy'], ['Thyme', 'Kitchen', 'Low'], ['Mint', 'Tea', 'Spreads'], ['Call us for more', null, null]
+];
+
+test('a name alone is a record if the sheet shows its titles in another font', async () => {
+  const read = async title => (await readDocument({ bytes: workbook({ Plants: plants(title) }, { styles: styled }), fileName: 'plants.xlsx' })).tables[0];
+  const found = await read(bold);
+  assert.deepEqual(found.rows.filter(row => !row.problem).map(row => [row.cells[0], row.cells.at(-1)]), [
+    ...['Plum', 'Oak', 'Mulberry', 'Sweet fern', 'Birch'].map(name => [name, 'Trees']), ...['Sedum', 'Thyme', 'Mint'].map(name => [name, 'Perennials'])
+  ]);
+  assert.deepEqual(found.rows.filter(row => row.problem).map(row => row.cells[0]), ['Trees', 'Bare roots 10, potted 15', 'Perennials', 'Call us for more']);
+  // Without another font, a row with one value is set aside as before.
+  assert.ok((await read(value => value)).rows.find(row => row.cells[0] === 'Mulberry').problem);
+  // A sheet in which each record has a number: a line without one is a title, in any font.
+  const [stock] = buildTables([{ kind: 'sheet', heading: 'S', sheet: 'S', faces: ['b1/0', 'b1/0', ...Array(4).fill('0/0'), '0/0', '0/0', '0/0'], rows: [['Name', 'Shelf', 'Pcs'], ['Tools', null, null], ['Saw', 'A', 1], ['Drill', 'B', 2], ['File', 'C', 3], ['Hammer', 'C', 4], ['Garden', null, null], ['Rake', 'D', 5], ['Hoe', 'D', 6]] }]).tables;
+  assert.equal(stock.rows.find(row => row.cells[0] === 'Garden').cells.at(-1), null);
+  assert.equal(stock.rows.find(row => row.cells[0] === 'Rake').cells.at(-1), 'Garden');
+});
+
+test('the numbers of lots count up from one, but they name the lots', () => {
+  const looks = name => profileTable(table([name, 'Item'], [1, 2, 3, 4, 5].map(number => [number, 'Lamp'])))[0].looks;
+  assert.deepEqual([looks('Lot number'), looks('No.'), looks('Item')], [[], ['row numbers'], ['row numbers']]);
 });

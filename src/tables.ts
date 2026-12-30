@@ -16,6 +16,8 @@ export interface RawTable {
   pages?: (number | null)[];
   /** Horizontal merges: a label in `from` covers the columns up to `to`. */
   merges?: { rowIndex: number; from: number; to: number }[];
+  /** The font and the fill of the first cell with a value in each row. "b" at the start says that the font is bold. */
+  faces?: string[];
   notes?: string[];
   review?: Table['review'];
   /** The reader already knows whether the first row is a header, so nothing is detected. */
@@ -221,7 +223,7 @@ function namesBelow(lines: Line[], start: number, end: number, raw: RawTable): n
     const { cells } = lines[at]!;
     const filled = countFilled(cells);
     if (at > start && widestLine > 1 && isApart(raw, lines[at - 1]!, lines[at]!)) return null;
-    if (at >= end && filled >= 4 && filled >= widestLine * 2 && couldBeNames(cells) && readLikeNames(cells)) return at;
+    if (at >= end && filled >= 4 && filled >= widestLine * 2 && couldBeNames(cells, true) && readLikeNames(cells)) return at;
     widestLine = Math.max(widestLine, filled);
   }
   return null;
@@ -309,6 +311,15 @@ function mergedHeader(header: Line[], merges: NonNullable<RawTable['merges']>, u
   });
 }
 
+/** How many cells are words over a column of numbers or dates. A record has a value of its column there. */
+function wordsOverValues(cells: Cell[], below: Cell[][]): number {
+  return cells.filter((cell, column) => {
+    if (typeof cell !== 'string' || isBlank(cell) || isValue(cell)) return false;
+    const filled = below.map(row => row[column]).filter(value => !isBlank(value));
+    return filled.length >= 3 && filled.filter(isValue).length >= filled.length * 0.8;
+  }).length;
+}
+
 export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows = {}): Table {
   const notes = [...(raw.notes ?? [])];
   const { lines, used } = usedLines(raw);
@@ -348,7 +359,8 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
   });
   if (misaligned) notes.push(`${misaligned} rows have a different number of cells than the header, so they cannot be converted.`);
 
-  const summaries = markSummaries(rows);
+  const faces = raw.faces && data.map(line => raw.faces![line.rawIndex]!);
+  const summaries = markSummaries(rows, faces);
   if (summaries) notes.push(`${summaries} rows look like section labels or totals and not records, so they are set aside.`);
 
   const cycle = new Set(header.at(-1)?.cells.map(text).filter(Boolean)).size;
@@ -358,15 +370,16 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
   // A header with few names is often a letterhead or a form above the table.
   const nameless = (header.length === 1 ? header[0]!.cells : labels).filter(isBlank).length;
   const unnamed = !headerless && !raw.header && nameless * 2 > labels.length;
-  const headerSuspect = unnamed || (!headerless && ((header.length > 1 && !grouped && !mergedHeader(header, raw.merges ?? [], used)) || columns.some((label, index) => {
-    const name = labels[index]!;
-    if (isValue(name) || EMAIL.test(name)) return true;
-    return Boolean(name) && data.slice(0, 1000).some(line => text(line.cells[index]) === name);
-  })));
+  const first200 = data.slice(0, 200).map(line => line.cells);
+  const overValues = (lines: Line[]): boolean => lines.every(line => wordsOverValues(line.cells, first200) >= 2);
+  const joinedByChance = header.length > 1 && !grouped && !mergedHeader(header, raw.merges ?? [], used) && !overValues(header.slice(1));
+  // A column can hold its own name, such as "MI" over a state that is always MI.
+  const repeated = (): boolean => labels.some((name, index) => name && data.slice(0, 1000).some(line => text(line.cells[index]) === name)) && !overValues(header.slice(-1));
+  const headerSuspect = unnamed || (!headerless && (joinedByChance || labels.some(name => isValue(name) || EMAIL.test(name)) || repeated()));
   if (headerSuspect) notes.push(unnamed ? 'Most columns have no name. Check the header row, or set headerRows.' : 'The header row looks like data. Check it, or set headerRows.');
 
   const first = header.at(-1);
-  const sections = raw.kind === 'json' ? null : sectionTitles(rows, titles, new Set(data.map(line => line.rawIndex)), data, body, raw);
+  const sections = raw.kind === 'json' ? null : sectionTitles(rows, titles, new Set(data.map(line => line.rawIndex)), data, body, raw, faces);
   let sectionColumn: string | undefined;
   if (sections) {
     const titled = sections.findIndex(section => section !== null);
@@ -397,11 +410,39 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
 const TOTAL = /^(?:(?:grand|report|page|section)\s+)?(?:sub-?\s?)?totals?$/i;
 const TOTAL_START = /^(?:(?:grand|report|page|section)\s+)?(?:sub-?\s?)?totals?\b/i;
 
+const LONGEST_LONE_NAME = 60;
+const NOTE_LENGTH = 40;
+const TITLE_WITH_NOTE = 'The row has the format of a section label and not of a record';
+
+/**
+ * Says for each row if it has the font and the fill of a record or of a title. A title has the face of a row with
+ * one value that no usual record has. Without such titles, the faces of a sheet say nothing.
+ */
+function faceRoles(rows: Row[], filled: number[], faces: string[] | undefined): (index: number) => 'record' | 'title' | 'plain' | null {
+  if (!faces) return () => null;
+  const records = new Map<string, number>(), singles = new Set<string>();
+  let total = 0;
+  rows.forEach((_, index) => {
+    const face = faces[index]!;
+    if (filled[index]! > 1) { records.set(face, (records.get(face) ?? 0) + 1); total += 1; } else if (face.startsWith('b')) singles.add(face);
+  });
+  const usual = (face: string): boolean => (records.get(face) ?? 0) >= Math.max(3, total * 0.05);
+  const titles = new Set([...singles].filter(face => !usual(face)));
+  const count = (test: (face: string) => boolean): number => rows.filter((_, index) => test(faces[index]!)).length;
+  if (count(face => titles.has(face)) > count(usual)) return () => null;
+  return index => !titles.size ? null : usual(faces[index]!) ? 'record' : titles.has(faces[index]!) ? 'title' : faces[index]!.startsWith('b') ? null : 'plain';
+}
+
 /** Marks section labels, subtotals and totals. They stay in the table, but they are not records. */
-function markSummaries(rows: Row[]): number {
+function markSummaries(rows: Row[], faces?: string[]): number {
   if (rows.length < 2) return 0;
   const filled = rows.map(row => countFilled(row.cells));
+  const face = faceRoles(rows, filled, faces);
   const typical = [...filled].sort((a, b) => a - b)[Math.floor(rows.length * 0.75)]!;
+  const lastFull = filled.findLastIndex(count => count > 1);
+  // If nearly every record has a number, a row without one is a title.
+  const full = faces ? rows.filter((_, index) => filled[index]! > 1).slice(0, 1000) : [];
+  const loneNames = full.length > 0 && full[0]!.cells.every((_, column) => !column || full.filter(row => isValue(row.cells[column])).length < full.length * 0.5);
   let marked = 0;
   rows.forEach((row, index) => {
     if (row.problem) return;
@@ -410,8 +451,13 @@ function markSummaries(rows: Row[]): number {
     const label = first.replace(/\s*:$/, '');
     const sparse = filled[index]! < typical;
     const summary = TOTAL.test(label) || (sparse && (TOTAL_START.test(label) || first.endsWith(':')));
-    if (!summary && !(filled[index] === 1 && typical >= 3)) return;
-    row.problem = summary ? 'The row looks like a subtotal or a total and not a record' : 'The row holds only one value, so it looks like a section label and not a record';
+    // A name alone is a record if it looks like the records, and the titles of this sheet do not. A line right below a title is a note.
+    const role = face(index);
+    const titled = role === 'title' && !isBlank(row.cells[0]) && (filled[index] === 1 || (filled[index] === 2 && row.cells.some((cell, column) => column && typeof cell === 'string' && cell.length >= NOTE_LENGTH)));
+    const named = loneNames && filled[index] === 1 && (role === 'record' || role === 'plain') && index > 0 && !rows[index - 1]!.problem && !isBlank(row.cells[0]) && first.length <= LONGEST_LONE_NAME && index < lastFull;
+    if (!summary && !titled && !(filled[index] === 1 && typical >= 3 && !named)) return;
+    row.problem = summary ? 'The row looks like a subtotal or a total and not a record'
+      : filled[index] === 1 ? 'The row holds only one value, so it looks like a section label and not a record' : TITLE_WITH_NOTE;
     marked += 1;
   });
   return marked;
@@ -441,15 +487,15 @@ function sharedLabel(sections: (string | null)[]): string | null {
  * not a title ends the section above it, because the rows below it can belong to another one. A row with
  * a reason in `problems` is still a record, but a person must look at it.
  */
-function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: Line[], body: Line[], { sectionEnds: breaks = [], problems = [], titled }: RawTable): (string | null)[] | null {
+function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: Line[], body: Line[], { sectionEnds: breaks = [], problems = [], titled }: RawTable, faces?: string[]): (string | null)[] | null {
   const ends = new Set<Row>();
   const labelText = (row: Row): string | null => {
     if (!row.problem || isBlank(row.cells[0])) return null;
     const filled = row.cells.filter(cell => !isBlank(cell));
     // "Category:" and "Bolts" can stand in two cells.
     const pair = filled.length === 2 && text(filled[0]).endsWith(':') && !isValue(filled[1]);
-    if (filled.length !== 1 && !pair) return null;
-    const value = filled.map(text).join(' ').replace(/\s?:$/, '');
+    if (filled.length !== 1 && !pair && row.problem !== TITLE_WITH_NOTE) return null;
+    const value = (row.problem === TITLE_WITH_NOTE ? filled.slice(0, 1) : filled).map(text).join(' ').replace(/\s?:$/, '');
     // A notice between two rows is not a title.
     return TOTAL_START.test(value) || value.startsWith('*') ? null : value;
   };
@@ -467,11 +513,15 @@ function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: L
   // If the header comes again under a section title, the title over the first header is a section title too.
   const headerAfter = new Set(body.flatMap((line, index) => index && !kept.has(line.rawIndex) ? [body[index - 1]!.rawIndex] : []));
   let section: string | null = rows.some((row, index) => label(row) && headerAfter.has(data[index]!.rawIndex)) ? titles.at(-1)?.replace(CONTINUED, '').trim() || null : null;
-  let open = false, next = 0;
+  let open = false, next = 0, bold = false;
   const used = new Set<string>();
   const result = rows.map((row, index) => {
     for (; next < breaks.length && breaks[next]! <= data[index]!.rawIndex; next++) section = null;
     const title = label(row);
+    // A plain line below a bold title is a note about the section.
+    const isBold = Boolean(faces?.[index]?.startsWith('b'));
+    if (title && open && bold && !isBold) return null;
+    if (title) bold = isBold;
     if (title) section = open && section !== title ? `${section} / ${title}` : title;
     else if (ends.has(row)) section = null;
     else if (section && (!row.problem || problems[data[index]!.rawIndex])) used.add(section);
@@ -492,10 +542,10 @@ function startsWithHeader(rows: Cell[][]): boolean {
   });
 }
 
-// Column names are short words, all different.
-function couldBeNames(cells: Cell[]): boolean {
+// Column names are short words, all different. A long row can name a few of them again, as in "Qty, Date, Qty, Date".
+function couldBeNames(cells: Cell[], repeats = false): boolean {
   const filled = cells.filter(cell => !isBlank(cell));
-  return filled.length >= 2 && filled.every(cell => typeof cell === 'string' && cell.length <= 60 && /\p{L}|^(?:#|\p{Sc}+)$/u.test(cell) && !isValue(cell) && !EMAIL.test(cell)) && new Set(filled.map(nameKey)).size === filled.length;
+  return filled.length >= 2 && filled.every(cell => typeof cell === 'string' && cell.length <= 60 && /\p{L}|^(?:#|\p{Sc}+)$/u.test(cell) && !isValue(cell) && !EMAIL.test(cell)) && new Set(filled.map(nameKey)).size >= (repeats && filled.length >= 6 ? filled.length * 2 / 3 : filled.length);
 }
 function readLikeNames(cells: Cell[], share = 2 / 3): boolean {
   const filled = cells.filter(cell => !isBlank(cell));
@@ -589,6 +639,7 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
       rowNumbers: raw.rowNumbers?.slice(from, to) ?? raw.rows.slice(from, to).map((_, offset) => from + offset + 1),
       ...(raw.pages ? { pages: raw.pages.slice(from, to) } : {}),
       ...(raw.problems ? { problems: raw.problems.slice(from, to) } : {}),
+      ...(raw.faces ? { faces: raw.faces.slice(from, to) } : {}),
       ...(raw.merges ? { merges: raw.merges.filter(merge => merge.rowIndex >= from && merge.rowIndex < to).map(merge => ({ ...merge, rowIndex: merge.rowIndex - from })) } : {})
     };
   });

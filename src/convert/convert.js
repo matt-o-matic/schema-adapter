@@ -123,7 +123,7 @@ async function office(bytes, type, limits, warnings) {
     if (grid.unreadable) notes.push(`${grid.unreadable} cells have a formula with no saved result, or are damaged. They show as #VALUE!. Open and save the file in a spreadsheet program.`);
     if (grid.mergedDown) notes.push('Cells that are merged down a column were repeated on each row that they cover.');
     parts.push(`## ${heading}\n\n${preview(grid.rows)}`);
-    tables.push({ heading, sheet: heading, kind: 'sheet', rows: grid.rows, rowNumbers: grid.rowNumbers, merges: grid.merges, notes });
+    tables.push({ heading, sheet: heading, kind: 'sheet', rows: grid.rows, rowNumbers: grid.rowNumbers, faces: grid.faces, merges: grid.merges, notes });
   }
   return { markdown: parts.join('\n\n'), tables, inspection };
 }
