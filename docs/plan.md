@@ -140,6 +140,11 @@ These cases also go to `review`:
 - a document number that differs from the one that the split stage found;
 - a total that does not agree with its parts. The library reports the difference and does not correct it.
 
+Two cases look like errors and are not:
+
+- The amount at the foot of a page, or at the top of the next one, is the sum of the items before it. This sum that is carried to the next page is no missed item, in any words.
+- The model gives the customer as the vendor and the vendor as the customer. If the labels show this, the two names change places, and both must then pass all checks.
+
 If OCR is not installed or cannot read a line, the values from that image all go to `review`.
 
 #### Second readings of a picture
@@ -149,7 +154,8 @@ One reading of a picture is not enough. OCR misses many words of a phone photo, 
 - **Before OCR**, `scan-image.ts` takes out dark bands, punch holes, ruled lines, streaks and shadows, and enlarges small text.
 - **A misread word is corrected** only if something else proves it: the sums of the document, the form of the number, or the same value in another place (`repair.ts`, `second-look.ts`).
 - **A scanned page with open questions is read again**, as a page and in parts. A new reading counts only if fewer values need a review then. It must not lose the header of a table, a label, or an amount that no item uses, because a question can also disappear when OCR reads less (`second-look.ts`).
-- **A scanned invoice** gets a second question about each value that did not pass. The question does not show the first answer. If both answers agree, the known label or the correct word takes the place of the misread one, and all checks run again (`confirm.ts`).
+- **An invoice or a quote** gets a second question about each value that did not pass. The question does not show the first answer. If both answers agree, the known label or the correct word takes the place of the unknown or misread one, and all checks run again (`confirm.ts`). This also happens for documents with text, because their labels can be unknown.
+- **Two equal answers do not prove a name alone.** The name also needs its own address, or it must stand in the document again. A label or a heading of the other party above it keeps it in the review.
 - **A receipt** is read again as a complete picture, if OCR and the sums do not prove the first reading. The model copies every line and answers the fields from these lines. A third reading looks at single fields (`transcript.ts`, `agreement.ts`).
 - **If the readings differ, a majority is not enough.** For a letter in the name of a shop, OCR or the web address on the receipt must show the same letter. For the open names of the practice receipts, the majority had the wrong letter in about one of three.
 - **The sums can prove a total without a readable label:** a subtotal and its tax add up to the total, and cash less change is the total (`totals.ts`, `parts.ts`).

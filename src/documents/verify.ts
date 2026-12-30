@@ -6,7 +6,7 @@ import { normalizeName, similarity } from '../names.js';
 import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, TableSchema, TotalCheck } from '../types.js';
 import { CURRENCIES, TRANSPORT, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, isWhole, headsBlock, isSlipTitle, joinMarks, joinedDate, labelAt, labelFor, labelIn, namedDate, notSale, onSlip, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
-import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isFilledField, isGreeting, isIntro, isRegistration, isPlace, isAddressBehind, isReturnAddress, isSenderLine, isStreet, isRivalName, isScrap, isSlogan, letters, notName, sameBrand, withoutIntro } from './parties.js';
+import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isFilledField, isGreeting, isIntro, isRegistration, isPlace, isAddressBehind, isCustomerHeading, isReturnAddress, isSenderLine, isStreet, isRivalName, isScrap, isSlogan, letters, notName, sameBrand, withoutIntro } from './parties.js';
 import { distance, hasExtraLetter, hasThinSlash, hasUnknownLetters, isMisreadOnce, looksSame } from './lookalike.js';
 import { tableHeader } from './table-header.js';
 import { CONTACT, OTHER_BOX } from './tidy.js';
@@ -85,8 +85,8 @@ const ITEMS_ONLY = /(?<!\p{L})(?:nett?|sub|taxable|goods|merchandise|items?|line
 
 /** True for words that can be the name at the top of an address. */
 const isBlockName = (words: string): boolean => (words.match(/\p{L}/gu)?.length ?? 0) > 2 && words.length < 100 && !isPlace(words) && !isReturnAddress(words) && !isSlogan(words) && notName(words) === null && !labelIn(words, 'party') && !(['code', 'date', 'money'] as const).some(kind => conceptOfName(words, kind)) && !amountsIn(words).some(amount => amount.money);
-/** "ACCOUNT NAME" above a name and its address. In the bank details, it stands above a name without an address. */
-const ACCOUNT_HEADING = /^\W*(?:account|acct)\s+name\W*$/i;
+/** A name at the top of a page with its address below, and the number of lines below it with a telephone number, a web address or a tax number. */
+interface Block { index: number; segment: number; end: number; contacts: number; heading?: { index: number; segment: number } }
 /** A line with nothing but a postal code. */
 const POSTCODE = /^\W*(?:[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}|[A-Z]\d[A-Z]\s?\d[A-Z]\d|\d{5}(?:-\d{4})?)\W*$/;
 /** "Customer No" and "Client ID" are longer than "Customer", so they are the label of a number. */
@@ -123,7 +123,7 @@ const TOTALS = new Set(['subtotal', 'total', 'tax', 'tax-included', 'due', 'bala
 const ZONE = /^(?:UTC|UT|GMT|MSK|MSD|WIB|WITA|WIT|THA|[ECMP]T|(?:[ECMPAHIJKYNB]|AK|HA|MS|NZ|AE|AC|AW|SA|WA|CH|PK|HK|SG|IR|ND)[SD]T|(?:C|W|E)E?S?T|(?:[WCE]A|SG|HK|PK|PH|IC|MY|BR|CL|CO|PE|VE|AR|NP)T)$/;
 
 /** "Tax Invoice No", "GST Reg. No." and "Delivery Note" have no amount. */
-const NO_AMOUNT = /\b(?:tax|vat|gst|hst|pst|qst)\s+(?:invoice|receipt|bill|no|number|id|reg\w*|point|date|code)\b|\b(?:ship\w*|deliver\w*|freight|courier|carriage|dispatch)\s+(?:notes?|date|day|time|no|number|ref\w*|address|method|terms?|to|via|by|ticket|slip|docket|order|advice|instructions?)\b/i;
+const NO_AMOUNT = /\b(?:tax|vat|gst|hst|pst|qst)\s+(?:invoice|receipt|bill|no|number|id|reg\w*|point|date|code)\b|\b(?:ship\w*|deliver\w*|freight|courier|carriage|dispatch)\s+(?:notes?|date|day|time|no|number|ref\w*|address|method|terms?|to|via|by|ticket|slip|docket|order|advice|instructions?|invoice|receipt|statement|confirmation)\b/i;
 /** Words of a sentence such as "Please pay this invoice within 10 days". */
 const PAYING = new Set(['please', 'kindly', 'pay', 'payment', 'payments', 'payable', 'due', 'is', 'are', 'this', 'the', 'your', 'invoice', 'bill', 'account', 'amount', 'balance', 'total', 'in', 'full', 'settle']);
 /** The first word of a phrase that makes another amount out of a total, such as "per month" and "excl. tax". */
@@ -684,6 +684,13 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
     if (first < 0 && !tables.length) bottom = Math.max(bottom, all.findLast(isSum) ?? 0);
     // The number of the document at the top of a page stands above the column of the amounts.
     const isOwnNumber = (text: string): boolean => number !== null && bareCode(text) === bareCode(number);
+    // "Over 4,942.13" at the foot of a page and "Taken over 4,942.13" at the top of the next one: the sum of the items before it, in any words.
+    const isCarried = (index: number): boolean => {
+      const { page, segments } = lines[index]!, own = segments.flatMap(({ text }) => amountsIn(text)), value = own.length === 1 && own[0]!.money ? Number(plainNumber(own[0]!.number, mark)) : NaN;
+      const rows = [...rowAmounts].map(([at, amount]) => ({ at, amount, page: lines[at]!.page })), before = rows.filter(({ at }) => at < index), here = rows.filter(row => row.page === page);
+      const isFoot = lines.at(-1)!.page > page && here.every(({ at }) => at < index), isHead = lines[0]!.page < page && here.every(({ at }) => at > index);
+      return (isFoot || isHead) && [before, isFoot ? here : before.filter(row => row.page === page - 1)].some(list => list.length > 1 && Math.abs(list.reduce((sum, { amount }) => sum + amount, 0) - value) < 0.006);
+    };
     let missed = 0;
     for (const index of [...all.slice(top, bottom), ...[...inTables].filter(index => index < top || index >= bottom)]) {
       if (usedLines.has(index) || headers.has(index) || isTotal(index)) continue;
@@ -691,7 +698,7 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
       const header = headerAbove(index);
       const whole = header?.some(cell => cell.concept === 'amount') && line.segments.length > 1 && line.segments.some(({ text }, segment) => amountsIn(text).length === 1 && !/\p{L}/u.test(text) && !isOwnNumber(text) && columnAt({ index, segment }, header) === 'amount' && labelAt(lines, index, segment, 0, 'code')?.index !== index - 1);
       const amount = whole || line.segments.some(({ text }) => amountsIn(text).some(item => item.money));
-      if (!amount) continue;
+      if (!amount || isCarried(index)) continue;
       const label = labelIn(line.text, 'money')?.concept;
       if (label && label !== 'fee') continue; // a discount or another labeled amount, which the fields cover
       // "Net" has several meanings. Below the items, with their sum, it is the subtotal.
@@ -820,15 +827,25 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
     return concept;
   }
 
-  /** The cells of a line that are no part of the name: the codes, and "WG85" or "21-SEP-25" below "Item" or "Delivered" with the name in the column behind it. */
-  function cellsBeforeName(index: number, header: Header[]): string[] {
-    const { segments } = lines[index]!, below = segments.map((_, segment) => cellAt({ index, segment }, header));
+  /**
+   * The cells of a line that are no part of the name: the codes, and "WG85" or "21-SEP-25" below "Item" or "Delivered" with the name in the column behind it.
+   * If no header names the column of the names, a complete date or a code in its own cell in front of the first words is no part of the name either. "3M" and "7UP" are no codes.
+   */
+  function cellsBeforeName(index: number, header: Header[] | undefined): string[] {
+    const { segments } = lines[index]!;
+    const isAlone = (text: string): boolean => datesIn(text)[0]?.text === text || /^(?=\S*\d)\S+$/.test(text);
+    const words = segments.findIndex(({ text }) => /\p{L}{3}/u.test(text) && !isAlone(text));
+    // "12 Apr 26 NORTHBOUND" in one cell, above "14 Apr 26 | LOCAL DIRECT": on a scan, the other items show the column of the days.
+    const own = segments[0]!, [day] = lines[index]!.fromImage && words === 0 ? datesIn(own.text) : [];
+    if (day && own.text.startsWith(`${day.text} `) && lines.filter(({ page, segments: [first, second] }) => page === lines[index]!.page && second && Math.abs(first!.x0 - own.x0) < 15 && datesIn(first!.text)[0]?.text === first!.text).length > 1) return [squash(day.text)];
+    if (!header?.some(cell => cell.concept === 'description')) return segments.slice(0, Math.max(0, words)).filter(({ text }) => isAlone(text) && /\d.*\d/.test(text)).map(({ text }) => squash(text));
+    const below = segments.map((_, segment) => cellAt({ index, segment }, header));
     const name = below.findLastIndex((cell, segment) => cell.concept === 'description' && /\p{L}{3}/u.test(segments[segment]!.text));
     return segments.filter(({ text }, segment) => {
       const { concept } = below[segment]!;
       if (concept === 'code') return true;
       if (segment >= name || below[segment] === below[name]) return false;
-      return datesIn(text)[0]?.text === text || ((concept === 'description' || concept === 'unknown') && /^(?=\S*\d)\S+$/.test(text));
+      return datesIn(text)[0]?.text === text || ((concept === 'description' || concept === 'unknown') && isAlone(text));
     }).map(({ text }) => squash(text));
   }
 
@@ -842,9 +859,9 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
       const withOnes = (text: string): string => scanned ? text.replace(/(?<=(?<![\p{L}\p{N}])\p{Lu}+\d+)l(?![\p{L}\p{N}])/gu, '1') : text;
       value = withOnes(value);
       // The item code has its own column, and it is not a part of the name.
-      const codes = concept === 'description' && header?.some(cell => cell.concept === 'description') ? cellsBeforeName(within[0]!, header) : [];
-      const code = codes.find(item => squash(value).startsWith(`${item} `));
-      const text = squash(value).slice(code ? code.length + 1 : 0).replace(code ? /^[-–—:|]\s+/ : '', '');
+      const codes = concept === 'description' ? cellsBeforeName(within[0]!, header) : [];
+      let text = squash(value);
+      for (const item of codes) if (text.startsWith(`${item} `)) text = text.slice(item.length + 1).replace(/^[-–—:|]\s+/, '');
       const place = find(text, 'cell', within)[0];
       const words = (part: string): string[] => part.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
       const printed = words(withOnes(within.map(index => lines[index]!.text).join(' ')));
@@ -1193,7 +1210,9 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
     const part = amount !== null && (concept === 'subtotal' || concept === 'tax') ? checkPart(pairs ??= partsOfTotal(), concept, amount) : undefined;
     // "Net amount 100.00, Discount -5.00, VAT 19.00, Total 114.00", and a table of taxes with the net amount 95.00: the label says which one is meant.
     const told = part === 'other' && labeled.some(item => item.label === concept) && pairs!.some(({ net, tax, signs }) => (signs.chain || signs.pair) && (concept === 'tax' ? tax : net) !== null && near((concept === 'tax' ? tax : net)!, amount!));
-    if (part === 'other' && !agreed && !told) return refuse('conflict', `The other amounts of the document show another ${concept}.`);
+    // "Subtotal 368.92, Freight 65.00, Sales tax 0.00, Total 433.92": the amount that fills the sum has the label of another charge.
+    const isZero = concept === 'tax' && amount === 0 && labeled.some(item => item.label === 'tax') && pairs!.every(({ tax, signs }) => tax === null || signs.other);
+    if (part === 'other' && !agreed && !told && !isZero) return refuse('conflict', `The other amounts of the document show another ${concept}.`);
     const settled = part === 'proven' ? labeled.find(item => item.label === concept)?.place ?? places.find(item => !signApart(item, amountsIn(lines[item.index]!.segments[item.segment]!.text).find(other => other.start === item.start)!)) : undefined;
 
     if (settled) place = settled;
@@ -1230,13 +1249,14 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
         const signed = shop !== undefined && Boolean(shop.company || shop.registered || shop.trade || shop.again) || (first !== undefined && first.index > 0 && lines[first.index - 1]!.segments.some(({ text }) => isGreeting(text)));
         const noisy = first !== undefined && lines[first.index]!.fromImage && first.index - depthAt(first) > 1;
         if (!first || (shop?.scrap && !signed) || (noisy && !signed && !shop?.address) || (first.index > 4 && (lead?.points ?? 0) <= 0)) return refuse('no-label', 'The name has no label and is not at the top of the document.');
-        if (lead && lead.points <= WEAK && !registered(first)) return refuse('conflict', `"${squash(lead.rival!).slice(0, 60)}" has more signs of the name of the vendor.`);
+        const letterhead = hasLetterhead(first, value);
+        if (lead && lead.points <= WEAK && !registered(first) && !letterhead) return refuse('conflict', `"${squash(lead.rival!).slice(0, 60)}" has more signs of the name of the vendor.`);
         const own = lines[first.index]!.segments[first.segment]!;
-        const above = clear || registered(first) ? undefined : lines.slice(0, first.index).flatMap(line => line.segments.filter(({ text, x0, x1 }) => (line.segments.length === 1 || (x0 < own.x1 && x1 > own.x0)) && !(line.fromImage && isScrap(text)) && isRivalName(text, value)))[0];
+        const above = clear || letterhead || registered(first) ? undefined : lines.slice(0, first.index).flatMap(line => line.segments.filter(({ text, x0, x1 }) => (line.segments.length === 1 || (x0 < own.x1 && x1 > own.x0)) && !(line.fromImage && isScrap(text)) && !isSlipTitle(text) && isRivalName(text, value)))[0];
         if (above) return refuse('no-label', `"${squash(above.text).slice(0, 60)}" is above this name, and the document does not show which one is the vendor.`);
         const cells = [...lines[first.index]!.segments.slice(0, first.segment).map(item => item.text), own.text.slice(0, first.start)];
         // OCR reads a part of a logo as "oo".
-        const front = clear ? undefined : cells.find(text => !isIntro(text) && !(lines[first.index]!.fromImage && (letters(text).length < 3 || isScrap(text))));
+        const front = clear || letterhead ? undefined : cells.find(text => !isIntro(text) && !(lines[first.index]!.fromImage && (letters(text).length < 3 || isScrap(text))));
         if (front) return refuse('no-label', `The words "${squash(front).slice(0, 60)}" are in front of this name.`);
         place = first;
       } else place = good.place;
@@ -1527,21 +1547,30 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
   }
 
   /** The names at the top of a page that stand above their address, with no heading above them, and the number of lines below with a telephone number, a web address or a tax number. */
-  function blocksWithAddress(): { index: number; segment: number; end: number; contacts: number }[] {
-    const page = lines[0]?.page, found: { index: number; segment: number; end: number; contacts: number }[] = [];
+  function blocksWithAddress(): Block[] {
+    const page = lines[0]?.page, found: Block[] = [];
     // The names stand above the items. A name with an address below them is the foot of the page.
     for (let index = 0; index < Math.min(lines.length, 60, ...usedLines) && lines[index]!.page === page; index++) if (!tableHeader(lines[index]!)) lines[index]!.segments.forEach(({ text, x0, x1 }, segment) => {
-      const cell = (at: number): string => (lines[at]?.page === page ? lines[at]!.segments.find(item => Math.abs(item.x0 - x0) < 15)?.text : undefined) ?? '';
+      // The lines of another column can stand between the lines of this one: "Account holder", "Issue date", "Tidewater Foods", "5 May 2026", "14 Mill Road".
+      const rows = (way: 1 | -1): number[] => {
+        const out: number[] = [];
+        for (let at = index + way, apart = 0; out.length < 13 && apart < 2 && lines[at]?.page === page; at += way) if (lines[at]!.segments.some(item => item.x0 < x1 && item.x1 > x0)) { out.push(at); apart = 0; } else apart++;
+        return out;
+      };
+      const below = rows(1), isApart = below.length > 1 && below.slice(0, 2).some((at, step) => at !== index + 1 + step);
+      const lineAt = (at: number): number => (isApart && at > index ? below[at - index - 1] ?? -1 : at);
+      const cell = (at: number): string => (lines[lineAt(at)]?.page === page ? lines[lineAt(at)]!.segments.find(item => Math.abs(item.x0 - x0) < 15)?.text : undefined) ?? '';
+      const top = rows(-1)[0], heading = top === undefined ? undefined : lines[top]!.segments.findIndex(item => Math.abs(item.x0 - x0) < 15 && isCustomerHeading(item.text));
       // "Your Ref:" above a name or beside it says that it is a value.
       // "Total amount | $1,023.31" is a complete line of a slip above the name.
       const above = lines[index - 1]?.page === page ? lines[index - 1]!.segments : [], at = above.findIndex(item => Math.abs(item.x0 - x0) < 15);
-      const over = at >= 0 && /\d/.test(above[at + 1]?.text ?? '') && (['code', 'date', 'money'] as const).some(kind => conceptOfName(above[at]!.text, kind)) ? '' : cell(index - 1);
+      const isHeaded = heading !== undefined && heading >= 0, over = isHeaded ? lines[top!]!.segments[heading]!.text : at >= 0 && /\d/.test(above[at + 1]?.text ?? '') && (['code', 'date', 'money'] as const).some(kind => conceptOfName(above[at]!.text, kind)) ? '' : cell(index - 1);
       // A town below its street and above its postal code, or in an address whose lines end at the same right side.
       const isInside = lines[index - 1]?.page === page && lines[index - 1]!.segments.some(item => Math.abs(item.x1 - x1) < (lines[index]!.fromImage ? 8 : 3) && Math.abs(item.x0 - x0) >= 15 && (isPlace(item.text) || isStreet(item.text) || isBlockName(item.text)));
-      if ((over && !ACCOUNT_HEADING.test(over) && !DOCUMENT_TITLE.test(over) && POSTCODE.test(cell(index + 1))) || isInside) return;
+      if ((over && !isCustomerHeading(over) && !DOCUMENT_TITLE.test(over) && POSTCODE.test(cell(index + 1))) || isInside) return;
       const beside = lines[index]!.segments[segment - 1]?.text ?? '';
       if (beside && !labelIn(beside, 'party') && (/:\W*$/.test(beside) || PERSON.test(beside) || (['code', 'date', 'money'] as const).some(kind => labelIn(beside, kind)))) return;
-      if (!isBlockName(text) || ACCOUNT_HEADING.test(text) || (isBlockName(over) && !isSenderLine(over) && !ACCOUNT_HEADING.test(over)) || (!DOCUMENT_TITLE.test(over) && !ACCOUNT_HEADING.test(over) && (/:\W*$/.test(over) || (['code', 'date', 'money'] as const).some(kind => conceptOfName(over, kind))) && !labelIn(over, 'party'))) return;
+      if (!isBlockName(text) || isCustomerHeading(text) || (isBlockName(over) && !isSenderLine(over) && !isCustomerHeading(over)) || (!DOCUMENT_TITLE.test(over) && !isCustomerHeading(over) && (/:\W*$/.test(over) || (['code', 'date', 'money'] as const).some(kind => conceptOfName(over, kind))) && !labelIn(over, 'party'))) return;
       // OCR can misread the street: "480 Commerce Bivd" above "3011 Bern".
       const isMisread = (at: number): boolean => Boolean(lines[at]?.fromImage) && ((/^\W*\d{1,5}\s+\p{Lu}/u.test(cell(at)) && isPlace(cell(at + 1))) || /^\W*[A-Z]{1,2}\d{1,2}[A-Z]?\s?\d[A-Z\d]{2,3}\W*$/.test(cell(at)));
       const place = [1, 2, 3].find(step => isPlace(cell(index + step)) || POSTCODE.test(cell(index + step)) || isMisread(index + step));
@@ -1549,7 +1578,7 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
       let end = index;
       while (cell(end + 1) && end < index + 12 && !(end > index + 1 && isPlace(cell(end)) && isBlockName(cell(end + 1)) && !POSTCODE.test(cell(end + 2)))) end++;
       const contacts = lines.slice(index + 1, end + 1).filter((_, at) => /@|www\.|\b(?:tel|phone|fax|mobile|tax\s+id|vat|abn|ein|gstin|company\s+no|reg)\b/i.test(cell(index + 1 + at))).length;
-      found.push({ index, segment, end, contacts });
+      found.push({ index, segment, end: isApart ? below[end - index - 1] ?? index : end, contacts, ...(isHeaded ? { heading: { index: top!, segment: heading } } : {}) });
     });
     return found;
   }
@@ -1560,22 +1589,47 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
   }
 
   /** The customer in the window of an envelope: a name above its address, without a label. The document labels no customer, and no other name stands like that but the vendor. */
-  function addressee(): { index: number; segment: number; end: number } | undefined {
+  function addressee(): Block | undefined {
     const blocks = blocksWithAddress(), from = sellerPlaces();
     const isAt = (block: { index: number; segment: number }, place: Place): boolean => block.index === place.index && block.segment === place.segment;
     const seller = blocks.find(block => from.some(place => isAt(block, place)));
-    const free = blocks.filter(block => block !== seller && !from.some(place => isAt(block, place)) && labelFor(lines, block.index, block.segment, 0, 'party') === null);
-    const [own] = free;
-    if (!own || !from.length || free.length > 1) return undefined;
+    const free = blocks.filter(block => block !== seller && !from.some(place => isAt(block, place)) && (block.heading ? ['customer', null] : [null]).includes(labelFor(lines, block.index, block.segment, 0, 'party')));
+    // "Account holder" or "Commissioned by" above one of the names says which one it is.
+    const headed = free.filter(({ heading }) => heading), [own] = headed.length === 1 ? headed : free;
+    if (!own || !from.length || (free.length > 1 && headed.length !== 1)) return undefined;
     // A slip at the top of the page names the vendor. Below it, the invoice begins with the vendor again.
     const isBelowSlip = from.some(item => item.index < own.index && onSlip(lines, item.index)) && from.filter(item => item.index <= own.index + 3).length > 1;
     if (onSlip(lines, own.index) && !isBelowSlip) return undefined;
     // "Attn: Dana Wells" below the name is a part of the block.
     const left = lines[own.index]!.segments[own.segment]!.x0, inside = (index: number, x0: number): boolean => index > own.index && index <= own.end && Math.abs(x0 - left) < 15;
     // "Travel to the client office" is an item.
-    if (lines.some((line, index) => !usedLines.has(index) && line.segments.some(({ text, x0 }) => !inside(index, x0) && isCustomerLabel(text)))) return undefined;
+    if (lines.some((line, index) => !usedLines.has(index) && line.segments.some(({ text, x0 }, segment) => !inside(index, x0) && !(own.heading?.index === index && own.heading.segment === segment) && isCustomerLabel(text)))) return undefined;
     // The vendor stands above the customer or has a label, or it is the one with the telephone number and the tax number.
-    return from.some(item => item.index < own.index || labelFor(lines, item.index, item.segment, item.start, 'party') === 'vendor') || (seller && seller.contacts > 0 && !own.contacts) ? own : undefined;
+    return own.heading !== undefined || from.some(item => item.index < own.index || labelFor(lines, item.index, item.segment, item.start, 'party') === 'vendor') || (seller && seller.contacts > 0 && !own.contacts) ? own : undefined;
+  }
+
+  /** True for a name above its own address at the top of a page where a heading shows the customer at another place, also with an address. No third name stands above an address without a heading. */
+  function hasLetterhead(place: Place, value: string): boolean {
+    if (!complete(place, 'party')) return false;
+    const { page } = lines[place.index]!, cellOf = ({ index, segment }: { index: number; segment: number }) => lines[index]!.segments[segment]!;
+    /** The next cells of the column in this direction, with the same left side, right side or middle. */
+    const column = (at: { index: number; segment: number }, way: 1 | -1, count: number): string[] => {
+      const { x0, x1 } = cellOf(at), out: string[] = [];
+      for (let index = at.index + way, apart = 0; out.length < count && apart < 2 && lines[index]?.page === page; index += way) {
+        const over = lines[index]!.segments.filter(cell => cell.x0 < x1 && cell.x1 > x0);
+        const own = over.find(cell => Math.abs(cell.x0 - x0) < 15 || Math.abs(cell.x1 - x1) < 15 || Math.abs(cell.x0 + cell.x1 - x0 - x1) < 20) ?? (way < 0 ? over[0] : undefined);
+        if (own) { out.push(own.text); apart = 0; } else if (over.length) break; else apart++;
+      }
+      return out;
+    };
+    const hasAddress = (at: { index: number; segment: number }): boolean => column(at, 1, 2).some(isPlace) || lines[at.index]!.segments.slice(at.segment + 1).some(({ text }) => isAddress(text));
+    const isSame = (text: string): boolean => sameBrand(text, value);
+    // "49 Quartz Yard" below a name is a line of its block.
+    const isInside = (at: { index: number; segment: number }): boolean => { const [over] = column(at, -1, 1); return over !== undefined && isBlockName(over) && !isCustomerHeading(over) && !isSlipTitle(over); };
+    const names = lines.slice(0, 16).flatMap((line, index) => (line.page !== page || tableHeader(line) || usedLines.has(index) ? [] : line.segments.flatMap(({ text }, segment) => (isBlockName(text) && !isCustomerHeading(text) && !isSame(text) && hasAddress({ index, segment }) && !isInside({ index, segment }) ? [{ index, segment }] : []))));
+    const isPayer = (at: { index: number; segment: number }): boolean => labelFor(lines, at.index, at.segment, 0, 'party') === 'customer' || column(at, -1, 1).some(isCustomerHeading);
+    const [over] = column(place, -1, 1);
+    return names.some(isPayer) && names.every(at => isPayer(at) || labelFor(lines, at.index, at.segment, 0, 'party') !== null) && hasAddress(place) && !isPayer(place) && !(over !== undefined && !isSlipTitle(over) && isRivalName(over, value));
   }
 
   /** The name behind or below "Bill To:", or in the window of an envelope, if it is not the vendor. */
@@ -1690,7 +1744,9 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
     const labelEnd = kind === 'party' ? labelIn(before, 'party')?.end : undefined;
     // "Merchant Cafe" is a name, so a label of one word needs a mark behind it.
     const labeled = labelEnd !== undefined && (/\s(?:to|from|by|of|for|address)\W*$|^\W*(?:to|from)\W*$|[:|#-]\s*$/i.test(before.slice(0, labelEnd)) || /^\s*[:|–-]/.test(before.slice(labelEnd)));
-    const lead = labeled ? before.slice(labelEnd) : kind === 'party' && VENDOR_INTRO.test(before) ? '' : before;
+    // "Ij Tapweld Mechanical Inc.": OCR makes letters from a logo. No word and no initials look like that.
+    const isLogo = kind === 'party' && lines[index]!.fromImage && index < 4 && /^\W*(?:[^\P{Lu}AEIOUY][^\P{Ll}aeiouy]|\p{Lu}[jqv])\s+$/u.test(before) && !/^\W*(?:mc|st|dr|mr|ms|sr|jr|ft|mt|pt|rt)\s/i.test(before);
+    const lead = labeled ? before.slice(labelEnd) : isLogo || (kind === 'party' && VENDOR_INTRO.test(before)) ? '' : before;
     if (COMPANY_SUFFIX.test(after)) return false;
     // The search already needs a complete token, but "2026 0781" is one number with a space.
     // In "SI 1001" the letters are a part of the number.

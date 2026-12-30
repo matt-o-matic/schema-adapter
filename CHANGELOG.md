@@ -41,6 +41,7 @@ The first version.
 - Checks sums with several taxes, tax inside the total, an earlier balance, fees, rounding and groups of items.
 - Knows about 1,900 usual names of labels in English, and the usual ones of invoices in 14 other languages of Europe. For another label or column name, it asks the model for the meaning and does not show the value.
 - Asks the model a second time about a value that did not pass the checks, and marks a record if the model left out items, a customer or a charge.
+- Finds the vendor and the customer by the place of the names and their addresses if the headings are unknown, and by headings such as "Account holder" or "Commissioned by".
 - Takes a trip charge or a fuel surcharge as the shipping if the document has no other amount for it, and the sums prove it.
 - Finds a second scan of a document, also with a stamp such as COPY, and lists it as a duplicate.
 - Reads years with two digits if the application gives the century and the document proves the order of the date.

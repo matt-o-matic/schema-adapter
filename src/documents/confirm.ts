@@ -2,12 +2,13 @@
 // not show the first answer. Two equal answers show what an unknown label means, or which word OCR misread. The lines get the
 // known label or the correct word, and then all checks run again: the other amounts, the columns and the sums must still agree.
 import { distance, fitsSeries, hasOtherDigits, hasSameForm, hasUnknownLetters, looksSame, shape, withLetters } from './lookalike.js';
-import { amountsIn, codeSpots, conceptOf, datesIn, labelIn, remembering, withoutWeekday, type Kind } from './labels.js';
+import { amountsIn, codeSpots, conceptOf, datesIn, isSlipTitle, labelFor, labelIn, remembering, withoutWeekday, type Kind } from './labels.js';
 import { throwIfAborted } from '../errors.js';
 import { normalizeName } from '../names.js';
 import type { ModelProvider, ModelResponse, SchemaColumn, TableSchema } from '../types.js';
 import { LabelMeanings, type PrintedLabel } from './label-meaning.js';
 import type { Line, Page } from './pages.js';
+import { DOCUMENT_TITLE, isAddress, isCustomerHeading, isPlace, isScrap } from './parties.js';
 import { rowsOf } from './reading.js';
 import { askAgain, boxesOf, formsOfVendors, markDoubt, numbersOfVendors, type Box, type Look, type Question, type Reading } from './second-look.js';
 import { compact, formOf } from './repair.js';
@@ -195,6 +196,35 @@ function withoutFront(lines: Line[], { index, segment, start }: Spot): Line[] | 
   if (!segment || start || index >= 5 || lines[index]!.segments.slice(0, segment).some(({ text }) => labelIn(text, 'party'))) return null;
   return lines.map((line, at) => { if (at !== index) return line; const segments = line.segments.slice(segment); return { ...line, segments, text: segments.map(item => item.text).join('  ') }; });
 }
+
+/**
+ * True for a name that shows by itself which party it is, if both answers of the model agree on it: it fills its cell, no words label it as another
+ * party, and its address stands below it or beside it. The name of a vendor can also stand on the document again, or in its web address.
+ */
+function hasOwnSign(lines: Line[], { index, segment, start, end }: Spot, value: string, concept: string): boolean {
+  const { page, segments, fromImage } = lines[index]!, own = segments[segment]!;
+  if (signs(own.text.slice(0, start) + own.text.slice(end)) || signs(value).length < 5 || isAddress(value)) return false;
+  const label = labelFor(lines, index, segment, 0, 'party');
+  if (label !== null && label !== concept) return false;
+  /** The next cells of the column in this direction. Lines of another column can stand between them. */
+  const column = (way: 1 | -1, count: number): string[] => {
+    const out: string[] = [];
+    for (let at = index + way, apart = 0; out.length < count && apart < 2 && lines[at]?.page === page; at += way) {
+      const cell = lines[at]!.segments.find(({ x0, x1 }) => x0 < own.x1 && x1 > own.x0);
+      if (cell) { out.push(cell.text); apart = 0; } else apart++;
+    }
+    return out;
+  };
+  // "Weighed for the yard" above a name says that it can be a third party. The title of the document and dirt on a scan say nothing.
+  const [over = ''] = column(-1, 1), below = column(1, 3), isBeside = segments.slice(segment + 1).some(({ text }) => isAddress(text));
+  const isHeading = /\p{L}{3}/u.test(over) && !/\d/.test(over) && !DOCUMENT_TITLE.test(over) && !isSlipTitle(over) && !(fromImage && isScrap(over));
+  if (concept === 'customer') return below.some(isPlace) && (!isHeading || isCustomerHeading(over));
+  if (isHeading && isCustomerHeading(over)) return false;
+  const name = signs(value), again = lines.flatMap(line => line.segments).filter(cell => cell !== own && signs(cell.text) === name).length;
+  return (below.slice(0, 2).some(isPlace) || isBeside || again > 0 || lines.some(({ text }) => new RegExp(`(?:@|www\\.|https?://)[\\w.-]*${name.slice(0, 12).replace(/[^a-z0-9]/g, '.')}`, 'i').test(text))) && (!isHeading || again > 0);
+}
+/** The lines with a known label in front of a value that has none. The source of the value shows the printed words only. */
+const withFront = (lines: Line[], { index, segment }: Spot, front: string): Line[] => withText(lines, { index, segment, start: 0, end: 0 }, front).map((line, at) => at === index ? { ...line, renamed: [...line.renamed ?? [], [front, '']] } : line);
 
 /** The lines with a value in its own cell. OCR joins two cells if dirt lies between them: "8 . B298" for "8" and "B298". */
 function apart(lines: Line[], { index, segment, start, end }: Spot): Line[] | null {
@@ -548,7 +578,10 @@ function settle({ target, look: answer, meanings }: Answered, item: Reading, pag
   function labeled(values: RawRecord, allowed: boolean, text = lines): Change[] {
     if (!allowed || !labels) return [];
     return placesOf(text).flatMap(spot => {
-      if (kind === 'party' && (!look.label || (concept !== 'customer' && labelIn(look.label, 'party')?.concept !== 'vendor'))) { const changed = concept === 'customer' ? null : withoutFront(text, spot); return changed ? [{ raw: values, lines: changed, ...number }] : []; }
+      if (kind === 'party' && (!look.label || (concept !== 'customer' && labelIn(look.label, 'party')?.concept !== 'vendor'))) {
+        const known = LABELS.party[concept ?? ''], changes = [concept === 'customer' ? null : withoutFront(text, spot), known && hasOwnSign(text, spot, look.value, concept!) ? withFront(text, spot, `${known}: `) : null];
+        return changes.flatMap(changed => changed ? [{ raw: values, lines: changed, ...number }] : []);
+      }
       if (!look.label) return [];
       const named = (from: Line[], at: Spot): Line[] | null => relabel(from, at, look.label!, labels, concept, column.name, meanings);
       const cells = kind === 'party' ? null : isolated(text, spot, look.label, labels);
@@ -664,6 +697,13 @@ function settleAll(schema: TableSchema, item: Reading, answered: Answered[], pag
     Object.assign(item, { checked, raw: change.raw, lines: change.lines, number });
     return true;
   };
+  // The first answer gave the customer as the vendor, and the vendor as the customer. A label shows that this is wrong, the second answer has them the other way around, and both names then pass.
+  const [vendor, customer] = ['vendor', 'customer'].map(concept => answered.find(answer => answer.target.concept === concept && answer.target.kind === 'party' && isOpen(answer)));
+  const isFirst = ({ look }: Answered, { target }: Answered): boolean => signs(look.value ?? '').length > 2 && signs(look.value!) === signs(firstAnswer(item.raw, target) ?? '');
+  if (vendor && customer && [vendor, customer].some(({ target }) => target.reasons.has('label-mismatch')) && isFirst(vendor, customer) && isFirst(customer, vendor)) {
+    const raw = [vendor, customer].reduce((all, { target, look }) => withAnswer(all, target, look.value!, null), item.raw), checked = item.check(assume, item.lines, raw, item.number);
+    if (!checked.review.some(({ path }) => path === vendor.target.path || path === customer.target.path)) keep({ raw, lines: item.lines });
+  }
   // Two unknown columns can need their labels at the same time.
   for (const part of [answered, answered.filter(({ target }) => target.child)]) {
     let all: Change = { raw: item.raw, lines: item.lines };

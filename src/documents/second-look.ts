@@ -94,6 +94,13 @@ function setName(item: Reading, name: string, value: string, assume: Assume): bo
 /** Short words that begin with a small letter. They are no pieces of a word. */
 const SMALL_WORDS = /^(?:an?|and|as|at|by|d[aeiou]|das|de[lnrs]|di[ae]|do|dos|du|e|el|en|et|for|i|il|in|la|las|le|les|los|lo|no|o|of|on|or|sur|the|to|u|und|v[ao]n|y|zu[mr]?)$/i;
 
+/** True for two texts of the same length that differ in one letter. "l", "I", "i", "j" and "t" look the same, so OCR can always read them wrong. */
+function isOneLetterApart(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  const other = [...a].flatMap((letter, at) => letter === b[at] ? [] : [[letter, b[at]!]]);
+  return other.length === 1 && other[0]!.every(letter => /\p{L}/u.test(letter) && !/[ltij]/i.test(letter));
+}
+
 /**
  * The name of a party as the scan shows it, if the model wrote it in another way. Widely spaced letters give "Atelier Beaum ar ais"
  * for the printed "Atelier Beaumarais". Null if the answer can be right, because OCR can lose a space too.
@@ -101,8 +108,11 @@ const SMALL_WORDS = /^(?:an?|and|as|at|by|d[aeiou]|das|de[lnrs]|di[ae]|do|dos|du
 function printedName(value: string, lines: Line[], others: (text: string) => number): string | null {
   const squeezed = (text: string): string => text.replace(/\s+(?=\p{Ll})/gu, '');
   const pieces = value.split(/\s+/).slice(1).filter(word => /^\p{Ll}+$/u.test(word) && !SMALL_WORDS.test(word));
-  for (const line of lines) if (line.fromImage) for (const { text } of line.segments) {
-    const printed = text.trim();
+  const cells = lines.flatMap(line => line.fromImage ? line.segments.map(({ text }) => text.trim()) : []);
+  // "Twinecroft Uniforms" stands on four pages, and the answer is "Twinecraft Uniforms": OCR does not misread a round letter in the same way each time.
+  const often = value.length > 9 && !cells.some(text => text.includes(value)) ? cells.find(text => cells.filter(other => other === text).length > 2 && isOneLetterApart(text, value)) : undefined;
+  if (often) return often;
+  for (const printed of cells) {
     if (printed === value || printed.length > 80) continue;
     if (pieces.length && printed.length < value.length && squeezed(printed) === squeezed(value) && (pieces.some(word => word.length < 3) || others(printed))) return printed;
     // One or two other letters, such as Cyrillic ones that look the same, or a lost letter. The name on the page is the one of other documents.

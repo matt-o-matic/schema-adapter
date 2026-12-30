@@ -27,7 +27,7 @@ const TIP = /tips?\b|gratuity|gorjeta|trinkgeld|propina|pourboire|mancia/i;
 const ROUND = /round|\bound|\brnd\b|\badj/i;
 const TOTALS = new Set(['total', 'due']);
 const PARTS = new Set(['tax', 'tip', 'fee', 'discount', 'rounding', 'savings', 'subtotal', 'total', 'due']);
-const OTHERS = new Set(['savings', 'discount', 'change', 'count', 'tax', 'tax-included', 'part', 'previous', 'rounding', 'tip', 'fee', 'shipping']);
+const OTHERS = new Set(['savings', 'discount', 'change', 'count', 'tax', 'tax-included', 'part', 'previous', 'rounding', 'tip', 'fee', 'shipping', 'carry']);
 /** "TOTAL EFTPOS 13.05" is what one card paid. */
 const CARD_TOTAL = /total\W{0,3}(?:eft|visa|master|amex|debit|credit|card|cash)/i;
 /** "Total number of items sold = 23" */
@@ -116,7 +116,7 @@ export function amountsOf(lines: Line[], mark: '.' | ',' | 'mixed' | null): Amou
     const [excluded, sub] = [EXCLUDED.test(words), SUB.test(words)];
     return {
       ...item, words, saved, excluded, sub,
-      total: (TOTALS.has(item.concept ?? '') && !item.far && !saved && !excluded && !sub && !GIVEN.test(words)) || (!saved && !excluded && !sub && item.concept === null && DAMAGED.test(words)) || (item.concept === 'count' && cents && /total/i.test(words) && !saved && !excluded) || /^\W*due\W*$/i.test(words) || (/\b(?:amount|amt)\b.*\bincl/i.test(words) && !/\btax\s*amount/i.test(words)) || DUE.test(words),
+      total: (TOTALS.has(item.concept ?? '') && !item.far && !saved && !excluded && !sub && !GIVEN.test(words)) || (!saved && !excluded && !sub && item.concept === null && DAMAGED.test(words)) || (item.concept === 'count' && cents && /total/i.test(words) && !/\b(?:hours?|hrs)\b/i.test(words) && !saved && !excluded) || /^\W*due\W*$/i.test(words) || (/\b(?:amount|amt)\b.*\bincl/i.test(words) && !/\btax\s*amount/i.test(words)) || DUE.test(words),
       amount: AMOUNT.test(words) && !/tax|gst|vat|change|tip|discount|cash/i.test(words), near: item.bare && item.concept === null && around.some(text => /total|amount|due/i.test(text) && !SUB.test(text) && !SAVED.test(text)),
       change: around.some(text => CHANGE.test(text)), shifted: CASH.test(words) && CHANGE.test(wordsAt(item.line + 1)), due: /\b(?:due|payable|a\s+pa\p{L}ar|da\s+pagare|[àa]\s+payer|zu\s+zahlen|te\s+betalen)(?!\p{L})/iu.test(words) || DUE.test(words), cash: around.some(text => CASH.test(text)), card: !saved && around.some(text => CARD.test(text)),
       tip: TIP.test(words) || (item.concept === 'tip' && !/servi[cs]/i.test(words)), paid: PAID.test(words), given: /total/i.test(words) && GIVEN.test(words) && !saved && !excluded && !sub, above: ONLY_TOTAL.test(wordsAt(item.line + 1)) && !(used.has(item.line + 2) && !/\p{L}{3}/u.test(lines[item.line + 2]!.text)), round: ROUND.test(words) || ROUND.test(item.bare && item.head ? item.head : wordsAt(item.line - 1))

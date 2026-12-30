@@ -138,3 +138,12 @@ test('a scan with the stamp COPY is the same document', () => {
   // Another customer, or a line that is no stamp.
   assert.ok(!areScansOfOne(page('Bill To: Marigold Events'), page('Bill To: Tidewater Foods Ltd', 'COPY'), values));
 });
+
+test('a name that the scan prints three times in the same way is written like that', async () => {
+  const pages = (name, times) => [`${name}\nInvoice No: AE-20417\nDate: 2026-02-03\n${body()}`, ...Array.from({ length: times - 1 }, (_, at) => `${name}\n${['Notes to the invoice AE-20417', 'The pump seal kit has a warranty of one year.'][at]}`)];
+  const vendor = async (name, times, answer) => { const { records: [record] } = await read(pages(name, times), { ...facts, vendor: answer }, { segments: Array.from({ length: times }, (_, at) => [at ? { ...start(null, { number: 'AE-20417' }), role: 'continues' } : start(null, { number: 'AE-20417' })]) }); return record.data.vendor; };
+  assert.equal(await vendor('Alder Croft Uniforms', 3, 'Alder Craft Uniforms'), 'Alder Croft Uniforms');
+  // Two times can be chance, and OCR can always read "l" as "t".
+  assert.notEqual(await vendor('Alder Croft Uniforms', 2, 'Alder Craft Uniforms'), 'Alder Croft Uniforms');
+  assert.notEqual(await vendor('Atder Croft Uniforms', 3, 'Alder Croft Uniforms'), 'Atder Croft Uniforms');
+});

@@ -26,12 +26,14 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
     ['rounding', /(?:total\s+)?(?:rounding|round\s+off|rnd)(?:\s+(?:adj\w*|amount|amt|value|diff\w*))?/],
     ['savings', /(?:total\s+)?(?:savings?|you\s+saved|poupan[çc]as?|poupou|ahorros?|risparmi\w*|[ée]conomies?|ersparnis|hemat)/u],
     ['discount', /(?:total\s+)?(?:discounts?|(?<!(?:payment|remittance|return)\s)coupon|rabatt|remise|descuentos?|descontos?|scont[oi]|korting|diskon|potongan)(?:\s+(?:total|amount))?/],
-    ['shipping', /shipping(?:\s*(?:&|and)\s*handling)?|freight|delivery|postage|carriage|versand/],
+    ['shipping', /shipping(?:\s*(?:&|and)\s*handling)?|freight|delivery|postage|carriage|versand|(?:haul(?:age|ing)?|cartage|drayage|parcel|courier|trucking|transport(?:ation)?)\s+(?:fees?|charges?|costs?|post|service)/],
     ['previous', /(?:previous|prior|opening|last)\s+balance|balance\s+(?:forward|brought\s+forward)/],
-    ['carry', /(?:carried|brought)\s+(?:forward|over)|page\s+(?:sub)?total|continued/],
+    ['carry', /(?:(?:sub)?total\s+|amount\s+|balance\s+)?(?:carried|brought)\s+(?:forward|over|down)|(?:carr(?:y|ied)\s+|(?:sub)?total\s+)?(?:to|from)\s+(?:the\s+)?(?:next|previous|prior|last|preceding|following)\s+(?:page|sheet)|page\s+(?:sub)?total|(?:sub)?total\s+(?:of|for)\s+(?:this\s+)?page|continued|[uü]bertrag|suma\s+y\s+sigue|a\s+reportar|da\s+riportare|report\s+[aà]\s+nouveau/u],
     ['paid', /(?:(?:amount|total|already)\s+)?(?<!\b(?:until|unless|be)\s+(?:fully\s+)?)paid|payments?(?:\s+(?:received|made))?|deposit(?:\s+(?:paid|received))?|prepaid|total\s+(?:pago|pagado|pagato|pay[ée]|bezahlt|betaald)/u],
     ['balance', /balance(?:\s+(?:due|owing|remaining|outstanding))?|remaining(?:\s+balance)?/],
     ['due', /(?:total|amount|amt\.?|net|payment)\s*(?:now\s+)?(?:[do]ue|payable|owing|owed|outstanding)|(?:please|you)\s+pay|(?:(?:total|amount|amt)\s+)?to\s*(?:be\s+)?pa(?:y|id)|payable|zu\s*zahlen|te\s+betalen|(?:net\s+)?[aà]\s+payer|da\s+pagare|a\s+pagar/],
+    // "Total freight billed" and "Total service fees" are the total of an invoice for this work. "Total labor billed", "Total setup charges" and "Total late fees" can be a part of it.
+    ['total', /total\s+(?:freight|haul(?:age|ing)|cartage|transport(?:ation)?|services?|rental|hire|professional|legal|consulting|subscription|tuition)\s+(?:billed|invoiced|fees|charges)/],
     ['tip', /tips?|gratuity|service\s+charge/],
     ['change', /change(?:\s+due)?|cash\s+back|r[uü]ckgeld|wechselgeld|wisselgeld|troco|vuelto|kembali(?:an)?|reszta/],
     ['tendered', /cash|bar\s?gegeben|gegeben|contante?|comptant|efectivo|esp[eè]ces|contanti|dinheiro|numer[aá]rio|multibanco|tunai|tender(?:ed)?|visa|master\s?card|amex|american\s+express|discover|debit|credit\s+card|card|auth\w*/],
@@ -52,7 +54,7 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
   code: [
     // The number that the vendor gave to the work. The purchase order of the customer has another number.
     ['job', /(?:sales\s+order|work\s+order|(?:work|job|service)\s+ticket|(?<!\p{L})our\s+order|job)(?:\s*(?:number|num|no|nbr|#|id|ref))?/u],
-    ['order', /(?:purchase\s+order|p\s?[./]?\s?o(?:\.|\b)|order)(?:\s*(?:number|num|no|nbr|#|id|ref))?/],
+    ['order', /(?:purchase\s+order|p\s?[./]?\s?o\.?)\s+(?:supplied|given|quoted|provided|received|used|cited|on\s+file|code)|(?:purchase\s+order|p\s?[./]?\s?o(?:\.|\b)|order)(?:\s*(?:number|num|no|nbr|#|id|ref))?/],
     ['customer', /(?:customer|client|account|acct|cust|member)(?:\s*(?:number|num|no|nbr|#|id))?/],
     ['tax-id', /(?:tax|vat|gst|sst|btw|ust|tva|iva|tin|ein|abn|acn|uen|federal|company|co|business|br|crn)[\s.-]*(?:(?:id|reg\w*|number|num|no|nr|#)[\s./:-]*(?:(?:id|no|nr|number|gst|vat|tax)(?!\p{L}))?)+|ein\b|abn(?=\d)|siret|siren|regist(?:ered|ration)\s+(?:in|at)\s+[\p{L}\s&]{3,40}[\s,;:(-]+(?:company\s+|reg\w*\.?\s+)?(?:number|num|no|nr|#)/u],
     ['phone', /phone|tel\b|fax|mobile/],
@@ -124,7 +126,7 @@ export function remembering<T>(run: () => T, shared?: Memory): T {
   try { return run(); } finally { memory = before; }
 }
 /** A fee for the way of the goods. Without another amount for the shipping, it is the shipping. */
-export const TRANSPORT = /\b(?:fuel|transport\w*|travel)\b/i;
+export const TRANSPORT = /\b(?:fuel|transport\w*|travel|haul\w*|mileage)\b/i;
 /** The label nearest to the end of the text, or null. */
 export function labelIn(text: string, kind: Kind): Label | null {
   const known = memory?.labels[kind].get(text);

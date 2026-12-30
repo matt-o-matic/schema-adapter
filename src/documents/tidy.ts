@@ -10,13 +10,71 @@ const PAGE_NUMBER = /^\W*page\W*\d+\s*(?:of|\/)\s*\d+\W*$|^\W*\d{1,3}\s+of\s+\d{
 /** "1 of 3" as OCR reads it: "lof3", "20f3", "1 0f 3". */
 const MISREAD_PAGE_NUMBER = /^\W*(?:page\W*)?[\dlI|]{1,3}\s*[o0]\s?f\s*[\dlI|]{1,3}\W*$/i;
 const isPageNumber = ({ text, fromImage }: Line): boolean => PAGE_NUMBER.test(text) || Boolean(fromImage && MISREAD_PAGE_NUMBER.test(text));
+/**
+ * "ET Material hoist with remote" in a table with row numbers: OCR joined a misread number with the name. The width of the letters in the other
+ * rows shows that the name starts at its own column, and that the short word stands in the column of the numbers.
+ */
+function nameBehindNumber(line: Line, edge: number, lines: Line[]): Line | null {
+  const [first] = line.segments, parts = /^\W*[\p{L}\p{N}]{1,2}\W*\s+(\p{L}.*)$/u.exec(first!.text);
+  if (!line.fromImage || !parts || line.segments.length < 3) return null;
+  const widths = lines.filter(row => row.page === line.page).flatMap(({ segments }) => segments.filter(({ text, x0 }) => text.length > 8 && Math.abs(x0 - edge) < 20).map(({ text, x0, x1 }) => (x1 - x0) / text.length)).sort((a, b) => a - b);
+  const wide = widths[Math.floor(widths.length / 2)], start = wide === undefined ? 0 : first!.x1 - parts[1]!.length * wide;
+  if (widths.length < 2 || first!.x0 > edge - 2 * wide! || Math.abs(start - edge) > 2.5 * wide!) return null;
+  const segments = [{ ...first!, text: parts[1]!, x0: start }, ...line.segments.slice(1)];
+  return { ...line, segments, text: segments.map(({ text }) => text).join('  ') };
+}
+
+/**
+ * "20 Roof ladder", "Ta Roof ladder", "22 | Trestle set": the numbers of the other rows count up, so the short word stands in the place of the 21.
+ * The row numbers must fit for three rows and for more than half of the page.
+ */
+function withoutMisreadNumbers(lines: Line[]): Line[] {
+  const changed = new Map<Line, Line>();
+  for (const page of new Set(lines.filter(({ fromImage }) => fromImage).map(line => line.page))) {
+    const rows = lines.filter(line => line.page === page && line.segments.length > 2 && !tableHeader(line));
+    const shifts = rows.map(({ segments: [first] }, at) => { const own = /^\W*(\d{1,3})(?=\W*$|\s+\p{L})/u.exec(first!.text)?.[1]; return own === undefined ? null : Number(own) - at; });
+    const shift = shifts.find(value => value !== null && shifts.filter(other => other === value).length > Math.max(2, rows.length / 2));
+    if (shift === undefined) continue;
+    const [start, end] = [shifts.indexOf(shift), shifts.lastIndexOf(shift)];
+    rows.forEach((row, at) => {
+      const [first, ...rest] = row.segments, name = /^\W*[\p{L}\p{N}]{1,2}\s+(\p{L}{3}.*)$/u.exec(first!.text)?.[1];
+      if (at <= start || at >= end || shifts[at] === shift || !name) return;
+      const segments = [{ ...first!, text: name, x0: first!.x1 - (first!.x1 - first!.x0) * name.length / first!.text.length }, ...rest];
+      changed.set(row, { ...row, segments, text: segments.map(({ text }) => text).join('  ') });
+    });
+  }
+  return changed.size ? lines.map(line => changed.get(line) ?? line) : lines;
+}
+
+/**
+ * "Beaconflint | Gauge | Lab" in large letters: the spaces of a large font are as wide as the space between two cells of the text. Cells of
+ * letters with the same large width are one name if the space between them is a space of their own font.
+ */
+function withLargeWordsJoined(lines: Line[]): Line[] {
+  const widthOf = ({ text, x0, x1 }: Line['segments'][number]): number => (x1 - x0) / Math.max(1, text.length);
+  const all = lines.filter(({ fromImage }) => fromImage).flatMap(({ segments }) => segments.filter(({ text }) => text.length > 5).map(widthOf)).sort((a, b) => a - b), usual = all[Math.floor(all.length / 2)];
+  if (usual === undefined) return lines;
+  // A large name stands above the table. The column names have large letters too, and they are never one name.
+  const tables = new Set<number>();
+  return lines.map(line => {
+    if (line.segments.length > 2 && tableHeader(line)) tables.add(line.page);
+    if (!line.fromImage || line.segments.length < 2 || tables.has(line.page)) return line;
+    const segments = line.segments.reduce<Line['segments']>((out, cell) => {
+      const last = out.at(-1), a = last && widthOf(last), b = widthOf(cell);
+      const isOne = last && a && !/\d/.test(last.text + cell.text) && ![last, cell].some(({ text }) => isPanelLabel(text) || labelIn(text, 'money')) && [last, cell].every(({ text }) => /\p{L}{3}/u.test(text)) && Math.min(a, b) > 1.5 * usual && Math.max(a, b) < 1.35 * Math.min(a, b) && cell.x0 - last.x1 < 1.7 * Math.min(a, b);
+      return isOne ? [...out.slice(0, -1), { ...last, text: `${last.text} ${cell.text}`, x1: cell.x1 }] : [...out, cell];
+    }, []);
+    return segments.length < line.segments.length ? { ...line, segments, text: segments.map(({ text }) => text).join('  ') } : line;
+  });
+}
+
 /** Leaves out the lines that hold only a page number, such as "Page 1 of 2", and the column of row numbers. A quantity and its unit get their own cells. */
-export const tidyLines = (lines: Line[]): Line[] => withBoxes(withValuesApart(withoutRowNumbers(withNamesOfItemsApart(withAmountsApart(withUnitsApart(withHeadersApart(withOneSign(withoutRates(withNamesApart(withSumsApart(withUsualSigns(withRowsJoined(withLabelsOfLetters(withSeparators(withoutSpots(withLettersOfSigns(withColons(withPanelApart(lines.filter(line => line.segments.length && !isPageNumber(line)))))))))))))))))))));
+export const tidyLines = (lines: Line[]): Line[] => withBoxes(withValuesApart(withoutRowNumbers(withNamesOfItemsApart(withAmountsApart(withUnitsApart(withHeadersApart(withOneSign(withoutRates(withNamesApart(withSumsApart(withUsualSigns(withRowsJoined(withLabelsOfLetters(withSeparators(withoutSpots(withLettersOfSigns(withColons(withPanelApart(withRightPanelApart(withoutMisreadNumbers(withLargeWordsJoined(lines.filter(line => line.segments.length && !isPageNumber(line))))))))))))))))))))))));
 
 /**
  * A narrow panel at the left of the table, such as "Issued", "May 19, 2026", "Pay by", "June 2, 2026", stands on the same lines as the rows of
  * items and the sums. Its cells get their own lines in front of the table, so that each label stands above its value. A panel is a column of cells
- * that end before the first column of the table starts, with at least two complete labels, and without a name in the header.
+ * that end before the first column of the table starts, with at least two complete labels, or one if labels and values take turns, and without a name in the header.
  */
 function withPanelApart(lines: Line[]): Line[] {
   const out: Line[] = [];
@@ -35,11 +93,36 @@ function withPanelApart(lines: Line[]): Line[] {
     const inPanel = ({ x0, x1 }: Line['segments'][number]): boolean => cell !== undefined && x1 < edge && Math.abs(x0 - cell.x0) < 2 * wide;
     const panel = rows.flatMap(row => row.segments.filter(inPanel).map(segment => ({ ...row, segments: [segment], text: segment.text })));
     const known = panel.filter(({ text }, at) => !/\d/.test(text) && isPanelLabel(text) && panel[at + 1] && !isPanelLabel(panel[at + 1]!.text));
-    if (known.length < 2 || rows.some(({ segments }) => segments.some(segment => segment.x1 < edge && !inPanel(segment)))) { out.push(line); continue; }
+    const inTurn = panel.length > 3 && panel.length % 2 === 0 && known.length > 0 && panel.every(({ text }, at) => at % 2 === 0 ? !/\d/.test(text) : !isPanelLabel(text));
+    if ((known.length < 2 && !inTurn) || rows.some(({ segments }) => segments.some(segment => segment.x1 < edge && !inPanel(segment)))) { out.push(line); continue; }
     out.push(...panel, ...rows.flatMap(row => { const segments = row.segments.filter(segment => !inPanel(segment)); return !segments.length ? [] : segments.length === row.segments.length ? [row] : [{ ...row, segments, text: segments.map(({ text }) => text).join('  ') }]; }));
     index += rows.length - 1;
   }
   return out;
+}
+
+/**
+ * The same panel at the right of the table: "Issue date", "23-Sep-2025", "PO supplied", "7230-74" behind the amounts of the items. It can start above the
+ * table, on the same height as the address of the customer. All of its cells get their own lines in front of the table.
+ */
+function withRightPanelApart(lines: Line[]): Line[] {
+  const at = lines.findIndex(line => line.segments.length > 2 && tableHeader(line));
+  if (at < 0) return lines;
+  const { page, segments: names } = lines[at]!, last = names.at(-1)!;
+  const isRow = (line: Line, index: number): boolean => index > at && line.page === page;
+  const wide = names.reduce((sum, { x0, x1 }) => sum + x1 - x0, 0) / Math.max(1, names.reduce((sum, { text }) => sum + text.length, 0));
+  // The amounts can be wider than the name of their column.
+  const edge = Math.max(last.x1, ...lines.filter(isRow).flatMap(({ segments }) => segments.filter(cell => cell.x0 < last.x1 && cell.x1 > last.x0 && amountsIn(cell.text).length > 0).map(({ x1 }) => x1))) + wide;
+  const [cell] = lines.filter(isRow).flatMap(({ segments }) => segments.filter(({ x0 }) => x0 > edge));
+  if (!cell) return lines;
+  const inPanel = (line: Line, { x0 }: Line['segments'][number]): boolean => line.page === page && x0 > edge && Math.abs(x0 - cell.x0) < 2 * wide;
+  if (lines.some((line, index) => isRow(line, index) && line.segments.some(segment => segment.x0 > edge && !inPanel(line, segment)))) return lines;
+  const panel = lines.flatMap(line => line.segments.filter(segment => inPanel(line, segment)).map(segment => ({ ...line, segments: [segment], text: segment.text })));
+  // Each label stands above its value, and nothing else is in the panel.
+  const labels = panel.filter(({ text }, index) => index % 2 === 0 && !/\d/.test(text) && panel[index + 1] !== undefined);
+  if (labels.length < 2 || labels.length * 2 !== panel.length || labels.filter(({ text }) => isPanelLabel(text)).length < 2 || panel.some(({ text }, index) => index % 2 === 1 && isPanelLabel(text))) return lines;
+  const rest = lines.flatMap((line, index) => { const segments = line.segments.filter(segment => !inPanel(line, segment)); return !segments.length ? [] : [{ index, line: segments.length === line.segments.length ? line : { ...line, segments, text: segments.map(({ text }) => text).join('  ') } }]; });
+  return [...rest.filter(({ index }) => index < at).map(({ line }) => line), ...panel, ...rest.filter(({ index }) => index >= at).map(({ line }) => line)];
 }
 
 /** ": NET 20 DAYS" above "1 5727-22" and "© 41625-T": OCR read the colon in front of a value as another sign. The other values of the column show it. */
@@ -587,6 +670,8 @@ function withoutRowNumbers(lines: Line[]): Line[] {
   return lines.map(line => {
     const [first, second] = line.segments;
     if (!first || !second) return line;
+    const joined = edge !== null && line.page === page ? nameBehindNumber(line, edge, lines) : null;
+    if (joined) return joined;
     const rest: Line = { ...line, segments: line.segments.slice(1) };
     if (line.segments.length > 2 && first.text.length <= 12 && ROW_NUMBER.test(first.text) && tableHeader(rest)) {
       [edge, page] = [second.x0, line.page];

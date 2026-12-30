@@ -10,6 +10,12 @@ const TITLE_WORDS = '(?:(?:sales?|(?:simplified\\s*)?tax|commercial|pro\\s?forma
 /** "INVOICE", "Tax Invoice", "Guest Check": the title of the document. */
 export const DOCUMENT_TITLE = new RegExp(`^\\W*(?:(?:${TITLE_WORDS}(?:invoices?|receipt|quot\\w+|estimate|credit\\s*(?:note|memo)|statement|bill|proposal|order|refund|voucher)(?:\\s+copy|\\s*(?:[od]riginal|duplicate))?|(?:order|booking)\\s*confirmation|(?:guest|customer|dinner)\\s*check|work\\s*order|delivery\\s*(?:order|note)|packing\\s*(?:slip|list)|settlement\\s*report|receipt\\s*details?|cash\\s*sales?|facture|factura|fattura|rechnung|quittung|kassabon|kassenbon)\\W*){1,2}$`, 'i');
 
+const PAYER = 'customer|client|account|acct|holder|buyer|purchaser|payer|payor|renter|hirer|tenant|lessee|employer|member|guest|patient|subscriber|student|parent|guardian|homeowner|owner|donor|sponsor|exhibitor|advertiser|licensee|insured|policyholder|attendee|delegate|participant|applicant|borrower|debtor|recipient|addressee|principal|organi[sz]ation|organi[sz]er|occupier|occupant|resident|household';
+const CUSTOMER_HEADING = new RegExp(`^\\W*(?:(?:\\p{L}+\\s+){0,2}(?:${PAYER})(?:\\s+(?:name|details|information|address|account))?|(?:commissioned|ordered|booked|engaged|hired|rented|requested|purchased|bought|reserved|authori[sz]ed)\\s+by|(?:(?:please|kindly)\\s+)?(?:bill|billed|billing|invoice|invoiced|invoicing|charge|charged|sold|rendered|submitted|addressed|issued|prepared|rented|leased|hired)(?:\\s+\\p{L}+){0,2}\\s+(?:to|for))\\W*$`, 'iu');
+const OTHER_HEADING = /\b(?:manager|rep\w*|services|support|care|relations|copy|signature|bank|dear|valued|ship\w*|deliver\w*|vendor|supplier|seller|merchant|remit\w*|previous|former|contact|attn|attention)\b/i;
+/** "Account holder", "Commissioned by" and "BILL FREIGHT TO" head the block of the customer. They say this only if a name and its address stand below, because "Account" is also the name of a number. */
+export const isCustomerHeading = (text: string): boolean => text.length < 50 && !/\d/.test(text) && CUSTOMER_HEADING.test(text) && !OTHER_HEADING.test(text);
+
 /** "WELECOME TO" and "Welcom to" too. */
 const WELCOME = 'wel+e?come?\\s*to';
 const GREETING = 'thank\\s*you\\s*for\\s*(?:choosing|visiting|(?:shopping|eating|dining)\\s*(?:at|with))';
@@ -52,11 +58,13 @@ export const isAddress = (text: string): boolean => text.length <= 300 && ADDRES
 
 /** A line below a name that says where the name is: an address, or a place with its postal code, such as "Thane 400604", "Leeds LS9 8AG" and "Dunedin 9016". */
 const PLACE = /^\W*\p{Lu}[\p{L}.'’ -]{2,40}(?:,?\s+[A-Z]{2,3})?[\s,-]+(?:\d{4}|\d{6}|\d{3}\s\d{3}|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}|[A-Z]\d[A-Z]\s?\d[A-Z]\d|[A-Z]\d[\dW]\s?[A-Z\d]{4})\W*$/u;
+/** "London ON N6A 979": the province shows that the code is a postal code, also if OCR read a letter of it as a digit. */
+const PROVINCE = /^\W*\p{Lu}[\p{L}.'’ -]{2,40},?\s+(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)[\s,]+[A-Z]\d[A-Z\d]\s?\d[A-Z\d]\d\W*$/u;
 /** "1012 AB Amsterdam" and "8001 Zürich": the code stands before the town. */
 const TOWN = /^\W*(?:\d{4}\s?[A-Z]{2}\s+\p{Lu}|(?:[A-Z]{1,2}-)?\d{4}\s+\p{Lu}\p{L}{2,}(?:[ -]\p{L}{2,}){0,2}\W*$)/u;
 /** "Shop 6, Laxmi Market" and "Plot 14, Industrial Area". */
 const PREMISES = /^\W*(?:shop|plot|flat|office|warehouse|shed|gala|villa|house|building|bldg|door|gate)(?!\p{L})[\s.:#-]*(?:no\b[\s.:#-]*)?[a-z]?-?\d[\p{L}\d/-]*\s*,\s*\p{L}{2}/iu;
-export const isPlace = (text: string): boolean => isAddress(text) || (text.length <= 300 && PREMISES.test(text)) || (text.length <= 80 && (PLACE.test(text) || TOWN.test(text)) && !(['money', 'date', 'code'] as const).some(kind => labelIn(text, kind)));
+export const isPlace = (text: string): boolean => isAddress(text) || (text.length <= 300 && PREMISES.test(text)) || (text.length <= 80 && (PLACE.test(text) || PROVINCE.test(text) || TOWN.test(text)) && !(['money', 'date', 'code'] as const).some(kind => labelIn(text, kind)));
 
 const FIELD_NAMES = 'tbl|covers|empl(?:oyee)?|tel(?:ephone)?|phone|ph|fax|mobile|gst|vat|tin|abn|store|shop|branch|outlet|table|terminal|term|shift|reg(?:ister)?|pos|till|station|cashier|server|served\\s*by|staff|operator|clerk|order|member|pump|check|chk|trans(?:action)?|trx|id|guests?|pax|time(?:\\s*in)?|date|warning';
 /** "Tel: 03-555 0100", "Table 5" and "Store: REN". "Store: Alder Cafe" has a name. */

@@ -1,6 +1,6 @@
 // Replays recorded answers with one mistake at a time, the kind that a model makes, and
 // counts the mistakes that reach the data without a review entry. It makes no live calls.
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_LIMITS } from '@matt-o-matic/schema-adapter';
 import { extractPages } from '../dist/documents/extract.js';
@@ -38,7 +38,7 @@ export const MUTATIONS = {
 
 const documents = readJson(path.join(HERE, 'documents', 'answers.json')).filter(item => item.schema).map(item => ({ file: path.join(HERE, 'documents', item.file), schema: item.schema, answers: item.answers }));
 const generated = path.join(HERE, 'generated');
-for (const name of readdirSync(generated).filter(file => /^dev-.*\.json$/.test(file))) documents.push({ file: path.join(generated, name.replace('.json', '.pdf')), schema: 'invoice', answers: readJson(path.join(generated, name)).answers });
+for (const name of existsSync(generated) ? readdirSync(generated).filter(file => /^dev-.*\.json$/.test(file)) : []) documents.push({ file: path.join(generated, name.replace('.json', '.pdf')), schema: 'invoice', answers: readJson(path.join(generated, name)).answers });
 
 const totals = {};
 let tried = 0, silent = 0;
@@ -54,8 +54,13 @@ for (const { file, schema: kind, answers } of documents.filter(item => item.file
       let used = 0;
       const provider = { name: 'replay', async complete(request) {
         const answer = structuredClone(await recorded.complete(request));
-        if (request.task === 'extract' && name && MUTATIONS[name](answer.output)) used += 1;
-        return answer;
+        if (request.task !== 'extract' || !name) return answer;
+        // A table without prices cannot have a wrong price. A property that the schema does not have is no answer of a model.
+        const known = new Set(answer.output.rows1?.flatMap(row => Object.keys(row)));
+        const changed = structuredClone(answer);
+        if (!MUTATIONS[name](changed.output) || changed.output.rows1?.some(row => Object.keys(row).some(key => !known.has(key)))) return answer;
+        used += 1;
+        return changed;
       } };
       const result = await extractPages(pages, { schema, provider, assume: { dollar: 'USD' }, concurrency: 6 });
       if (name && !used) continue;
