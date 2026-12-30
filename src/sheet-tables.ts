@@ -448,16 +448,7 @@ export function placeTables(answer: SheetAnswer, view: View): Checked {
     tables.push({ title: title.map(textAt).join(' '), over: null, columns, roles, titles, apart, fill: [...new Set(read.columns(table.fill, `${place}.fill`))], spread, from: lowest(all), to: all.reduce((most, row) => Math.max(most, row), -1), namesAt: Math.max(-1, ...nameRows), away: new Set([...outsideRows, ...title.map(({ row }) => row)]), unsure: new Set() });
   });
   nameLists(tables);
-  // A head with a value where the row below has its own one is the first record of its group.
-  for (const table of tables) for (const [row, role] of [...table.roles]) {
-    if (role !== 'head') continue;
-    let below = row + 1;
-    while (below <= table.to && table.roles.get(below) !== 'record' && table.roles.get(below) !== 'head') below += 1;
-    // A cell that is merged down stands in both rows, and says nothing about the head.
-    const isMerged = (column: number): boolean => rows[row]![column] === rows[below]![column] && (sheet.covers ?? []).some(({ from, top, to, bottom }) => column >= from && column <= to && top <= sheet.rowNumbers[row]! && bottom >= sheet.rowNumbers[below]!);
-    const both = table.roles.get(below) === 'record' ? table.columns.filter(({ at }) => !isBlank(rows[row]![at]) && !isBlank(rows[below]![at]) && !isMerged(at)) : [];
-    if (both.length) { table.roles.set(row, 'record'); table.fill = [...table.fill, ...table.columns.map(({ at }) => at).filter(at => !table.fill.includes(at) && !isBlank(rows[row]![at]) && isBlank(rows[below]![at]))]; }
-  }
+  for (const table of tables) firstRecords(table, view);
   const covers = tables.map(({ columns, spread }) => new Set([...columns.map(({ at }) => at), ...(spread?.options.flatMap(option => option.columns) ?? [])]));
   // Tables that stand one below the other can share the row of names. The records between them are in one of them only.
   tables.forEach((table, index) => {
@@ -573,6 +564,40 @@ function checkLabels(spread: Spread, table: { place: string; roles: Map<number, 
   }
 }
 
+/**
+ * A head with a value where the row below has its own one is the first record of its group. If only a few heads have such
+ * a value, and it is one of several values of the row below, it is more text of the head that goes into the next cells.
+ */
+function firstRecords(table: Placed, { sheet, kinds }: View): void {
+  const { rows, rowNumbers, covers = [] } = sheet, heads = [...table.roles].flatMap(([row, role]) => role === 'head' ? [row] : []);
+  if (!heads.length) return;
+  const own = table.columns.map(({ at }) => at), clashes = new Map<number, { below: number; all: boolean }>();
+  const down = new Map(own.map(at => [at, covers.filter(({ from, top, to, bottom }) => bottom > top && at >= from && at <= to).sort((one, other) => one.top - other.top)]));
+  for (const row of heads) {
+    let below = row + 1;
+    while (below <= table.to && table.roles.get(below) !== 'record' && table.roles.get(below) !== 'head') below += 1;
+    if (table.roles.get(below) !== 'record') continue;
+    // A cell that is merged down stands in both rows, and says nothing about the head.
+    const isMerged = (column: number): boolean => {
+      if (rows[row]![column] !== rows[below]![column]) return false;
+      const merged = down.get(column)!;
+      let first = 0, end = merged.length; // merged ranges do not overlap, so only the last one that starts at the head or above it can hold it
+      while (first < end) { const middle = (first + end) >> 1; if (merged[middle]!.top <= rowNumbers[row]!) first = middle + 1; else end = middle; }
+      return first > 0 && merged[first - 1]!.bottom >= rowNumbers[below]!;
+    };
+    const filled = own.filter(at => !isBlank(rows[below]![at])), both = filled.filter(at => !isBlank(rows[row]![at]) && !table.apart.get(row)?.has(at) && !isMerged(at));
+    if (both.length) clashes.set(row, { below, all: both.length * 2 > filled.length });
+  }
+  const many = shareOf(kinds, [...clashes.keys()]) * 2 >= shareOf(kinds, heads);
+  for (const [row, { below, all }] of clashes) if (all || many) {
+    table.roles.set(row, 'record');
+    table.fill = [...table.fill, ...own.filter(at => !table.fill.includes(at) && !isBlank(rows[row]![at]) && isBlank(rows[below]![at]))];
+  }
+}
+
+/** The number of rows of the sheet that have the kinds of these rows. The model sees every row of a rare kind, so the rows that it saw say little about how many there are. */
+const shareOf = (kinds: string[], found: number[]): number => { const own = new Set(found.map(row => kinds[row]!)); return own.size ? kinds.reduce((sum, kind) => sum + (own.has(kind) ? 1 : 0), 0) : 0; };
+
 const median = (values: number[]): number => [...values].sort((a, b) => a - b)[values.length >> 1] ?? 0;
 
 /** Places that can be wrong. The model can keep its answer there. */
@@ -598,15 +623,27 @@ function doubtsOf(table: Placed, number: number, { sheet, shown }: View, kinds: 
   const next = (row: number): number | undefined => { for (let at = row + 1; at <= table.to; at++) if (!isShown.has(at) || (table.roles.has(at) && !['note', 'names', 'form', 'total'].includes(table.roles.get(at)!))) return at; return undefined; };
   const empty = of('head').filter(row => { const at = next(row); return at === undefined || (isShown.has(at) && !['record', 'continued'].includes(table.roles.get(at)!)); });
   if (empty.length) doubts.push(`${place}: ${list(empty)} ${empty.length === 1 ? 'is a head' : 'are heads'} without a record below: ${empty.slice(0, 6).map(first).join(', ')}. If such a row names one thing with its values, it is a record.`);
-  // A record below a head has no name of its own. Such a text is often a second line about the head.
-  const doubled: Address[] = [];
+  // A record below a head has no name of its own. Such a text is often a second line about the head, or the next head.
+  const doubled: Address[] = [], heads: number[] = [];
   let head: Cell[] | null = null, headRow = 0, firstHead = 0;
   for (const row of inside) {
     const role = table.roles.get(row)!;
     if (role === 'head') { head = rows[row]!; headRow = row; } else if (role === 'title' || role === 'subtitle') head = null;
-    else if (role === 'record' && head) for (const { at } of table.columns) if (!isBlank(rows[row]![at]) && !isBlank(head[at]) && plain(rows[row]![at]) !== plain(head[at]) && !table.apart.get(row)?.has(at)) { if (!doubled.length) firstHead = headRow; doubled.push({ row, column: at }); }
+    else if (role === 'record' && head) {
+      const both = table.columns.filter(({ at }) => !isBlank(rows[row]![at]) && !isBlank(head![at]) && !table.apart.get(headRow)?.has(at));
+      if (both.length >= 2 && both.length === table.columns.filter(({ at }) => !isBlank(head![at]) && !table.apart.get(headRow)?.has(at)).length) { if (!heads.length) firstHead = headRow; heads.push(row); continue; }
+      for (const { at } of both) if (plain(rows[row]![at]) !== plain(head[at]) && !table.apart.get(row)?.has(at)) { if (!doubled.length) firstHead = headRow; doubled.push({ row, column: at }); }
+    }
   }
-  if (doubled.length) doubts.push(`${place}: ${doubled.slice(0, 6).map(show).join(', ')} ${doubled.length === 1 ? 'stands' : 'stand'} in a record below a head, in a column where the head has a value too, such as row ${nameRow(firstHead)}. The value of the head is then not used. If the text only says more about the head, name the cell in leftOut with "note". If it names another thing, the row is no variant of the head.`);
+  if (heads.length) doubts.push(`${place}: ${list(heads)} ${heads.length === 1 ? 'is a record' : 'are records'}, but the same columns are filled there as in the head in row ${nameRow(firstHead)}. If such a row names the next thing for the rows below it, name it in heads too. Name all rows of this kind.`);
+  else if (doubled.length) doubts.push(`${place}: ${doubled.slice(0, 6).map(show).join(', ')} ${doubled.length === 1 ? 'stands' : 'stand'} in a record below a head, in a column where the head has a value too, such as row ${nameRow(firstHead)}. The value of the head is then not used. If one of the two texts only says more about the head, name its cell in leftOut with "note". If it names another thing, the row is no variant of the head.`);
+  // Two rows for each record: an article with its sums, and below it a row for each store with other columns.
+  if (table.fill.length) {
+    const others = table.columns.map(({ at }) => at).filter(at => !table.fill.includes(at)), pairs = records.filter(row => !isBlank(rows[row]![table.fill[0]!]) && isShown.has(row + 1) && table.roles.get(row + 1) === 'record' && table.fill.every(at => isBlank(rows[row + 1]![at])));
+    const isApart = (row: number): boolean => others.some(at => !isBlank(rows[row + 1]![at])) && others.every(at => isBlank(rows[row]![at]) || isBlank(rows[row + 1]![at]) || table.apart.get(row)?.has(at));
+    const apart = pairs.filter(isApart);
+    if (apart.length >= 3 && shareOf(kinds, apart) >= shareOf(kinds, pairs) * 0.8) doubts.push(`${place}: ${list(apart)} are records, but the rows below them, such as row ${nameRow(apart[0]! + 1)}, have their values in other columns. If such a row only names the thing for the rows below it, it is a head and no record, also if it holds a sum over these rows. Then name all rows of this kind in heads.`);
+  }
   const bare = of('title').filter(row => next(row) === undefined);
   if (bare.length) doubts.push(`${place}: ${list(bare)} ${bare.length === 1 ? 'is a title' : 'are titles'} without a record below.`);
   const beside = (row: number): number[] => { const labels = table.spread && (row <= table.namesAt || table.spread.labels.has(row)) ? new Set(table.spread.options.flatMap(({ columns }) => columns)) : null; return labels ? filled(row).filter(column => !labels.has(column)) : filled(row); };
@@ -693,7 +730,10 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
   const lines: Line[] = [];
   const beside = table.apart.size ? [...table.apart].flatMap(([row, cells]) => [...cells].map(column => `${letters(column)}${rowNumbers[row]}`)) : [];
   let sections: (string | null)[] = [table.over, null], head: Cell[] = [], last: Cell[] = [], heads = 0, again = 0, filled = 0, record: Line | null = null, labels = options.map(({ label }) => label), unsure = 0;
-  const joined: number[] = [];
+  const joined: number[] = [], spilled = new Set<string>();
+  // A text that only a few heads have in a column has gone there from the cell before it. The rows below keep their own value.
+  const headed = [...table.roles].flatMap(([index, role]) => role === 'head' ? [index] : []), usual = all.map(at => headed.filter(index => !isBlank(rows[index]![at]) && !table.apart.get(index)?.has(at)).length * 2 >= headed.length);
+  let headAt = 0;
   /** The columns whose value from above stands above a row that can be a title. It can belong to another group. */
   const old = new Set<number>();
   const start = (): void => { head = []; last = []; record = null; old.clear(); };
@@ -711,7 +751,7 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
       continue;
     }
     if (own.every(isBlank) && values.flat().every(isBlank)) continue;
-    if (role === 'head') { start(); head = own; heads += 1; own.forEach((cell, at) => { if (!isBlank(cell)) given.add(at); }); continue; }
+    if (role === 'head') { start(); head = own; headAt = rowNumbers[index]!; heads += 1; own.forEach((cell, at) => { if (!isBlank(cell)) given.add(at); }); continue; }
     if (role === 'continued' && !record && head.length) {
       joined.push(rowNumbers[index]!);
       own.forEach((cell, at) => { if (!isBlank(cell)) { head[at] = isBlank(head[at]) ? cell : `${toText(head[at])} ${toText(cell)}`; given.add(at); } });
@@ -737,13 +777,14 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
         if (!isBlank(own[at])) break;
         if (!isBlank(last[at])) { own[at] = last[at]!; filled += 1; taken.push(at); }
       }
-      const twice = own.findIndex((cell, at) => !isBlank(cell) && !isBlank(head[at]) && plain(cell) !== plain(head[at]));
+      const both = own.flatMap((cell, at) => !isBlank(cell) && !isBlank(head[at]) && plain(cell) !== plain(head[at]) ? [at] : []), twice = both.find(at => usual[at]);
+      for (const at of both) if (!usual[at]) spilled.add(`${letters(all[at]!)}${headAt}`);
       own.forEach((cell, at) => { if (isBlank(cell) && !isBlank(head[at])) { own[at] = head[at]!; taken.push(at); } else if (!taken.includes(at) && isBlank(head[at])) old.delete(at); });
       last = [...own];
       const above = unsure ? `Row ${unsure} above it can be its title, but the provider did not see that row` : undefined;
       record = { index, own, options: values, labels, sections };
       if (marks.alone.has(index)) record.problem = marks.alone.get(index)!;
-      else if (twice >= 0) record.problem = `The row has a value of its own in the column ${letters(all[twice]!)}, where the row that names the thing has one too`;
+      else if (twice !== undefined) record.problem = `The row has a value of its own in the column ${letters(all[twice]!)}, where the row that names the thing has one too`;
       else if (above && (labels.includes(null) || taken.some(at => old.has(at)))) record.problem = above;
       else if (above || marks.titles.has(index)) record.titleProblem = above ?? OTHER_TITLE;
       lines.push(record);
@@ -788,6 +829,7 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
     ...(heads ? [`${heads} rows name a thing for the rows below them. Their values in the columns ${letter([...given].sort((a, b) => a - b).map(index => all[index]!))} were repeated in these rows.`] : []),
     ...(filled ? [`${filled} blank cells in the columns ${letter(all.filter(column => table.fill.includes(column)))} were filled with the value above them.`] : []),
     ...(beside.length ? [`The cells ${beside.slice(0, 12).join(', ')}${beside.length > 12 ? ' and more' : ''} stand beside records but are no part of them, such as a total, so they were left out.`] : []),
+    ...(spilled.size ? [`The text in ${[...spilled].slice(0, 12).join(', ')}${spilled.size > 12 ? ' and more' : ''} belongs to a row that names a thing for the rows below it. These rows have a value of their own in this column, so the text is not used.`] : []),
     ...(joined.length ? [joined.length === 1 ? `Row ${joined[0]} holds more text for the row above it, so it was joined to it.` : `The rows ${ranges(joined)} hold more text for the rows above them, so they were joined to them.`] : []),
     ...(again ? [`${again} repeated header rows were skipped.`] : []),
     ...(doubted.length ? [`It is not certain which title stands above ${doubted.length === 1 ? 'row' : 'the rows'} ${ranges(doubted)}.${levels.length ? ' If a mapping reads a section column, these rows are set aside.' : ''}`] : [])

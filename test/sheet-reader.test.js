@@ -104,6 +104,24 @@ test('a merged cell does not make a record of a head, and a text below a head is
   assert.match(held(kept)[0][1], /value of its own in the column A/);
 });
 
+test('a report with a row for the article and rows for its stores gives one record for each store', async () => {
+  const rows = [['Total', 'Item', 'Article', 'Store', 'Pieces'], [12, 'A-1', 'Cable'], [null, null, null, 'Main', 10], [null, null, null, 'East', 2], [5, 'A-2', 'Lamp'], [null, null, null, 'Main', 5], [7, 'A-3', 'Pole'], [null, null, null, 'East', 7]];
+  const layout = { columns: ['A A1', 'B B1', 'C C1', 'D D1', 'E E1'], records: '2-8' }, heads = sheet({ ...layout, heads: '2, 5, 7' });
+  const expected = [[3, 12, 'A-1', 'Cable', 'Main', 10], [4, 12, 'A-1', 'Cable', 'East', 2], [6, 5, 'A-2', 'Lamp', 'Main', 5], [8, 7, 'A-3', 'Pole', 'East', 7]];
+  const filled = model(sheet({ ...layout, fill: 'B C' }), heads), { tables: [table] } = await read(workbook({ Stock: rows }), filled);
+  assert.match(filled.seen[1].input, /rows 2, 5, 7 are records, but the rows below them, such as row 3, have their values in other columns/);
+  assert.deepEqual([good(table), held(table)], [expected, []]);
+  // One of the heads is forgotten.
+  const partly = model(sheet({ ...layout, heads: '2, 7' }), heads), { tables: [whole] } = await read(workbook({ Stock: rows }), partly);
+  assert.match(partly.seen[1].input, /row 5 is a record, but the same columns are filled there as in the head in row 2/);
+  assert.deepEqual(good(whole), expected);
+  // The text of one head goes on in the cell of the store. The store has a value of its own there.
+  const long = rows.map(row => [...row]); long[4][3] = 'with shade';
+  const { tables: [report] } = await read(workbook({ Stock: long }), model(heads));
+  assert.deepEqual([good(report), held(report)], [expected, []]);
+  assert.ok(report.notes.some(note => /The text in D5 belongs to a row that names a thing/.test(note)), report.notes.join());
+});
+
 test('two tables below each other can share the row of names', async () => {
   const rows = [['Article', 'Price', 'Length'], ['Rope', 4, 10], ['Cord', 3, 20], ['Sold by weight'], ['Nails', 9, null, 1.5], ['Screws', 11, null, 2.5]];
   const provider = model(sheet([{ columns: ['A A1', 'B B1', 'C C1'], records: '2-3' }, { title: 'A4', columns: ['A A1', 'B B1', 'D =Weight'], records: '5-6' }])), { tables } = await read(workbook({ Shop: rows }), provider);
