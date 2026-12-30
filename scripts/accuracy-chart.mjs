@@ -5,14 +5,12 @@ import { fileURLToPath } from 'node:url';
 
 export const GROUPS = [
   { title: 'Sheets and CSV files', note: 'cells that reach the right column, with a model', rows: [
-    ['Stock and store lists', '3 files, 4,600 rows', 100],
-    ['Bills of materials', '12 files, 440 rows', 87]
+    ['Stock and store lists', '50 files, 10,725 rows', 96],
+    ['Bills of materials', '16 files, 755 rows', 99]
   ] },
-  { title: 'PDF price lists', note: 'cells and column names that are read right, without a model', rows: [
-    ['Cells', 'first test, 35 pages', 95],
-    ['', 'second test, 21 pages', 83],
-    ['Column names', 'first test', 84],
-    ['', 'second test', 80]
+  { title: 'PDF price lists', note: 'read right, with a model', rows: [
+    ['Cells', '30 pages of 17 lists', 100],
+    ['Column names', 'the same pages', 100]
   ] },
   { title: 'Real receipts', note: 'right values that pass the checks without a review', rows: [
     ['Date', 'SROIE', 98],

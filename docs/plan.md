@@ -377,8 +377,10 @@ The reader is measured on public price lists that were not used to adjust it. Th
 | First set, first run | 35 | 20 | 95.2% | 84.3% |
 | Second set, first run | 21 | 11 | 83.0% | 79.9% |
 | Second set, after the causes were fixed | 21 | 11 | 98.0% | 97.9% |
+| Third set, first run, without a model | 30 | 17 | 95.8% | 85.1% |
+| Third set, first run, with `readPages` | 30 | 17 | 100.0% | 100.0% |
 
-The last line is not a test on unseen pages, because the fixes came from those pages. One list of the second set has a publisher whose other list was used before. In the second set, 17 of the 21 pages gave 90% or more of the cells in the first run. The other four gave 0% to 38%: a page of boxes with several items in each box, columns without borders beside drawn columns, and titles in another font between the rows.
+The fourth line is not a test on unseen pages, because the fixes came from those pages. One list of the second set has a publisher whose other list was used before. In the second set, 17 of the 21 pages gave 90% or more of the cells in the first run. The other four gave 0% to 38%: a page of boxes with several items in each box, columns without borders beside drawn columns, and titles in another font between the rows.
 A page without a price list can still give a small table, for example from a block of bank details.
 
 ## Tables in images and scanned PDFs

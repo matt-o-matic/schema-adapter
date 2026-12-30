@@ -120,7 +120,7 @@ npx schema-adapter demo
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/accuracy-dark.svg">
-  <img src="docs/accuracy-light.svg" width="760" alt="Bar chart of the measured accuracy. Stock and store lists 100%, bills of materials 87%, cells of PDF price lists 95% and 83%, receipt totals 88% and 68%, invoices found 100%. The tables below have every number.">
+  <img src="docs/accuracy-light.svg" width="760" alt="Bar chart of the measured accuracy. Stock and store lists 96%, bills of materials 99%, cells and column names of PDF price lists 100%, receipt totals 88% and 68%, invoices found 100%. The tables below have every number.">
 </picture>
 
 Each number is the first run on files that were not used to adjust the library. Some of the errors are fixed since then. The chart does not include those fixes.
@@ -129,15 +129,25 @@ Real documents are more varied than any test. Test with your own files before yo
 ### Tables
 
 "Right" means that the cell has the right value in the right column. A cell that is wrong but marked for review, or that stands in a row that was set aside, counts as not right. Columns where more than one answer can be right were not scored.
+About half of the cells are blank in the right answer, and a blank that stays blank counts as right. So the table also gives the rate for the cells that hold a value.
+All runs used `gpt-6-luna`. Each number is the mean of two runs, and nobody corrected the mapping.
 
-| Files | Right | Notes |
+| Files | What the model sees | All cells | Cells that hold a value | Wrong and not marked |
+|---|---|---|---|---|
+| Stock, store and price lists: 50 public files, 10,725 rows | Five real values for each column, and the layout of the sheet (`share: 'raw'`, `readSheets`) | 96% | 97% | 0 of 72,092 cells in both runs |
+| The same 50 files | Masked samples (the default) | 90% | 92% | 0 and 91 |
+| Bills of materials: 16 public files, 755 rows | Masked samples | 99% | 99% | 1 of 5,011 |
+
+- The lists are XLSX and CSV files from shops, firms, museums, public bodies and research data. Earlier versions got 73%, 94%, 85%, 91%, 87%, 83% and 93% on seven other sets of new lists, the first six of them with masked samples. After each set, the causes were fixed, and the next set was new again.
+- None of the 50 lists has one price column for each size or shop. This is the weakest layout: the one such list in the set before got 25%.
+- An earlier version got 96% on 16 other bills of materials with 603 rows. 17 of the 4,760 cells were wrong and not marked.
+
+| PDF price lists: 30 pages of 17 public lists | Cells right | Column names right |
 |---|---|---|
-| Stock and store lists: 3 public CSV files, 4,600 rows | 100% of 37,700 cells | With `gpt-6-luna` and masked samples. Nobody corrected the mapping. |
-| Bills of materials: 12 public XLSX and CSV files, 440 rows | 87% of 2,842 cells | The same. 2 wrong cells were not marked. The rest was marked for review, set aside or left out. |
-| PDF price lists, first test: 35 pages of 20 public lists | 95% of the cells, 84% of the column names | Without a model |
-| PDF price lists, second test: 21 pages of 11 other lists | 83% of the cells, 80% of the column names | Without a model. 17 pages gave 90% or more, and 4 pages gave 38% or less. |
+| With a model (`readPages`) | 100% | 100% |
+| Without a model | 96% | 85% |
 
-[The plan](docs/plan.md#tables-in-pdfs-with-text) says what went wrong on the weak pages, and what is fixed.
+In two earlier tests without a model, 95% and 83% of the cells were right, and 84% and 80% of the column names. [The plan](docs/plan.md#tables-in-pdfs-with-text) says what went wrong.
 
 ### Receipts
 
