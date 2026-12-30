@@ -10,7 +10,7 @@ const NET = /\bnet\b|netto|\bnet\s?to|nett|\bneto|\bh\.?t\b|\bht\b|base|excl|bef
 const SUB = /s[uo][bdh][\s.-]{0,3}t[ot]|\bsubt|sub\s?tot|zwischensumme|sous[\s-]*tot|subtoal|\bst\b|jumlah/i;
 /** Only the label of a subtotal, and no words of an item. */
 const ONLY_SUB = /^\W*(?:sub\W*tota?l?|subtl|sttl|zwischensumme|sous\W*total)\W*(?:rm|usd|eur|gbp)?\W*$/i;
-const OTHER = /tips?\b|gratuity|service|svc|srv|serv\b|fee\b|deliver|shipping|discount|\bdisc\b|coupon|round|change|cash|tender|visa|master|card|sav(?:ed|ing)|points|deposit|donation/i;
+const OTHER = /tips?\b|gratuity|service|svc|srv|serv\b|fee\b|deliver|shipping|freight|carriage|postage|haulage|discount|\bdisc\b|coupon|round|change|cash|tender|visa|master|card|sav(?:ed|ing)|points|deposit|donation/i;
 const RATE = /(\d{1,2}(?:[.,]\d{1,4})?)\s*%/g;
 
 /** The points for each sign that the smaller amount is the tax, and that the larger one is the subtotal, from a fit on real receipts. */

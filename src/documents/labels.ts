@@ -25,7 +25,7 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
     ['part', /(?:total\s+)?(?:[\d.,]+\s*%|zero|standard|reduced|nil)[\s-]*(?:rated?\s+)?(?:supplies|supply|sales)|(?:total\s+)?(?:non[\s-]?)?taxable\s+(?:supplies|sales|amount|total|value)/],
     ['rounding', /(?:total\s+)?(?:rounding|round\s+off|rnd)(?:\s+(?:adj\w*|amount|amt|value|diff\w*))?/],
     ['savings', /(?:total\s+)?(?:savings?|you\s+saved|poupan[çc]as?|poupou|ahorros?|risparmi\w*|[ée]conomies?|ersparnis|hemat)/u],
-    ['discount', /(?:total\s+)?(?:discounts?|coupon|rabatt|remise|descuentos?|descontos?|scont[oi]|korting|diskon|potongan)(?:\s+(?:total|amount))?/],
+    ['discount', /(?:total\s+)?(?:discounts?|(?<!(?:payment|remittance|return)\s)coupon|rabatt|remise|descuentos?|descontos?|scont[oi]|korting|diskon|potongan)(?:\s+(?:total|amount))?/],
     ['shipping', /shipping(?:\s*(?:&|and)\s*handling)?|freight|delivery|postage|carriage|versand/],
     ['previous', /(?:previous|prior|opening|last)\s+balance|balance\s+(?:forward|brought\s+forward)/],
     ['carry', /(?:carried|brought)\s+(?:forward|over)|page\s+(?:sub)?total|continued/],
@@ -61,7 +61,7 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
     ['reference', /(?:your\s+|our\s+)?ref(?:erence)?(?:\s*(?:number|no|#))?/],
     ['quote', /(?:quote|quotation|estimate|proposal|bid|offer)(?:\s*(?:number|num|no|nbr|#|id|ref))?/],
     ['receipt', /(?:receipt|transaction|trans|ticket)(?:\s*(?:number|num|no|nbr|#|id))?/],
-    ['invoice', /(?:tax\s+)?(?:invoice|inv\.?|bill|credit\s+(?:note|memo)|rechnungs?)(?:\s*(?:number|num|no|nbr|nr|#|id|nummer|ref(?:erence)?))?/],
+    ['invoice', /(?:tax\s+)?(?:invoice|inv\.?|bill|credit\s+(?:note|memo)|rechnungs?|factur[ae]|fatt?ura)(?:\s*(?:number|num|no|nbr|nr|n[°ºo]|#|id|nummer|ref(?:erence)?|n[uú]m[eé]ro))?/],
     // "Suite # 400" and "Locker # 12" are not document numbers.
     ['place', /(?:suite|ste|unit|apt|apartment|box|building|bldg|floor|room|lot|dock|tracking|routing)\.?\s*(?:number|no|nr|#)?/],
     ['document', /doc(?:ument)?(?:\s*(?:number|no|#))?|(?<!\p{L}[\s.]*)(?:number|no|nr)(?!\W*\d[\p{L}\d/-]*,\s*\p{L}{2})|(?<![\p{L}\p{N}#*,)][\s.(-]*)#(?!\s*[(#])/u]
@@ -76,7 +76,7 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
   // Column headers of line items.
   cell: [
     ['price', /(?:unit|each|per)\s*(?:price|cost|rate|amount)|price\s+(?:each|per\s+unit)|(?:unit\s+)?price|rate|cost|each/],
-    ['quantity', /qty|qy|quantity|units?|hours?|hrs|count|pieces|pcs|shipped|ordered/],
+    ['quantity', /qty|qy|quantity|units?|hours?|hrs|count|pieces|pcs|shipped|ordered|gallons|lit(?:re|er)s|kwh|therms/],
     ['tax', /tax|vat|gst/],
     ['discount', /disc(?:ount)?/],
     ['code', /sku|(?:part|item|product|catalog)\s*(?:number|no|#|code|id)|part|code|model/],
@@ -674,6 +674,9 @@ export function headsBlock(lines: Line[], index: number, segment: number): boole
   return /\p{L}{2}/u.test(below(1)) && !isPlace(below(1)) && !/:\s*$/.test(below(1)) && !labelIn(below(1), 'party') && [2, 3, 4].some(step => isPlace(below(step)));
 }
 
+/** "Acct 6532" or "Customer No: C-118" alone in a cell. */
+const ACCOUNT_NUMBER = /^\W*(?:acct|account|cust(?:omer)?|client)\.?\s*(?:no|number|num|nbr|id)?[\s.:#]*[A-Z]{0,3}-?\d[\dA-Z-]*\W*$/i;
+
 /** Finds the meaning of a value from the words before it, beside it, or above it. With `nameOnly`, a party label must stand directly at the value. */
 export function labelAt(lines: Line[], index: number, segment: number, start: number, kind: Kind, nameOnly = false): LabelAt | null {
   const { segments, page } = lines[index]!;
@@ -740,6 +743,7 @@ export function labelAt(lines: Line[], index: number, segment: number, start: nu
     if (kind === 'money' && above.length > 1) above = above.filter(item => !CURRENCY_HEADER.test(item.text));
     if (above.length !== 1) { if (above.length > 1) break; continue; }
     if (kind === 'money' && isCurrency(above[0]!.text)) continue; // "Total", "EUR" and "45.00" on three lines
+    if (kind === 'party' && ACCOUNT_NUMBER.test(above[0]!.text)) continue; // "Bill to", "Acct 6532" and the name on three lines
     const label = labelIn(above[0]!.text, kind);
     // "VAT @ 20%", "Tax (8.25%)", "VAT Reduced Rate 5%" and "Includes GST of" are complete labels.
     const rest = label ? withoutCurrency(above[0]!.text.slice(label.end)).replace(kind === 'date' ? FORMAT_HINT : kind === 'money' ? /^[^\p{L}\d]*(?:(?:standard|normal|full|reduced|lower|higher|low|high|intermediate)(?:\s+rate)?\b)?[^\p{L}\d]*(?:\d{1,2}(?:[.,]\d{1,3})?\s?%)?(?:\s*(?:of|cf|0f)\b)?/iu : /$^/, ' ') : '';
@@ -793,7 +797,7 @@ export function spots(lines: Line[], kind: 'money' | 'date'): Spot[] {
 
 /** More groups of digits after a number: "2026 0781" is one number, and "2026 9" is too if nothing follows it. */
 const moreDigits = (rest: string): string => (/^(?: \d+)+(?=\s*$)/.exec(rest) ?? /^(?: \d{2,}(?![\p{L}\p{N}.,:/-]))+/u.exec(rest))?.[0] ?? '';
-const EXPLICIT = /[#]|\b(?:number|num|no|nbr|nr|id|nummer)$/i;
+const EXPLICIT = /[#]|\b(?:number|num|no|nbr|nr|id|nummer|n[uú]m[eé]ro)$|\bn[°º]$|\b(?:invoice|bill|factur[ae]|fatt?ura|rechnungs?)\s*ref(?:erence)?$/i;
 /** OCR reads "No" as "N0". */
 const CODE = /^[\s:#.\-]*(?:(?:number|num|n[o0]|nbr|nr|id)\b[\s:#.]*)?([\p{L}\p{N}][\p{L}\p{N}\-/._]*)/iu;
 
@@ -841,7 +845,7 @@ export function codeSpots(lines: Line[], concepts: string[]): Spot[] {
         } else if (explicit && !namesAmount(own.text.slice(0, from)) && !/[\p{L}\p{N}]/u.test(own.text.slice(from))) {
           const below = lines[index + 1]?.page === line.page ? lines[index + 1]!.segments.filter(item => item.x0 < own.x1 && item.x1 > own.x0) : [];
           for (const [other, item] of [[segment + 1, line.segments[segment + 1]], [-1, below[0]]] as const) {
-            const next = item && /^#?\s*([\p{L}\p{N}][\p{L}\p{N}\-/._]*)$/u.exec(item.text);
+            const next = item && /^(?::\s*)?#?\s*([\p{L}\p{N}][\p{L}\p{N}\-/._]*)$/u.exec(item.text);
             if (!next || !/\d/.test(next[1]!) || datesIn(next[1]!).length || (line.fromImage && labelWithDigits(next[1]!))) continue;
             const at = other === -1 ? index + 1 : index;
             found.push({ line: lines[at]!, index: at, segment: lines[at]!.segments.indexOf(item), start: item.text.indexOf(next[1]!), concept, text: next[1]! });

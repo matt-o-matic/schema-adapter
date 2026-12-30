@@ -6,19 +6,32 @@ import type { DateOrder, TableSchema } from '../types.js';
 import type { Line } from './pages.js';
 import type { CheckedRecord, RawRecord } from './verify.js';
 
-interface PrintedDate { column: string; concept: string | null; first: number; second: number; mark: string; text: string }
+interface PrintedDate {
+  column: string; concept: string | null; first: number; second: number; mark: string; text: string;
+  /** The year has only two digits. */
+  short: boolean;
+  /** The day, if "26/03/04" starts with the year. */
+  yearFirst: number | null;
+}
 const ORDERS: DateOrder[] = ['MDY', 'DMY'];
 
-/** The dates of a record that are printed as two numbers and a year. */
-function numericDates(schema: TableSchema, raw: RawRecord): PrintedDate[] {
+/** The dates of a record that are printed as two numbers and a year. A year with two digits counts only if the caller gives the century. */
+function numericDates(schema: TableSchema, raw: RawRecord, century: number | undefined): PrintedDate[] {
   return schema.columns.filter(column => column.type === 'date' || column.type === 'datetime').flatMap(column => {
     const text = raw.fields[column.name]?.find(item => item.value)?.value ?? '';
-    const match = /^\D*(\d{1,2})([/.-])(\d{1,2})\2(\d{4})(?!\d)/.exec(text);
-    return match ? [{ column: column.name, concept: conceptOf([column.name, ...(column.aliases ?? [])], 'date'), first: Number(match[1]), second: Number(match[3]), mark: match[2]!, text: match[0].replace(/^\D+/, '') }] : [];
+    const match = /^\D*(\d{1,2})([/.-])(\d{1,2})\2(\d{4}|\d{2})(?!\d)/.exec(text);
+    const short = match?.[4]!.length === 2;
+    if (!match || (short && (century === undefined || match[2] !== '/'))) return [];
+    const digits = match[0].replace(/^\D+/, ''), [first, second, last] = [Number(match[1]), Number(match[3]), Number(match[4])];
+    const full = short ? `${digits.slice(0, -2)}${century! + last}` : digits;
+    return [{ column: column.name, concept: conceptOf([column.name, ...(column.aliases ?? [])], 'date'), first, second, mark: match[2]!, text: full, short, yearFirst: short ? dayAt(`${century! + first}-${second}-${last}`) : null }];
   });
 }
-const isOpen = ({ first, second }: PrintedDate): boolean => first <= 12 && second <= 12 && first !== second;
-const dayOf = (date: PrintedDate, order: DateOrder): number | null => { try { return Date.parse(parseDate(date.text, { order })!) / 86_400_000; } catch { return null; } };
+const formOf = ({ mark, short }: PrintedDate): string => `${mark}${short ? 2 : 4}`;
+/** "14/08/26" can start with the year too, but "8/14/26" cannot. */
+const isOpen = ({ first, second, short }: PrintedDate): boolean => second <= 12 && (short || (first <= 12 && first !== second));
+const dayAt = (text: string, order?: DateOrder): number | null => { try { return Date.parse(parseDate(text, { order })!) / 86_400_000; } catch { return null; } };
+const dayOf = (date: PrintedDate, order: DateOrder): number | null => dayAt(date.text, order);
 
 /** The order in which the due date is not before the issue date, and fits the printed terms such as "Net 30". */
 function orderFromTerms(schema: TableSchema, raw: RawRecord, dates: PrintedDate[]): DateOrder | null {
@@ -27,6 +40,8 @@ function orderFromTerms(schema: TableSchema, raw: RawRecord, dates: PrintedDate[
   if (!issue || !due) return null;
   const between = ORDERS.map(order => { const [a, b] = [dayOf(issue, order), dayOf(due, order)]; return a === null || b === null ? null : b - a; });
   const terms = schema.columns.filter(column => /\bterms\b/.test(normalizeName(column.name))).map(column => /^\D*(\d{1,3})\D*$/.exec(raw.fields[column.name]?.find(item => item.value)?.value ?? '')?.[1]).find(Boolean);
+  const yearFirst = issue.yearFirst === null || due.yearFirst === null ? null : due.yearFirst - issue.yearFirst;
+  if (yearFirst !== null && (terms ? yearFirst === Number(terms) : yearFirst >= 0 && yearFirst <= 190)) return null;
   if (terms) {
     const fits = ORDERS.filter((_, index) => between[index] === Number(terms));
     return fits.length === 1 ? fits[0]! : null;
@@ -40,7 +55,7 @@ export interface Settled { raw: RawRecord; checked: CheckedRecord; lines?: Line[
 
 /** Countries that write "1.250,00" print the day first. The due date must not be before the issue date then. */
 function hasDayFirst(schema: TableSchema, { raw, lines = [] }: Settled, dates: PrintedDate[]): boolean {
-  if (decimalMark(lines) !== ',' || !lines.some(line => line.segments.some(({ text }) => amountsIn(text).some(({ number, money }) => money && /,\d{2}$/.test(number))))) return false;
+  if (dates.some(date => date.short) || decimalMark(lines) !== ',' || !lines.some(line => line.segments.some(({ text }) => amountsIn(text).some(({ number, money }) => money && /,\d{2}$/.test(number))))) return false;
   const [issue, due] = [dates.find(date => date.concept === 'issue' || date.concept === 'date'), dates.find(date => date.concept === 'due')].map(date => date && dayOf(date, 'DMY'));
   return issue === undefined || due === undefined || (issue !== null && due !== null && due >= issue);
 }
@@ -50,9 +65,9 @@ function hasDayFirst(schema: TableSchema, { raw, lines = [] }: Settled, dates: P
  * another document of the same vendor in this file, because a company prints its dates in one form. If they show nothing,
  * a decimal comma does.
  */
-export function dateOrders(schema: TableSchema, records: (Settled | null)[]): (DateOrder | null)[] {
+export function dateOrders(schema: TableSchema, records: (Settled | null)[], century?: number): (DateOrder | null)[] {
   const vendorColumn = schema.columns.find(column => conceptOf([column.name], 'party') === 'vendor')?.name;
-  const dates = records.map(record => record ? numericDates(schema, record.raw) : []);
+  const dates = records.map(record => record ? numericDates(schema, record.raw, century) : []);
   const vendors = records.map(record => { const name = vendorColumn && record?.checked.data[vendorColumn]; return typeof name === 'string' ? normalizeName(name) : null; });
   const own = records.map((record, index) => {
     const list = dates[index]!;
@@ -64,12 +79,12 @@ export function dateOrders(schema: TableSchema, records: (Settled | null)[]): (D
   const known = new Map<string, Set<string>>();
   own.forEach((order, index) => {
     if (!order || !vendors[index]) return;
-    for (const { mark } of dates[index]!) { const key = `${vendors[index]} ${mark}`; known.set(key, (known.get(key) ?? new Set()).add(order)); }
+    for (const date of dates[index]!) { const key = `${vendors[index]} ${formOf(date)}`; known.set(key, (known.get(key) ?? new Set()).add(order)); }
   });
   return records.map((record, index) => {
     const open = record ? dates[index]!.filter(date => isOpen(date) && !record.checked.data[date.column]) : [];
     if (!open.length || own[index] === 'both') return null;
-    const others = vendors[index] ? known.get(`${vendors[index]} ${open[0]!.mark}`) : undefined;
+    const others = vendors[index] ? known.get(`${vendors[index]} ${formOf(open[0]!)}`) : undefined;
     if (own[index]) return others && [...others].some(order => order !== own[index]) ? null : own[index] as DateOrder;
     return others ? others.size === 1 && !others.has('both') ? [...others][0] as DateOrder : null : hasDayFirst(schema, record!, dates[index]!) ? 'DMY' : null;
   });
@@ -108,6 +123,8 @@ export function clearTerms(schema: TableSchema, checked: CheckedRecord, lines: L
       continue;
     }
     const printed = lines.flatMap(line => line.segments).find(({ text }) => text.toLowerCase().includes(value.toLowerCase()))?.text ?? value;
+    // "Terms of payment: 28 days from invoice date." The period belongs to the sentence with the label.
+    if (checked.data[column.name] !== null && /\s\S*\p{L}{4}\.$/u.test(value) && printed.trim() !== value) checked.data[column.name] = value.slice(0, -1);
     if (LATE_CHARGE.test(printed) && !PAY_TIME.test(printed) && !/\bterms\b/i.test(printed)) { clear(); continue; }
     const [date, ...others] = datesIn(value);
     // "Please pay by: | March 31, 2026" stands in two cells, so it is not printed as one text.

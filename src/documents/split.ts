@@ -190,6 +190,18 @@ function sameContent(left: Content, right: Content): boolean | 'unsure' {
   return a[0]!.fromImage && b[0]!.fromImage && amounts(a) === amounts(b) && digits(a) === digits(b) && onlyMisread(a, b) ? true : 'unsure';
 }
 
+/** True for a page that comes again in its document. All digits of each line are the same, and only dirt or misread letters differ. */
+function isPageAgain(a: Segment, b: Segment): boolean {
+  if (a.image !== b.image || (a.position && b.position && a.position.n !== b.position.n)) return false;
+  const same = sameContent(contentOf(a.lines), contentOf(b.lines));
+  const digits = (lines: Line[]): string => lines.map(({ text }) => text.replace(/\D/g, '')).filter(Boolean).join(' ');
+  // "50 - Chair" for "50 | Chair".
+  const DASH = /\s[-−–—](?=\s+\p{L})/gu;
+  const withoutDashes = (lines: Line[]): Line[] => lines.map(line => ({ ...line, text: line.text.replace(DASH, ''), segments: line.segments.map(cell => ({ ...cell, text: cell.text.replace(DASH, '') })) }));
+  const credits = (lines: Line[]): number => lines.flatMap(({ segments }) => segments.flatMap(({ text }) => amountsIn(text).filter(({ negative }) => negative))).length;
+  return same === true || (same === 'unsure' && a.image && digits(a.lines) === digits(b.lines) && credits(withoutDashes(a.lines)) === credits(withoutDashes(b.lines)) && onlyMisread(withoutDashes(a.lines), withoutDashes(b.lines)));
+}
+
 const bareText = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 /** OCR reads dirt as a sign between two digits: "3,57%,00" for "3,575.00". */
 const DAMAGED = /\d[.,]?[%&*?!{}[\]|~^_=+<>@"\\]+[.,]?\d/;
@@ -260,8 +272,7 @@ export async function splitPages(pages: Page[], { provider, concurrency, signal,
   const answers = new Map<number, Answer['pages'][number]>();
   const failed: FailedPart[] = [];
   const errors: unknown[] = [];
-  await pool(windows, concurrency, async (window, position) => {
-    const before = windows[position - 1]?.at(-1);
+  const askFor = async (window: Page[], before: Page | undefined): Promise<Answer['pages']> => {
     const shown = before ? [before, ...window] : window;
     const images: Uint8Array[] = [];
     const parts = shown.map(page => {
@@ -271,16 +282,25 @@ export async function splitPages(pages: Page[], { provider, concurrency, signal,
       images.push(...page.images);
       return `${title}\n(The page is Image ${first}${page.images.length > 1 ? ` to Image ${images.length}` : ''}.)`;
     });
+    const { output, usage } = await ask<Answer>(provider, {
+      task: 'split', instructions: INSTRUCTIONS, input: `Return pages ${window.map(page => page.page).join(', ')}.\n\n${parts.join('\n\n')}`,
+      ...(images.length ? { images: images.map(data => ({ mediaType: 'image/png' as const, data })) } : {}), responseSchema: RESPONSE, signal
+    });
+    onUsage(usage);
+    return window.flatMap(page => { const found = output.pages.filter(item => item.page === page.page); return found.length === 1 && found[0]!.segments.length ? found : []; });
+  };
+  await pool(windows, concurrency, async (window, position) => {
+    const before = windows[position - 1]?.at(-1);
     try {
-      const { output, usage } = await ask<Answer>(provider, {
-        task: 'split', instructions: INSTRUCTIONS, input: `Return pages ${window.map(page => page.page).join(', ')}.\n\n${parts.join('\n\n')}`,
-        ...(images.length ? { images: images.map(data => ({ mediaType: 'image/png' as const, data })) } : {}), responseSchema: RESPONSE, signal
-      });
-      onUsage(usage);
-      for (const page of window) {
-        const found = output.pages.filter(item => item.page === page.page);
-        if (found.length === 1 && found[0]!.segments.length) answers.set(page.page, found[0]!);
-      }
+      const found = await askFor(window, before);
+      for (const item of found) answers.set(item.page, item);
+      // The model can give a page the answer for the page before it, and then all pages behind it are wrong too. A question about one page has no such mistake.
+      const wrong = window.findIndex((page, at) => { const own = found.find(item => item.page === page.page), last = window[at - 1] ?? before; return Boolean(own && last && isOfPageBefore(own, page, last)); });
+      if (wrong >= 0) await Promise.all(window.slice(wrong).map(async (page, at) => {
+        try { for (const item of await askFor([page], window[wrong + at - 1] ?? before)) answers.set(item.page, item); }
+        // The first answer stays, and the number on the page shows that it is wrong.
+        catch (error) { if (!(error instanceof AdapterError) || error.code === 'ABORTED') throw error; }
+      }));
     } catch (error) {
       if (!(error instanceof AdapterError) || error.code === 'ABORTED') throw error;
       errors.push(error);
@@ -290,6 +310,15 @@ export async function splitPages(pages: Page[], { provider, concurrency, signal,
   });
   await findPositions(pages, signal);
   return { ...remembering(() => join(pages, answers, failed)), failed: failed.sort((a, b) => a.pages[0]! - b.pages[0]!), errors };
+}
+
+/** True if the first words or the number in the answer for a scanned page are not on this page, but on the page before it. */
+function isOfPageBefore({ segments: [segment, more] }: Answer['pages'][number], page: Page, last: Page): boolean {
+  if (!segment || more || !page.images || page.lines.length < 3) return false;
+  const words = bareText(segment.first_text ?? ''), number = normal(segment.number ?? '');
+  const shows = (lines: Line[]): boolean => lines.some(({ text }) => { const own = bareText(text); return own.includes(words) || distance(own.slice(0, words.length), words, 9) * 4 <= words.length; });
+  const has = (lines: Line[]): boolean => lines.some(({ text }) => normal(text).includes(number));
+  return (words.length > 7 && !shows(page.lines) && shows(last.lines)) || (segment.role === 'start' && number.length > 4 && !has(page.lines) && has(last.lines));
 }
 
 /**
@@ -378,6 +407,13 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
     if (!before || !isSlipOf(before, segment)) return [...parts, segment];
     return [...parts.slice(0, -1), { ...before, lines: [...before.lines, ...segment.lines], position: before.position ?? segment.position }];
   }, []));
+  // "FARJ/20404" and "FARI/20404" beside many numbers such as "FAR/20397": OCR read a thin letter in front of the slash.
+  const fronts = new Map<string, number>(), frontOf = (number: string): string => /^\p{L}+(?=\/\d)/u.exec(number)?.[0] ?? '';
+  for (const { number } of [...segments.values()].flat()) if (number) fronts.set(frontOf(number), (fronts.get(frontOf(number)) ?? 0) + 1);
+  for (const segment of [...segments.values()].flat()) if (segment.image && segment.number) {
+    const front = frontOf(segment.number), short = front.slice(0, -1);
+    if (/[IJjl]$/.test(front) && (fronts.get(short) ?? 0) > (fronts.get(front) ?? 0)) segment.number = short + segment.number.slice(front.length);
+  }
   // The number of one document can be "I316869" on one scanned page and "1316869" on the next one.
   const written = new Map<string, string>();
   for (const { image, number } of [...segments.values()].flat()) if (image && number && !/\p{L}/u.test(written.get(shape(number)) ?? '')) written.set(shape(number), number);
@@ -466,6 +502,9 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       }
       if (segment.doubtful && before) flag(before, 'uncertain-boundary', `The place where the next document starts on page ${page.page} is not certain.`);
       const same = segment.number ? records.filter(record => record.number === segment.number) : [];
+      // A page of a longer document that was scanned or printed two times. A document of one page is compared with its values later.
+      const twin = same.filter(record => record.segments.length > 1).flatMap(record => record.segments).find(item => isPageAgain(item, segment));
+      if (twin) { uses.push({ page: page.page, role: 'duplicate', note: `The same page as page ${twin.page}.` }); continue; }
       const last = before?.segments.at(-1)?.position;
       const next = last?.of ? { n: last.n + 1, of: last.of } : null;
       if (!segment.position && segment.image && next && segment.lines.some(line => line.segments.some(({ text }) => isMisreadPage(text, next)))) segment.position = next;

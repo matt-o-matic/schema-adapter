@@ -308,9 +308,16 @@ function merged(schema: TableSchema, first: CheckedRecord, second: CheckedRecord
   }
   for (const { name } of schema.children ?? []) {
     const own = (path: string | null): boolean => path !== null && (path === name || path.startsWith(`${name}[`));
-    const from = second.review.filter(entry => own(entry.path)).length <= first.review.filter(entry => own(entry.path)).length ? second : first;
+    // The first check has its entry for a wrong sum at the subtotal or the total, and these come from the second one. An item that is left out must not be lost with it.
+    const entries = (checked: CheckedRecord): RecordReview[] => {
+      const list = checked.review.filter(entry => own(entry.path));
+      const wrong = checked.checks.find(({ ok, sum, equals, expected }) => ok === false && sum.some(part => part.replace(/^-/, '').startsWith(`${name}.`)) && !(typeof expected === 'number' && typeof out.data[equals] === 'number' && Math.abs(expected - (out.data[equals] as number)) < 0.055));
+      const isMarked = [...list, ...out.review].some(entry => entry.reason === 'total-mismatch');
+      return !wrong || isMarked ? list : [...list, { path: name, reason: 'total-mismatch', message: `${wrong.equals} is ${wrong.actual}, but ${wrong.sum.join(' + ')} is ${wrong.expected}.`, candidate: String(wrong.actual) }];
+    };
+    const [one, two] = [entries(first), entries(second)], from = two.length <= one.length ? second : first;
     out.children[name] = from.children[name]!;
-    out.review.push(...from.review.filter(entry => own(entry.path)));
+    out.review.push(...(from === second ? two : one));
     for (const [path, source] of Object.entries(from.sources)) if (own(path)) out.sources[path] = source;
   }
   return out;

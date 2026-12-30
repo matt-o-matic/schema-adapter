@@ -166,7 +166,7 @@ These functions also take `timeoutMs`, `maxMemoryMb` and `signal`, except `appro
 | `schema` | The parent table, with the line items in `children` |
 | `provider` | Required |
 | `sendDocument` | Must be `true`. The text and the page images go to the provider. |
-| `assume` | `dateOrder` (`MDY` or `DMY`), `century` (such as `2000`, for two-digit years) and `dollar` (the currency of `$`, such as `USD`). Without them, values that can have two meanings go to review. |
+| `assume` | `dateOrder` (`MDY` or `DMY`), `century` (such as `2000`, for two-digit years) and `dollar` (the currency of `$`, such as `USD`). Without them, values that can have two meanings go to review. Without `century`, each two-digit year goes to review. The dollar that a document names counts before `dollar`. |
 | `pages` | Reads only these pages |
 | `concurrency` | Provider calls at the same time. The default is 4. |
 | `onProgress` | Gets `{ stage: 'read' \| 'split' \| 'extract', done, total }` |
@@ -207,6 +207,7 @@ interface ModelProvider {
 ```
 
 A request has `task`, `instructions`, `input`, `images?` (`{ mediaType: 'image/png', data }[]`), `responseSchema` (JSON Schema) and `signal?`. `output` is the parsed JSON. The library validates it.
+The tasks for documents are `split` (where each record starts), `extract` (the values), `look` (a closer look at a value that did not pass) and `label` (the meaning of a label that the library does not know). The last two cause calls only if they are needed.
 The library does not retry. Put retries, logs and spending limits in your provider.
 
 ### `openai({ apiKey, model?, baseUrl?, timeoutMs?, reasoningEffort?, fetch? })`

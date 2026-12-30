@@ -11,7 +11,23 @@ const PAGE_NUMBER = /^\W*page\W*\d+\s*(?:of|\/)\s*\d+\W*$|^\W*\d{1,3}\s+of\s+\d{
 const MISREAD_PAGE_NUMBER = /^\W*(?:page\W*)?[\dlI|]{1,3}\s*[o0]\s?f\s*[\dlI|]{1,3}\W*$/i;
 const isPageNumber = ({ text, fromImage }: Line): boolean => PAGE_NUMBER.test(text) || Boolean(fromImage && MISREAD_PAGE_NUMBER.test(text));
 /** Leaves out the lines that hold only a page number, such as "Page 1 of 2", and the column of row numbers. A quantity and its unit get their own cells. */
-export const tidyLines = (lines: Line[]): Line[] => withBoxes(withValuesApart(withoutRowNumbers(withNamesOfItemsApart(withAmountsApart(withUnitsApart(withHeadersApart(withOneSign(withoutRates(withNamesApart(withSumsApart(withUsualSigns(withRowsJoined(withLabelsOfLetters(withSeparators(withoutSpots(withLettersOfSigns(lines.filter(line => !isPageNumber(line)))))))))))))))))));
+export const tidyLines = (lines: Line[]): Line[] => withBoxes(withValuesApart(withoutRowNumbers(withNamesOfItemsApart(withAmountsApart(withUnitsApart(withHeadersApart(withOneSign(withoutRates(withNamesApart(withSumsApart(withUsualSigns(withRowsJoined(withLabelsOfLetters(withSeparators(withoutSpots(withLettersOfSigns(withColons(lines.filter(line => line.segments.length && !isPageNumber(line))))))))))))))))))));
+
+/** ": NET 20 DAYS" above "1 5727-22" and "© 41625-T": OCR read the colon in front of a value as another sign. The other values of the column show it. */
+function withColons(lines: Line[]): Line[] {
+  const COLON = /^:\s+\S/, MISREAD = /^\s*[1©¢®|!.;]\s+(?=\S*\d)/;
+  if (!lines.some(({ fromImage, segments }) => fromImage && segments.some(({ text }) => COLON.test(text)))) return lines;
+  return lines.map((line, index) => {
+    if (!line.fromImage || !line.segments.some(({ text }) => MISREAD.test(text))) return line;
+    const near = lines.slice(Math.max(0, index - 6), index + 7).filter(other => other !== line && other.page === line.page);
+    const segments = line.segments.map((cell, at) => {
+      if (!at || !MISREAD.test(cell.text)) return cell;
+      const inColumn = (rows: Line[], pattern: RegExp): number => rows.flatMap(other => other.segments.filter(({ text, x0 }) => Math.abs(x0 - cell.x0) < 8 && pattern.test(text))).length;
+      return inColumn(near, COLON) > 1 && inColumn([lines[index - 1], lines[index + 1]].filter(other => other?.page === line.page) as Line[], /^(?:[^\p{L}\p{N}]|1)\s+\S/u) ? { ...cell, text: cell.text.replace(MISREAD, ': ') } : cell;
+    });
+    return { ...line, segments, text: segments.map(({ text }) => text).join('  ') };
+  });
+}
 
 /**
  * "fis Price each" above "10 | 73.75": OCR lost the name of the first column and joined it with the next name. Two numbers in each of the

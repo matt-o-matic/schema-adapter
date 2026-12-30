@@ -14,7 +14,7 @@ import { amountsIn, conceptOf, readAmounts } from './labels.js';
 import { readPages, type Line, type Page } from './pages.js';
 import { isPlace } from './parties.js';
 import { withChargeRows } from './repair.js';
-import { lookAgain, useUsualSpelling, type Reading } from './second-look.js';
+import { lookAgain, useOwnNumbers, useUsualSpelling, type Reading } from './second-look.js';
 import { clearTerms, dateOrders } from './settle.js';
 import { hasOtherDigit } from './lookalike.js';
 import { areScansOfOne, withNumber, pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
@@ -227,7 +227,11 @@ function isOnlyPage({ segments }: FoundRecord, { checked }: Reading): boolean {
 
 /** A second look can correct the number of a document. It can then be the number of another document in the file. */
 function useCorrectedNumbers(records: FoundRecord[], found: (Reading | null)[]): void {
+  const before = records.map(({ number }) => number);
   const changed = found.flatMap((item, index) => { if (!item?.number || item.number === records[index]!.number) return []; records[index]!.number = item.number; return [records[index]!]; });
+  // The document that has its number alone again needs no person.
+  const free = (number: string | null): boolean => number !== null && records.filter(record => record.number === number).length < 2;
+  if (changed.length) records.forEach((record, index) => { if (free(before[index]!) && free(record.number)) record.flags = record.flags.filter(({ reason, message }) => reason !== 'same-number' || !message.endsWith(` the number ${before[index]}.`)); });
   for (const record of changed) {
     const same = records.filter(item => item.number === record.number);
     if (same.length > 1) for (const { flags } of same) if (!flags.some(flag => flag.reason === 'same-number')) flags.push({ path: null, reason: 'same-number', message: `Two different documents in the file have the number ${record.number}.` });
@@ -346,6 +350,7 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
   if (errors.length && !found.some(Boolean)) throw errors[0];
 
   useUsualSpelling(schema, found, assume);
+  useOwnNumbers(schema, found, assume);
   await lookAgain(schema, found, byNumber, assume, signal);
   // A photo of a receipt needs more than one reading of the model. An invoice for a customer gets a closer look at single values.
   // The second page of a document whose first page is missing is no receipt, and another reading cannot complete it.
@@ -354,7 +359,7 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
   for (const index of absorbed) found[index] = null;
   await confirmValues(schema, found.map(item => item && settled.has(item) ? null : item), byNumber, assume, { provider, concurrency, signal, onUsage: count });
   // Other documents of the same vendor can show the order of the day and the month.
-  if (!assume.dateOrder) dateOrders(schema, found).forEach((dateOrder, index) => { if (dateOrder) found[index]!.checked = found[index]!.check({ ...assume, dateOrder }, found[index]!.lines, found[index]!.raw, found[index]!.number); });
+  if (!assume.dateOrder) dateOrders(schema, found, assume.century).forEach((dateOrder, index) => { if (dateOrder) found[index]!.checked = found[index]!.check({ ...assume, dateOrder }, found[index]!.lines, found[index]!.raw, found[index]!.number); });
   useCorrectedNumbers(split.records, found);
   const copies = dropCopies(split.records, found);
   sameNumbers(schema, split.records, found);

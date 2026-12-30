@@ -123,7 +123,7 @@ These cases also go to `review`:
 
 - a required field that is missing;
 - a day and month in either order, unless another date in the document settles it or the caller sets `assume.dateOrder`;
-- a two-digit year, unless the caller sets both `assume.dateOrder` and `assume.century` (for example `2000`);
+- a two-digit year, unless the caller sets `assume.century` (for example `2000`), and the order of the date is known. `assume.dateOrder` or another date can show the order. "8/17/25" shows it, but "14/08/26" does not, because it can start with the year;
 - a number such as `1.234` that can be a thousand or a decimal, unless other amounts in the document settle it;
 - `$` in a currency field, unless the caller sets `assume.dollar`;
 - a label that names a different field, for example `Subtotal` for `total`. The label can be on the line, on the line above, or in the column header;
@@ -146,7 +146,7 @@ If OCR is not installed or cannot read a line, the values from that image all go
 
 One reading of a picture is not enough. OCR misses many words of a phone photo, and a model can misread a letter without a sign of doubt. So a value from a picture gets more evidence, and a value without evidence goes to a person.
 
-- **Before OCR**, `scan-image.ts` takes out dark bands, punch holes and ruled lines, and enlarges small text.
+- **Before OCR**, `scan-image.ts` takes out dark bands, punch holes, ruled lines, streaks and shadows, and enlarges small text.
 - **A misread word is corrected** only if something else proves it: the sums of the document, the form of the number, or the same value in another place (`repair.ts`, `second-look.ts`).
 - **A scanned invoice** gets a second question about each value that did not pass. The question does not show the first answer. If both answers agree, the known label or the correct word takes the place of the misread one, and all checks run again (`confirm.ts`).
 - **A receipt** is read again as a complete picture, if OCR and the sums do not prove the first reading. The model copies every line and answers the fields from these lines. A third reading looks at single fields (`transcript.ts`, `agreement.ts`).
@@ -161,6 +161,7 @@ One file returns a list of records. Finding the boundaries is a separate stage, 
    The hidden text of a scanned page is not used. OCR reads the page again.
 2. **Split.** The model sees windows of a few pages, with the page before as context. For each page it returns segments: first line, role (`start`, `continues`, `blank`, `cover`, `terms`, `other`), and the document number as printed with its line.
    A page can hold several segments, so a record can start halfway down a page.
+   If the answer for a page fits the page before it, the model has moved its answers by one page. Then each page from there on gets its own request.
 3. **Join in code.** A segment continues the record before it only if the evidence agrees. Evidence is the document number, "page 2 of 3", and the role. When they disagree, code separates the records and marks both boundaries for review.
    - A `continues` segment needs positive evidence: the same number, the next "page n of m", or no total yet in the record before it. Without evidence the boundary goes to review.
    - A `continues` segment, or a page that fills a "page n of m" gap, joins the record with the same number even if it is not next to it, with `page-out-of-order`.

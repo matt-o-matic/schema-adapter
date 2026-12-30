@@ -41,7 +41,7 @@ const ADDRESS = [
   /^\W*\p{L}{3,}(?:gate|gatan|straat|strasse|straße|laan|weg|vej|vägen|veien)\s?\d+\s?\p{L}?\W*$/iu, /^\W*(?:rua|av\.?|avenida|rue|calle|via|viale|corso|largo|praça|plaça|piazza|estrada|strada)\s+\p{L}.*\d/iu, /,\s*\d{5}\s+\p{L}{3}/u,
   // "No. 76, Jalan Besar" and "Unit G-5B, Ground Floor". "No. 1 Noodle House" is a name.
   new RegExp(`^\\W*(?:lot|no|unit|level|suite|ste|floor|block|blk|p\\.?\\s?o\\.?\\s*box)(?!\\p{L})[\\s.:#-]*(?:p\\.?t\\.?\\s*)?[a-z]{0,2}-?\\d[\\p{L}\\d/-]*(?:\\W*$|\\s*,|.*(?<!\\p{L})(?:${STREET})(?!\\p{L}))`, 'iu'),
-  /^\W*(?:\d+\s*-\s*)?(?:jalan|jln|lorong|rue|calle|avenida|taman|tmn)\s/i,
+  /^\W*(?:\d+\s*-\s*)?(?:jalan|jln|lorong|rue|calle|avenida|taman|tmn)\s/i, /^\W*(?:route|chemin|impasse|boulevard|quai|all[ée]e)\s+(?:d[eu]s?|la|les?|d['’])\s?(?:l['’])?\p{L}{3}/iu,
   // "Hwy 12", "10115 Berlin", "Leeds LS1 4DY", "Ottawa K1A 0B1", "Poway, CA 92064" and "Springfield, IL".
   /^\W*(?:hwy|highway)\s?\d{1,4}\W*$/i, /^\W*\d{5}\s+\p{L}/u, /(?<![\p{L}\d])(?:[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2}|[A-Z]\d[A-Z]\s\d[A-Z]\d)\W*$/u, new RegExp(`(?<!\\p{L})(?:${STATES})[\\s,.]*\\d{5}(?:-\\d{4})?\\W*$`), new RegExp(`^[\\p{L}. ]+,\\s*(?:${STATES})\\W*$`, 'u')
 ];

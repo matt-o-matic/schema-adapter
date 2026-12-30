@@ -46,7 +46,7 @@ export function withoutRules(pixels: Uint8Array, width: number, height: number):
 
 /**
  * Paints punch holes white. OCR reads a hole as "@" or "on", and it can misread the words beside it. A hole is a filled round spot
- * near the edge of the page. It is larger than a dot, and letters are not filled.
+ * near the edge of the page. It is larger than a dot. A bold "B" or "a" of a logo is as dark, but it has white parts inside or no round edge.
  */
 export function withoutHoles(pixels: Uint8Array, width: number, height: number): Uint8Array {
   const out = Uint8Array.from(pixels);
@@ -71,6 +71,12 @@ export function withoutHoles(pixels: Uint8Array, width: number, height: number):
     }
     const [w, h] = [x1 - x0 + 1, y1 - y0 + 1];
     if (Math.min(w, h) < least || Math.max(w, h) > most || Math.max(w, h) > Math.min(w, h) * 1.3 || count < w * h * 0.7 || count > w * h * 0.9) continue;
+    let inside = 0, filled = 0, corners = 0;
+    for (let row = y0; row <= y1; row++) for (let column = x0; column <= x1; column++) {
+      const far = ((column - (x0 + x1) / 2) / (w / 2)) ** 2 + ((row - (y0 + y1) / 2) / (h / 2)) ** 2, isDark = pixels[row * width + column]! < DARK;
+      if (far < 0.7) { inside += 1; if (isDark) filled += 1; } else if (far > 1.45 && isDark) corners += 1;
+    }
+    if (filled < inside * 0.97 || corners > w * h * 0.02) continue;
     for (let row = Math.max(0, y0 - 3); row <= Math.min(height - 1, y1 + 3); row++) out.fill(255, row * width + Math.max(0, x0 - 3), row * width + Math.min(width, x1 + 4));
   }
   return out;
@@ -240,7 +246,7 @@ export function withoutDarkBands(pixels: Uint8Array, width: number, height: numb
     let bottom = y;
     while (isDark(x, bottom + 1)) bottom += 1;
     const size = bottom - y + 1;
-    if (size < SOLID || size > h / 12 || !Array.from({ length: SOLID }, (_, step) => step).every(step => { for (let row = y + 1; row < bottom; row++) if (!isDark(x + step, row)) return false; return true; })) continue;
+    if (size < SOLID || size > h / 7 || !Array.from({ length: SOLID }, (_, step) => step).every(step => { for (let row = y + 1; row < bottom; row++) if (!isDark(x + step, row)) return false; return true; })) continue;
     // Letters do not touch the edges of the band.
     const edges = new Map<number, [number, number]>([[x, [y, bottom]]]);
     for (const step of [1, -1]) {
@@ -255,6 +261,9 @@ export function withoutDarkBands(pixels: Uint8Array, width: number, height: numb
     }
     for (const [at, [top, low]] of edges) for (let row = top; row <= low; row++) seen[row * w + at] = 1;
     if (edges.size < w / 10) continue;
+    // The space between two lines of letters on a high band is no band: letters stand above and below it, and not the paper.
+    const beside = [...edges].flatMap(([at, [top, low]]) => [[at, top - 2], [at, low + 2]] as const).filter(([, row]) => row >= 0 && row < h);
+    if (beside.filter(([at, row]) => pixels[(row * CELL + 1) * width + at * CELL + 1]! > most).length < beside.length * 0.7) continue;
     const inside: number[] = [], border: number[] = [], halo: number[] = [];
     const add = (list: number[], at: number, row: number): void => {
       if (at >= 0 && at < w && row >= 0 && row < h) for (let line = 0; line < CELL; line++) for (let near = 0; near < CELL; near++) list.push((row * CELL + line) * width + at * CELL + near);
@@ -271,6 +280,11 @@ export function withoutDarkBands(pixels: Uint8Array, width: number, height: numb
     for (const place of border) out[place] = 255;
     // The edge of a band is not sharp on a scan.
     for (const place of halo) if (pixels[place]! > paper / 2) out[place] = 255;
+    // The edge of a sloped band leaves short dark lines there. A line that ends before the next cell belongs to the band.
+    for (const [at, [top, low]] of edges) for (const [row, far] of [[top - 2, 0], [low + 2, CELL - 1]] as const) if (row >= 0 && row < h) for (let near = 0; near < CELL; near++) {
+      const place = (line: number): number => (row * CELL + line) * width + at * CELL + near;
+      if (pixels[place(far)]! > most) for (let line = 0; line < CELL; line++) out[place(line)] = 255;
+    }
   }
   return out ?? pixels;
 }

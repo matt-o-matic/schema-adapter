@@ -8,7 +8,7 @@ import { amountsIn, conceptOf, labelIn, readAmounts } from './labels.js';
 import { foldLine, type Line, type Page } from './pages.js';
 import { joinReadings, lettersIn, rowsOf, visualLines, wantedWords, withParts, type AloneReading, type JoinedLine } from './reading.js';
 import { partsOfImage } from './scan-image.js';
-import { looksSame, withLetters } from './lookalike.js';
+import { distance, looksSame, withLetters } from './lookalike.js';
 import { compact, formOf, repairLines, type Known } from './repair.js';
 import { pageText, type FoundRecord } from './split.js';
 import { tidyLines } from './tidy.js';
@@ -66,15 +66,67 @@ export function useUsualSpelling(schema: TableSchema, found: (Reading | null)[],
   const bare = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
   for (const { name } of partiesOf(schema)) {
     const read = found.flatMap(item => { const value = item?.raw.fields[name]?.[0]?.value?.trim(); return item && value ? [{ item, value }] : []; });
+    // A name that is right on one page helps to read the others, so there are two rounds.
+    for (const _ of [1, 2]) for (const own of read) {
+      const printed = printedName(own.value, own.item.lines, text => read.filter(other => other !== own && other.value === text).length);
+      if (printed !== null && setName(own.item, name, printed, assume)) own.value = printed;
+    }
     const spellings = new Map<string, Map<string, number>>();
     for (const { value } of read) { const own = spellings.get(bare(value)) ?? new Map<string, number>(); own.set(value, (own.get(value) ?? 0) + 1); spellings.set(bare(value), own); }
     for (const { item, value } of read) {
       const [[usual, count], [, next = 0] = []] = [...spellings.get(bare(value))!].sort((a, b) => b[1] - a[1]) as [[string, number], [string, number]?];
       if (value === usual || count < 3 || next * 3 > count || value.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '') !== usual.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '') || !item.lines.some(line => line.fromImage && line.segments.some(({ text }) => text.includes(usual) && !text.includes(value)))) continue;
-      const raw = { ...item.raw, fields: { ...item.raw.fields, [name]: item.raw.fields[name]!.map((entry, at) => at ? entry : { ...entry, value: usual }) } };
-      const checked = item.check(assume, item.lines, raw, item.number);
-      if (checked.review.length <= item.checked.review.length) Object.assign(item, { raw, checked });
+      setName(item, name, usual, assume);
     }
+  }
+}
+
+/** Gives a party another spelling, unless more values need a review then. */
+function setName(item: Reading, name: string, value: string, assume: Assume): boolean {
+  const raw = { ...item.raw, fields: { ...item.raw.fields, [name]: item.raw.fields[name]!.map((entry, at) => at ? entry : { ...entry, value }) } };
+  const checked = item.check(assume, item.lines, raw, item.number);
+  if (checked.review.length > item.checked.review.length) return false;
+  Object.assign(item, { raw, checked });
+  return true;
+}
+
+/** Short words that begin with a small letter. They are no pieces of a word. */
+const SMALL_WORDS = /^(?:an?|and|as|at|by|d[aeiou]|das|de[lnrs]|di[ae]|do|dos|du|e|el|en|et|for|i|il|in|la|las|le|les|los|lo|no|o|of|on|or|sur|the|to|u|und|v[ao]n|y|zu[mr]?)$/i;
+
+/**
+ * The name of a party as the scan shows it, if the model wrote it in another way. Widely spaced letters give "Atelier Beaum ar ais"
+ * for the printed "Atelier Beaumarais". Null if the answer can be right, because OCR can lose a space too.
+ */
+function printedName(value: string, lines: Line[], others: (text: string) => number): string | null {
+  const squeezed = (text: string): string => text.replace(/\s+(?=\p{Ll})/gu, '');
+  const pieces = value.split(/\s+/).slice(1).filter(word => /^\p{Ll}+$/u.test(word) && !SMALL_WORDS.test(word));
+  for (const line of lines) if (line.fromImage) for (const { text } of line.segments) {
+    const printed = text.trim();
+    if (printed === value || printed.length > 80) continue;
+    if (pieces.length && printed.length < value.length && squeezed(printed) === squeezed(value) && (pieces.some(word => word.length < 3) || others(printed))) return printed;
+    // One or two other letters, such as Cyrillic ones that look the same, or a lost letter. The name on the page is the one of other documents.
+    if (value.length > 9 && others(printed) > 1 && !others(value) && distance(value, printed, 2) <= 2 && !/\d/.test(value + printed)) return printed;
+  }
+  return null;
+}
+
+/**
+ * The model can take the number of the page before when it separates the documents. If a document of one page shows its own number, and the
+ * other number is not on it but on the document beside it, the printed number is the right one.
+ */
+export function useOwnNumbers(schema: TableSchema, found: (Reading | null)[], assume: Assume): void {
+  const numbered = numberedOf(schema);
+  const showsNumber = (item: Reading | null | undefined, number: string): boolean => Boolean(item?.lines.some(({ text }) => compact(text).includes(compact(number))));
+  const wrong = found.flatMap((item, index) => {
+    const [segment, more] = item?.record.segments ?? [], entry = item?.checked.review.find(({ reason }) => reason === 'number-differs');
+    const given = item?.record.number, own = entry?.candidate, last = segment?.position;
+    if (!item || !given || !own || more || segment!.role !== 'start' || (last && (last.n > 1 || (last.of ?? 1) > 1)) || !numbered.some(({ name }) => name === entry!.path)) return [];
+    return !showsNumber(item, given) && [found[index - 1], found[index + 1]].some(other => showsNumber(other, given)) ? [{ item, number: own }] : [];
+  });
+  for (const { item, number } of wrong) {
+    if (found.some(other => other !== item && other && !wrong.some(entry => entry.item === other) && compact(other.record.number ?? '') === compact(number))) continue;
+    const checked = item.check(assume, item.lines, item.raw, number);
+    if (checked.review.length < item.checked.review.length) Object.assign(item, { number, checked });
   }
 }
 

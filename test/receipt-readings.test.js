@@ -12,6 +12,7 @@ const columns = [
   { name: 'tax', type: 'number' }, { name: 'total', type: 'number', required: true }
 ];
 const schema = { name: 'receipts', columns };
+const withItems = { ...schema, children: [{ name: 'lines', columns: [{ name: 'description', type: 'string' }, { name: 'amount', type: 'number' }] }] };
 
 const PAPER = 'Alder Kitchen\n12 Mill Road\n03/14/2026 18:20\nSoup | 8.00\nBread | 7.00\nSubtotal | 15.00\nTax | 1.05\nTotal | 16.05\nThank you';
 const VALUES = { vendor: 'Alder Kitchen', issue_date: '03/14/2026', subtotal: '15.00', tax: '1.05', total: '16.05' };
@@ -21,7 +22,7 @@ const linesOf = text => text.split('\n').map((line, index) => {
   return { id: index + 1, page: 1, segments, text: segments.map(item => item.text).join('  '), fromImage: true };
 });
 /** Runs one picture. `ocr` is the text of OCR. `first` to `third` change the answers of the readings, and `copy` is the text that the second one copies. */
-async function read({ png = SMALL, ocr = PAPER, copy = PAPER, first = {}, second = {}, third = {}, names = [], receipts = 1, split = [{ role: 'start', first_line: null, first_text: null, number: null, side_by_side: false }] } = {}) {
+async function read({ png = SMALL, ocr = PAPER, copy = PAPER, first = {}, second = {}, third = {}, names = [], receipts = 1, items, split = [{ role: 'start', first_line: null, first_text: null, number: null, side_by_side: false }] } = {}) {
   const calls = [];
   const provider = { name: 'fake', async complete({ task, images, input, responseSchema }) {
     const { properties } = responseSchema, kind = task !== 'extract' ? task : properties.lines ? 'second' : !properties.fields ? 'first' : 'third';
@@ -31,12 +32,12 @@ async function read({ png = SMALL, ocr = PAPER, copy = PAPER, first = {}, second
     const change = { first, second, third }[kind], single = kind === 'third';
     if (change instanceof Error) throw change;
     const values = { ...VALUES, ...change };
-    if (kind === 'first') return { output: Object.fromEntries(Object.entries(properties).map(([name, part]) => [name, { ...Object.fromEntries(Object.keys(part.properties).map(key => [key, null])), value: values[name] }])) };
+    if (kind === 'first') return { output: Object.fromEntries(Object.entries(properties).map(([name, part]) => [name, part.type === 'array' ? items : { ...Object.fromEntries(Object.keys(part.properties).map(key => [key, null])), value: values[name] }])) };
     const asked = JSON.parse(input.split('\n').find(line => line.startsWith('Fields: ')).slice(8));
     const fields = Object.fromEntries(asked.map(({ key, name }) => [key, single ? { line: values[name], value: values[name] } : values[name]]));
     return { output: single ? { names, fields } : { lines: copy.split('\n').map(line => ({ cells: line.split('|').map(cell => cell.trim()) })), receipts, names, fields } };
   } };
-  const result = await extractPages([{ page: 1, lines: linesOf(ocr), images: [png] }], { schema, provider, assume: { dateOrder: 'MDY', century: 2000, dollar: 'USD' }, concurrency: 1 });
+  const result = await extractPages([{ page: 1, lines: linesOf(ocr), images: [png] }], { schema: items ? withItems : schema, provider, assume: { dateOrder: 'MDY', century: 2000, dollar: 'USD' }, concurrency: 1 });
   const [record] = result.records;
   return { records: result.records, data: record.data, open: [...new Set(record.review.map(({ path }) => path))].sort(), review: record.review, calls: calls.map(({ kind }) => kind), requests: calls };
 }
@@ -235,4 +236,13 @@ test('two halves of one receipt become one record, and two receipts stay two', a
 test('the values stay in the review if the second reading fails', async () => {
   const { data, open } = await read({ ocr: without('03/14'), second: new Error('busy') });
   assert.deepEqual([data.total, open.includes('issue_date')], [16.05, true]);
+});
+
+test('an item that the first reading left out goes to a person', async () => {
+  const all = [{ description: 'Soup', amount: '8.00' }, { description: 'Bread', amount: '7.00' }];
+  // OCR misread the amount of the last item, so only the sums and the second reading can show that it is missing.
+  const ocr = without('Bread').replace('~ . =', 'Bread | 7215');
+  assert.deepEqual((await read({ ocr, items: all })).open, []);
+  assert.deepEqual((await read({ ocr, items: all.slice(0, 1) })).open, ['lines']);
+  assert.deepEqual((await read({ items: all.slice(0, 1) })).open, ['lines']);
 });
