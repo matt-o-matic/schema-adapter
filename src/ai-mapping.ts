@@ -349,6 +349,43 @@ function compareAmounts(schema: TableSchema, table: Table, profiles: ColumnProfi
   }
 }
 
+const COUNT_NAME = /\b(?:counts?|counted|qty|quantit(?:y|ies)|number of|pieces|pcs|copies|stock|on hand|in stock)\b/;
+const SUM_NAME = /^(?:(?:grand|sub) ?)?totals?$/;
+const FEW = 12;
+
+/** A count of things is no amount of money. "Total" is a count if it holds small whole numbers without a currency. */
+function checkCounts(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  for (const column of schema.columns) {
+    const field = fields[column.name]!;
+    if ((field.op !== 'number' && field.op !== 'integer') || !('source' in field) || column.required) continue;
+    const label = normalizeName(field.source), profile = profiles.find(item => item.label === field.source);
+    const told = normalizeName(`${column.name} ${column.description ?? ''}`);
+    if (!profile?.filled || !PRICE.test(told) || COUNT_NAME.test(normalizeName(column.name)) || PRICE.test(label) || profile.currencies.length || profile.product || profile.shares.integer < 1) continue;
+    const few = profile.maxLength <= 3 && profile.values.filter(value => Math.abs(Number(value)) <= FEW).length * 2 > profile.values.length;
+    if (!COUNT_NAME.test(label) && !(SUM_NAME.test(label) && few)) continue;
+    fields[column.name] = { op: 'skip', confidence: 0, status: 'review', why: `The column "${field.source}" holds whole numbers without a currency, so it looks like a count and not like an amount of money.` };
+  }
+}
+
+const GROUP_NAME = /\b(?:categor(?:y|ies)|groups?|class|kind|type|family)\b/;
+
+/** "Department | Equipment class | Count": if only the group says what the item of a row is, it is the name of the item. */
+function nameFromGroup(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  const isItem = ({ name }: SchemaColumn): boolean => describes(name) || PART_NAME.test(normalizeName(name));
+  const target = schema.columns.find(column => column.type === 'string' && !column.values && isItem(column));
+  if (!target || schema.columns.some(column => fields[column.name]!.op !== 'skip' && column.type === 'string' && (isItem(column) || isCode(column)))) return;
+  for (const column of schema.columns) {
+    const field = fields[column.name]!;
+    if (column.required || column.type !== 'string' || field.op !== 'text' || !GROUP_NAME.test(normalizeName(`${column.name} ${column.description ?? ''}`))) continue;
+    const { source } = field, profile = profiles.find(item => item.label === source);
+    // A list of categories has the same name as the target. A section title is a group and never the item.
+    if (!profile || profile.distinct < 2 || source === table.sectionColumn || [column.name, ...(column.aliases ?? [])].some(name => similarity(name, source) >= 0.95)) continue;
+    fields[target.name] = applyColumnFacts({ ...operationFor(target, source), confidence: 0.6, why: `Only the column "${source}" says what the item of a row is, so it is the name.` }, target, table, profiles);
+    fields[column.name] = { op: 'skip', confidence: 0, status: 'review', why: `The column "${source}" is the only one that says what the item is, so it is used for the target "${target.name}".` };
+    return;
+  }
+}
+
 /** The model's answer as fields. One bad answer does not lose the others. */
 function fieldsOf(entries: Entry[], schema: TableSchema, table: Table, profiles: ColumnProfile[]): Mapping['fields'] {
   const labels = new Map(profiles.map((profile, index) => [`c${index + 1}`, profile.label]));
@@ -430,6 +467,8 @@ export async function suggestByModel(schema: TableSchema, table: Table, profiles
   checkLooks(schema, table, profiles, fields);
   fillRequired(schema, table, profiles, fields);
   compareAmounts(schema, table, profiles, fields);
+  checkCounts(schema, table, profiles, fields);
+  nameFromGroup(schema, table, profiles, fields);
   limitShared(schema, profiles, fields);
   compareNames(schema, table, profiles, fields);
   joinUnits(schema, profiles, fields);

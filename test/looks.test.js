@@ -141,8 +141,9 @@ test('a column with errors of the spreadsheet program does not stop each row', a
     assert.match(fields.unit_price.why, /6 of 8 cells/);
   }
   // A few errors are a problem of their rows only.
-  const few = await suggestMapping({ schema: parts, table: await csv(text(4)) });
-  assert.equal(few.fields.unit_price.source, 'Unit price');
+  const few = await suggestMapping({ schema: parts, table: await csv(text(3)) });
+  assert.deepEqual([few.fields.unit_price.source, few.fields.unit_price.status], ['Unit price', 'review']);
+  assert.match(few.fields.unit_price.why, /3 of 8 cells in the column "Unit price" cannot be read as a number/);
 });
 
 test('package codes are no part number, and the package gets them', async () => {

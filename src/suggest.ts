@@ -1,8 +1,8 @@
 // Suggests a mapping without a model. It matches names and then checks them against the data.
 import { describes, nameSimilarity, normalizeName, PART_NAME, parseName, sameRole, similarity, type Name } from './names.js';
-import { isBlank, toText } from './ops.js';
+import { coerce, ConversionError, isBlank, runOperation, toText } from './ops.js';
 import { profileTable, type ColumnProfile } from './profile.js';
-import type { Cell, Mapping, NamePart, NumberFormat, SchemaColumn, SuggestedField, Table, TableSchema } from './types.js';
+import type { Cell, Mapping, NamePart, NumberFormat, OutputValue, SchemaColumn, SuggestedField, Table, TableSchema } from './types.js';
 
 export const REVIEW_BELOW = 0.85;
 const MATCH_ABOVE = 0.55;
@@ -126,7 +126,17 @@ function sameGroup(table: Table, profile: ColumnProfile, profiles: ColumnProfile
   }
   return null;
 }
-const PRICE_LABEL = /\b(?:price|cost|amount|msrp|rrp)\b/;
+const PRICE_LABEL = /\b(?:prices?|costs?|amounts?|msrp|rrp)\b/;
+
+/** "Price 4 in", "Price 1 gal" and "Price 100+" are prices of one product. Gives the other columns of this kind. */
+function pricesBySize(profile: ColumnProfile, profiles: ColumnProfile[]): string[] {
+  const partsOf = (label: string): [string, string] | null => {
+    const found = PRICE_LABEL.exec(label.toLowerCase()), rest = found ? label.slice(found.index + found[0].length) : '';
+    return found && /\d/.test(rest) ? [label.slice(0, found.index).toLowerCase() + found[0], rest] : null;
+  };
+  const own = partsOf(baseLabel(profile.label));
+  return own ? profiles.filter(item => item !== profile && item.shares.number >= 0.6 && partsOf(baseLabel(item.label))?.[0] === own[0]).map(item => item.label) : [];
+}
 
 const UNIT_LABEL = /^(?:Column \d+|(?:units?|uom|um|measures?|units? of (?:measure|size))(?: \(\d+\))?)$/i;
 
@@ -152,6 +162,56 @@ const PICTURE_LINK = /\.(?:jpe?g|png|gif|webp|svg|bmp|avif|tiff?)\b|\b(?:images?
 const NUMBERED = /^Column \d+$/;
 const SIGN = /^\s*(?:x|[^\p{L}\p{N}\s]{1,3})\s*$/iu;
 
+interface Losses { filled: number; failed: number }
+const LOSSES = new WeakMap<Table, Map<string, Losses>>();
+
+/** Runs the real conversion of a field over all rows: how many cells have a value, and how many of them stop their row. */
+function lossesOf(table: Table, field: SuggestedField, column: SchemaColumn): Losses {
+  const { confidence: _, status: __, why: ___, ...choice } = field;
+  const key = JSON.stringify([choice, column.type, column.values, column.maxLength]);
+  const known = LOSSES.get(table) ?? new Map<string, Losses>();
+  LOSSES.set(table, known);
+  const before = known.get(key);
+  if (before) return before;
+  const sources = 'sources' in field ? field.sources : 'source' in field ? [field.source] : [];
+  const at = sources.map(source => table.columns.indexOf(source));
+  // A blank part of a sum has a note of its own, because a person can turn on blankAsZero.
+  const tested: SuggestedField = field.op === 'sum' ? { ...field, blankAsZero: true } : field;
+  const fails = (cells: Cell[]): boolean => {
+    try {
+      const value: OutputValue = runOperation(tested, source => cells[sources.indexOf(source)] ?? null);
+      coerce(value, column, 'order' in field ? { order: field.order } : {});
+      return false;
+    } catch (error) {
+      if (error instanceof ConversionError) return true;
+      throw error;
+    }
+  };
+  // A column repeats many of its values, so each value of a single source is tried once.
+  const tried = new Map<Cell, boolean>();
+  const losses = { filled: 0, failed: 0 };
+  for (const { cells, problem } of table.rows) {
+    if (problem) continue;
+    const own = at.map(index => cells[index] ?? null);
+    if (own.every(isBlank)) continue;
+    losses.filled += 1;
+    let failed = own.length === 1 ? tried.get(own[0]!) : undefined;
+    if (failed === undefined) { failed = fails(own); if (own.length === 1) tried.set(own[0]!, failed); }
+    if (failed) losses.failed += 1;
+  }
+  known.set(key, losses);
+  return losses;
+}
+
+/** What a cell must be for this field, for the text "can be read as ...". */
+function readAs(field: SuggestedField, column: SchemaColumn): string {
+  if (field.op === 'sum') return 'an amount to add';
+  if (field.op === 'name') return 'the name of a person';
+  if (field.op === 'map') return 'one of the values in the map';
+  if (column.type === 'enum') return 'one of the allowed values';
+  return { string: column.maxLength ? `a text of up to ${column.maxLength} characters` : 'a text', number: 'a number', integer: 'a whole number', boolean: 'yes or no', date: 'a date', datetime: 'a date and time' }[column.type];
+}
+
 /** Facts from the file. They apply whichever engine suggested the column, and a model cannot override them. */
 export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, table: Table, profiles: ColumnProfile[]): SuggestedField {
   const notes: string[] = [];
@@ -160,9 +220,6 @@ export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, ta
   // Each of these cells would stop its row, and the target can be empty.
   if (profile && profile.errors >= 5 && profile.errors * 2 > profile.filled && !column.required) {
     return { op: 'skip', confidence: 0, status: 'review', why: `${profile.errors} of ${profile.filled} cells in the column "${profile.label}" hold an error of the spreadsheet program, so this target stays empty. Save the file again in a spreadsheet program, or choose the column by hand.` };
-  }
-  if (profile && (field.op === 'number' || field.op === 'integer') && profile.filled >= 5 && profile.shares.number < 0.5 && !column.required) {
-    return { op: 'skip', confidence: 0, status: 'review', why: `Only ${Math.round(profile.shares.number * profile.filled)} of ${profile.filled} cells in the column "${profile.label}" are numbers. Each other row would be set aside, so this target stays empty.` };
   }
   // "Price | x | Quantity | = | Total": the sign is there for the eye.
   if (profile && !column.required && profile.distinct === 1 && NUMBERED.test(profile.label) && SIGN.test(profile.values[0] ?? '')) {
@@ -205,13 +262,27 @@ export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, ta
       else if (profile.dateOrder) { field.order = profile.dateOrder; notes.push(`The dates can only be ${profile.dateOrder}.`); }
       else delete field.order;
     }
-    if (field.op === 'number' || field.op === 'integer') limit = Math.min(limit, numberFacts(field, column, [profile], profiles, notes));
+    if (field.op === 'number' || field.op === 'integer') {
+      limit = Math.min(limit, numberFacts(field, column, [profile], profiles, notes));
+      const sizes = pricesBySize(profile, profiles);
+      if (sizes.length) { limit = Math.min(limit, 0.6); notes.push(`The table has a price for each size or quantity: ${[profile.label, ...sizes].slice(0, 6).map(label => `"${label}"`).join(', ')}. This target takes only one of them.`); }
+    }
     if (column.type === 'enum' && field.op === 'text') {
       const allowed = new Set(column.values!.map(value => value.trim().toLowerCase()));
       const unknown = profile.values.filter(value => !allowed.has(value.trim().toLowerCase())).length;
       if (unknown) { limit = Math.min(limit, 0.8); notes.push(`${unknown} different values are not in the list. Use a map to translate them.`); }
     }
     if (field.op === 'name') { limit = Math.min(limit, 0.75); notes.push('Splitting a name is a best effort. Check unusual names.'); }
+  }
+  // An optional target must not set aside most of the rows. This is the last fact, because the ones above set the format.
+  // One wrong cell among others is no proof that the column is wrong.
+  if (field.op !== 'skip' && field.op !== 'constant') {
+    const { filled, failed } = lossesOf(table, field, column);
+    const named = 'sources' in field ? `the columns ${field.sources.map(source => `"${source}"`).join(' and ')}` : `the column "${field.source}"`;
+    if (failed > (filled > 1 ? 1 : 0) && failed * 2 >= filled && !column.required) {
+      return { op: 'skip', confidence: 0, status: 'review', why: `Only ${filled - failed} of ${filled} cells in ${named} can be read as ${readAs(field, column)}. Each other row would be set aside, so this target stays empty.${column.type === 'enum' ? ' Use a map to translate the values.' : ''}` };
+    }
+    if (failed) { limit = Math.min(limit, 0.8); notes.push(`${failed} of ${filled} cells in ${named} cannot be read as ${readAs(field, column)}, so ${failed === 1 ? 'this row is' : 'these rows are'} set aside.`); }
   }
   if (table.review) { limit = Math.min(limit, 0.5); notes.push(table.review.message); }
   field.confidence = Math.round(Math.min(limit, Math.max(0, field.confidence ?? 0)) * 100) / 100;

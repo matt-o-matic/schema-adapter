@@ -95,6 +95,31 @@ function completesHeader(first: Cell[], next: Cell[], merged: boolean): boolean 
   return (merged || repeats || standsAlone || sparse) && !clash;
 }
 
+/**
+ * "Name | Size and price (merged over three columns) | Total" over "| 4" | 1G | 2-5G | 0": different texts below a merged
+ * label are names, and a record has a value in its first columns. A 0 beside them comes from a formula.
+ */
+function standsUnderMerged(first: Cell[], next: Cell[], groups: number[]): boolean {
+  const seen = new Map<number, Set<string>>();
+  let filled = 0, blank = 0;
+  for (let column = 0; column < next.length; column++) {
+    const cell = next[column], group = groups[column]!;
+    if (isBlank(cell)) { if (group < 0 && !isBlank(first[column])) blank += 1; continue; }
+    if (group < 0) { if (isZero(cell!)) continue; return false; }
+    const names = seen.get(group) ?? new Set<string>();
+    if (isValue(cell) || names.has(text(cell))) return false;
+    seen.set(group, names.add(text(cell)));
+    filled += 1;
+  }
+  return blank > 0 && filled >= 2 && [...seen.values()].every(names => names.size >= 2);
+}
+
+/** For each column, the number of the merged label above it in this row, or -1. */
+function mergedAbove(raw: RawTable, used: number[], rawIndex: number): number[] {
+  const merges = raw.merges?.filter(merge => merge.rowIndex === rawIndex && merge.to > merge.from) ?? [];
+  return used.map(column => merges.findIndex(({ from, to }) => column >= from && column <= to));
+}
+
 // "System | System | Product | | | Storage |" over a full row of names that are all different: the groups say nothing that
 // the names need. A label of a group comes again, or it has a gap on its right.
 function standsUnderGroups(first: Cell[], next: Cell[]): boolean {
@@ -295,7 +320,7 @@ function startsWithRecord(lines: Line[]): boolean {
 
 export type HeaderRows = Record<string, number | 'none'>;
 
-function findHeader(lines: Line[], raw: RawTable, forced: number | 'none' | undefined): { titles: string[]; header: Line[]; body: Line[]; headerless: boolean } {
+function findHeader(lines: Line[], raw: RawTable, used: number[], forced: number | 'none' | undefined): { titles: string[]; header: Line[]; body: Line[]; headerless: boolean } {
   if (forced === undefined && raw.header === 'first' && lines.length) return { titles: raw.titles ?? [], header: [lines[0]!], body: lines.slice(1), headerless: false };
   if (forced === 'none' || (forced === undefined && raw.header === 'none')) return { titles: raw.titles ?? [], header: [], body: lines, headerless: true };
   if (forced !== undefined) {
@@ -332,8 +357,11 @@ function findHeader(lines: Line[], raw: RawTable, forced: number | 'none' | unde
       header = [next];
       break;
     }
-    if (!completesHeader(soFar, next.cells, header.some(merged))) break;
-    header.push(next);
+    if (completesHeader(soFar, next.cells, header.some(merged))) header.push(next);
+    else if (header.length === 1 && merged(header[0]) && standsUnderMerged(soFar, next.cells, mergedAbove(raw, used, header[0]!.rawIndex))) {
+      header.push({ ...next, cells: next.cells.map(cell => isZero(cell) ? null : cell) });
+      break;
+    } else break;
   }
   start += groups;
   const below = namesBelow(lines, start, start + header.length, raw);
@@ -364,14 +392,14 @@ function usedLines(raw: RawTable): { lines: Line[]; used: number[] } {
 }
 
 /** The header, or the row that the caller chose by the label or the id of the table. */
-function chosenHeader(lines: Line[], raw: RawTable, id: string, headerRows: HeaderRows): ReturnType<typeof findHeader> {
+function chosenHeader(lines: Line[], raw: RawTable, used: number[], id: string, headerRows: HeaderRows): ReturnType<typeof findHeader> {
   const chosen = (label: string | null | undefined): number | 'none' | undefined => label && Object.hasOwn(headerRows, label) ? headerRows[label] : undefined;
   const own = chosen(raw.heading) ?? chosen(id);
-  let found = findHeader(lines, raw, own);
-  if (own === undefined && raw.headerRow !== undefined && !(found.header.length && rowNumberOf(raw, found.header.at(-1)!) === raw.headerRow)) found = findHeader(lines, raw, raw.headerRow);
+  let found = findHeader(lines, raw, used, own);
+  if (own === undefined && raw.headerRow !== undefined && !(found.header.length && rowNumberOf(raw, found.header.at(-1)!) === raw.headerRow)) found = findHeader(lines, raw, used, raw.headerRow);
   // Without a heading, the first title is the label that the caller sees.
   const byTitle = raw.heading || own !== undefined ? undefined : chosen(found.titles[0]);
-  return byTitle === undefined ? found : findHeader(lines, raw, byTitle);
+  return byTitle === undefined ? found : findHeader(lines, raw, used, byTitle);
 }
 
 /**
@@ -415,7 +443,7 @@ function wordsOverValues(cells: Cell[], below: Cell[][]): number {
 export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows = {}): Table {
   const notes = [...(raw.notes ?? [])];
   const { lines, used } = usedLines(raw);
-  const { titles, header, body, headerless } = chosenHeader(lines, raw, id, headerRows);
+  const { titles, header, body, headerless } = chosenHeader(lines, raw, used, id, headerRows);
   if (headerless) notes.push('No header row was found, so columns were numbered.');
   if (header.length > 1) notes.push(`The header was combined from ${header.length} rows.`);
   const labels = headerless ? used.map(() => '') : headerLabels(header, used.length, raw.merges ?? [], used);
@@ -787,6 +815,8 @@ function changesType(above: Cell[][], below: Cell[][], width: number): boolean {
 }
 
 const NEARBY = 20;
+/** "Price list 2024", "Inventory of the shop": the title of a sheet and not of a group in it. */
+const WHOLE_SHEET = /\d{4}|\b(?:lists?|inventor(?:y|ies)|stock|catalog(?:ue)?s?|prices?|pricing|forms?|reports?|sheets?|orders?|updated|effective|company|inc|ltd|llc|gmbh)\b/i;
 
 /**
  * Splits a sheet or a CSV file in which another table starts below the first one, so that its rows do
@@ -796,7 +826,7 @@ const NEARBY = 20;
 function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTable[] {
   if ((raw.kind !== 'sheet' && raw.kind !== 'delimited') || raw.header) return [raw];
   const { lines, used } = usedLines(raw);
-  const { header, body } = chosenHeader(lines, raw, id, headerRows);
+  const { header, body } = chosenHeader(lines, raw, used, id, headerRows);
   const gap = (index: number): boolean => isApart(raw, lines[index - 1]!, lines[index]!);
   const single = (index: number): boolean => countFilled(lines[index]!.cells) === 1;
   let names = header.map(line => line.cells);
@@ -819,6 +849,7 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
     return same.filter(Boolean).length >= 2 && countFilled(others) > 0 && couldBeNames(cells) && wordsOverValues(others, lines.slice(index + 1, index + NEARBY).map(line => line.cells)) > 0;
   };
   const starts = [0];
+  const heads = [bodyStart - header.length];
   const unsure = new Map<number, string>(); // by part
   for (let index = bodyStart; index < lines.length - 1; index++) {
     if (single(index)) continue;
@@ -850,10 +881,21 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
     while (single(start - 1) && !lines[start - 1]!.cells.some(isValue) && (start === index || !gap(start))) start -= 1;
     if (start < index && !gap(start)) start = gap(index) ? index : index - 1;
     starts.push(lines[start]!.rawIndex);
+    heads.push(index);
     names = [cells];
     bodyStart = index + 1;
     lastFull = -1;
   }
+  // "Drinks" directly above the names of the first table and "Crisps" above those of the second one are the groups of their records.
+  const over = starts.length > 1 ? heads.map((head, index) => {
+    const line = lines[head - 1];
+    if (!line || line.rawIndex < starts[index]! || !single(head - 1) || gap(head)) return null;
+    const title = text(line.cells.find(cell => !isBlank(cell)));
+    return isGroupTitle(title) ? { title, face: raw.faces?.[line.rawIndex] } : null;
+  }) : [];
+  // The first of them can be the title of the whole sheet, and then it looks different or says what the sheet is.
+  const grouped = over.every(item => item) && new Set(over.map(item => item!.title)).size === over.length && over.length > 0
+    && (raw.faces ? over.every(item => item!.face === over[0]!.face) : !WHOLE_SHEET.test(over[0]!.title));
   return starts.map((from, index) => {
     const part = index + 1;
     const to = starts[part] ?? raw.rows.length;
@@ -862,6 +904,7 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
     return {
       ...raw, notes,
       ...(index ? { headerRow: undefined, titles: undefined, section: undefined } : {}),
+      ...(grouped ? { section: over[index]!.title } : {}),
       heading: raw.heading && index ? `${raw.heading}, part ${part}` : raw.heading,
       rows: raw.rows.slice(from, to),
       rowNumbers: raw.rowNumbers?.slice(from, to) ?? raw.rows.slice(from, to).map((_, offset) => from + offset + 1),
@@ -951,7 +994,7 @@ const columnLetters = (column: number): string => (column >= 26 ? columnLetters(
 function splitBeside(raw: RawTable, id: string, headerRows: HeaderRows): RawTable[] {
   if ((raw.kind !== 'sheet' && raw.kind !== 'delimited') || raw.header) return [raw];
   const { lines, used } = usedLines(raw);
-  const { header } = chosenHeader(lines, raw, id, headerRows);
+  const { header } = chosenHeader(lines, raw, used, id, headerRows);
   // The usual rules can take a form or a title for the header. The same names twice in one row are stronger evidence.
   const likely = header.length ? lines.findIndex(line => line.rawIndex === header.at(-1)!.rawIndex) : -1;
   const order = [...(likely >= 0 ? [likely] : []), ...Array.from({ length: Math.min(lines.length - 1, HEADER_WITHIN) }, (_, index) => index).filter(index => index !== likely)];
@@ -1003,7 +1046,7 @@ function splitBeside(raw: RawTable, id: string, headerRows: HeaderRows): RawTabl
 function splitApart(raw: RawTable, id: string, headerRows: HeaderRows): RawTable[] {
   if ((raw.kind !== 'sheet' && raw.kind !== 'delimited') || raw.header) return [raw];
   const { lines, used } = usedLines(raw);
-  const { header, body } = chosenHeader(lines, raw, id, headerRows);
+  const { header, body } = chosenHeader(lines, raw, used, id, headerRows);
   if (!header.length || body.length < OTHER_END) return [raw];
   const at = lines.length - body.length - 1;
   const names = header.at(-1)!.cells;
@@ -1029,12 +1072,20 @@ function splitApart(raw: RawTable, id: string, headerRows: HeaderRows): RawTable
   return cutBlocks({ ...raw, notes: [...(raw.notes ?? []), ...notes] }, lines, at, froms.map((from, index) => ({ from, to: froms[index + 1] ?? widest(raw.rows) })));
 }
 
+const TITLES_WITHIN = 3;
+const LONGEST_GROUP = 60;
+const isGroupTitle = (value: string): boolean => value.length <= LONGEST_GROUP && !SENTENCE.test(value) && /\p{L}/u.test(value) && !/[:：]$/.test(value) && !isLink(value) && !EMAIL.test(value);
+
 function cutBlocks(raw: RawTable, lines: Line[], at: number, blocks: { from: number; to: number }[]): RawTable[] {
   const above = lines.slice(0, at).map(line => blocks.map(({ from, to }) => raw.rows[line.rawIndex]!.slice(from, to).map(text).filter(Boolean)));
   const headerRow = rowNumberOf(raw, lines[at]!);
-  const over = above.at(-1);
-  // "Fruit" over the first list and "Vegetables" over the second one are the groups of their records.
-  const grouped = over && over.every(cells => cells.length === 1 && cells[0]!.length <= LONGEST_TITLE && /\p{L}/u.test(cells[0]!) && !/[:：]$/.test(cells[0]!)) && new Set(over.flat()).size === over.length;
+  // "Fruit" over the first list and "Vegetables" over the second one are the groups of their records. One of them can be
+  // merged over more rows, or have a title of a part below it. A title of the whole sheet stands over the first list only.
+  const over = blocks.map((_, index) => {
+    const line = above.slice(-TITLES_WITHIN).findLast(titles => titles[index]!.length);
+    return line && line.filter(cells => cells.length).length > 1 && line[index]!.length === 1 && isGroupTitle(line[index]![0]!) ? line[index]![0]! : null;
+  });
+  const grouped = !over.includes(null) && new Set(over).size === over.length;
   // A row of a CSV file with too many cells can be shifted, so no list can use it.
   const allowed = widest(lines.slice(0, at + 1).map(line => raw.rows[line.rawIndex]!));
   const shifted = raw.kind === 'delimited' ? raw.rows.map((row, index) => raw.problems?.[index] ?? (trimmedLength(row) > allowed ? `The row has ${row.length} cells and the header has ${allowed}` : undefined)) : raw.problems;
@@ -1048,7 +1099,7 @@ function cutBlocks(raw: RawTable, lines: Line[], at: number, blocks: { from: num
       ...raw,
       headerRow, firstColumn: (raw.firstColumn ?? 0) + from,
       ...(shared.length || raw.titles ? { titles: [...(raw.titles ?? []), ...shared] } : {}),
-      ...(grouped ? { section: over[index]![0]! } : {}),
+      ...(grouped ? { section: over[index]! } : {}),
       heading: raw.heading && index ? `${raw.heading}, ${place}` : raw.heading,
       rows: raw.rows.map(row => row.slice(from, to)),
       ...(raw.rowNumbers ? {} : { rowNumbers: raw.rows.map((_, row) => row + 1) }),
@@ -1101,7 +1152,7 @@ export function joinPages(tables: RawTable[]): RawTable[] {
       previous.width = columns.length;
     }
     const lines = previous.rows.map((cells, rawIndex) => ({ cells, rawIndex })).filter(line => countFilled(line.cells));
-    const { header } = findHeader(lines, previous, undefined);
+    const { header } = findHeader(lines, previous, Array.from({ length: widest(previous.rows) }, (_, column) => column), undefined);
     let skip = 0;
     while (skip < header.length && skip < table.rows.length && sameRow(next[skip]!, header[skip]!.cells)) skip += 1;
     if (!skip && (known ? table.header === 'first' : startsWithHeader(table.rows))) { start(); continue; }

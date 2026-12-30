@@ -36,7 +36,7 @@ export interface ColumnProfile {
 const accepts = (parse: (value: Cell) => unknown, value: Cell): boolean => {
   try { return parse(value) !== null; } catch { return false; }
 };
-const isDate = (value: Cell): boolean => typeof value === 'string' && /\d\D+\d/.test(value) && value.length <= 40 && (accepts(v => parseDate(v, { order: 'MDY' }), value) || accepts(v => parseDate(v, { order: 'DMY' }), value));
+const isDate = (value: Cell): boolean => typeof value === 'string' && (/\d\D+\d/.test(value) || /^(?:19|20)\d{6}$/.test(value)) && value.length <= 80 && (accepts(v => parseDate(v, { order: 'MDY' }), value) || accepts(v => parseDate(v, { order: 'DMY' }), value));
 const CELL_ERROR = /^#(?:N\/A|[A-Z/0]{2,12}[!?])$/;
 const DATE_TIME = /\d[T ]+\d{1,2}:\d{2}/;
 
@@ -107,7 +107,7 @@ function profileColumn(label: string, index: number, table: Table, exact: boolea
       else if (second > 12 && first <= 12) monthFirst = true;
       else if (first <= 12 && first !== second) eitherOrder = true;
     }
-    hasTime ||= DATE_TIME.test(text) && !/[T ]0{1,2}:00(:00)?$/.test(text);
+    hasTime ||= DATE_TIME.test(text) && !/[T ](?:0{1,2}:00(?::00(?:\.0+)?)?(?:\s*(?:Z|[+-]00:?(?:00)?))?|12:00(?::00)?\s*AM)$/i.test(text);
     leadingZeros ||= /^0\d+$/.test(text);
     longDigits ||= /^\d{16,}$/.test(text);
     maxLength = Math.max(maxLength, text.length);

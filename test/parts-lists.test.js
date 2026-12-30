@@ -88,7 +88,7 @@ test('a column of texts stays out of an optional number, so that it does not sto
   };
   const left = await price(false, rows);
   assert.deepEqual([left.op, left.status], ['skip', 'review']);
-  assert.match(left.why, /Only 1 of 5 cells in the column "Cost" are numbers/);
+  assert.match(left.why, /Only 1 of 5 cells in the column "Cost" can be read as a number/);
   assert.equal((await price(true, rows)).source, 'Cost');
   assert.equal((await price(false, rows.map(([a, b, c], index) => [a, b, index < 3 ? '$1.50' : c]))).source, 'Cost');
 });

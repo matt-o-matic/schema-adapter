@@ -10,8 +10,21 @@ export class ConversionError extends Error {
 const reject = (message: string, value: unknown): never => { throw new ConversionError(message, value); };
 export const isBlank = (value: unknown): boolean => value === null || value === undefined || (typeof value === 'string' && value.trim() === '');
 
-const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+// English, Spanish, French, German, Italian, Portuguese and Dutch, without accents. No name means two months.
+const MONTHS = [
+  'jan january ene enero janv janvier januar jaenner janner gen gennaio janeiro januari',
+  'feb february febrero fev fevr fevrier februar febbraio fevereiro februari',
+  'mar march marzo mars marz maerz mrz marco maart mrt',
+  'apr april abr abril avr avril aprile',
+  'may mayo mai mag maggio maio mei',
+  'jun june junio juin juni giu giugno junho',
+  'jul july julio juil juillet juli lug luglio julho',
+  'aug august ago agosto aout augustus',
+  'sep sept september septiembre setiembre septembre set sett settembre setembro',
+  'oct october octubre octobre okt oktober ott ottobre out outubro',
+  'nov november noviembre novembre novembro',
+  'dec december dic diciembre decembre dez dezember dicembre dezembro'
+].map(names => new Set(names.split(' ')));
 const PREFIXES = /^(mr|mrs|ms|miss|mx|dr|prof|rev|sir|hon)\.?$/i;
 const SUFFIXES = /^(jr|sr|ii|iii|iv|phd|md|esq)\.?$/i;
 const PARTICLES = new Set(['van', 'von', 'de', 'del', 'della', 'der', 'den', 'di', 'da', 'dos', 'du', 'la', 'le', 'bin', 'ibn', 'al']);
@@ -118,48 +131,77 @@ function isoDate(year: number, month: number, day: number, value: unknown): stri
 }
 
 function monthNumber(name: string): number {
-  const text = name.toLowerCase();
-  if (text === 'sept') return 9;
-  return text.length === 3 ? MONTHS.indexOf(text) + 1 : MONTH_NAMES.indexOf(text) + 1;
+  const text = name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  return MONTHS.findIndex(names => names.has(text)) + 1;
 }
 
 export interface DateOptions { order?: DateOrder; twoDigitYears?: boolean }
 
+const LONGEST_DATE = 80;
+// "2:05:00.000 PM", "14:05", "12:00:00:000AM", and "02.05.00.000000 PM", where only AM or PM tells it from a number.
+const CLOCK = String.raw`(\d{1,2}):(\d{2})(?::(\d{2})(?:[.:,]\d{1,9})?)?\s*(?:([ap])\.?m\.?)?|(\d{1,2})\.(\d{2})(?:\.(\d{2})(?:\.\d{1,9})?)?\s*([ap])\.?m\.?`;
+// The names of time zones that exports write behind a time. Another word is not part of a date.
+const ZONE_NAME = 'EST EDT ET CST CDT CT MST MDT MT PST PDT PT AKST AKDT HST HDT AST ADT NST NDT WET WEST CET CEST MEZ MESZ EET EEST BST MSK IST PKT ICT WIB SGT HKT JST KST AEST AEDT ACST ACDT AWST NZST NZDT SAST EAT WAT CAT BRT ART CLT'.replaceAll(' ', '|');
+const ZONE = String.raw`(?:uhr|hrs?\.?|h)|(?:utc|gmt)?\s*([+-]\d{2}(?::?\d{2})?)|(z|utc|gmt)|(${ZONE_NAME})`;
+const TIME_BEHIND = new RegExp(String.raw`^(.*?\d)(?:[T\s,:]+(?:(?:at|um)\s+)?)(?:${CLOCK})\s*(?:${ZONE})?$`, 'i');
+// "Mon Jul 29 14:05:00 UTC 2019": the year stands behind the time.
+const YEAR_BEHIND = /^(\D+\d{1,2})\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?)\s+(?:([a-z]{3,4}|[+-]\d{4})\s+)?(\d{4})$/i;
+
+interface Moment { date: string; hour: number; minute: number; second: number; /** "", "Z", "+02:00" as printed, or null for a name such as EST. */ zone: string | null }
+
+/** Takes the time off a date. Gives null if there is none. */
+function splitTime(text: string, value: unknown): Moment | null {
+  if (text.length > LONGEST_DATE) return null;
+  const behind = YEAR_BEHIND.exec(text);
+  const match = TIME_BEHIND.exec(behind ? `${behind[1]} ${behind[4]} ${behind[2]} ${behind[3] ?? ''}`.trim() : text.replace(/\s+\([^()]*\)$/, '').replace(/^(\d{8}T\d{2})(\d{2})(\d{2})(?!\d)/i, '$1:$2:$3'));
+  if (!match || match[1]!.includes(':')) return null;
+  const half = (match[5] ?? match[9])?.toLowerCase();
+  let hour = +(match[2] ?? match[6])!;
+  const minute = +(match[3] ?? match[7])!, second = +(match[4] ?? match[8] ?? 0);
+  if (half && (hour < 1 || hour > 12)) return reject('Not a real time', value);
+  if (half) hour = (hour % 12) + (half === 'p' ? 12 : 0);
+  if (hour > 23 || minute > 59 || second > 59) return reject('Not a real time', value);
+  const offset = /^[+-](\d{2}):?(\d{2})?$/.exec(match[10] ?? '');
+  if (offset && (+offset[1]! > 14 || +(offset[2] ?? 0) > 59)) return reject('Not a real time zone', value);
+  return { date: match[1]!, hour, minute, second, zone: match[12] ? null : offset ? offset[2] ? match[10]! : `${match[10]!.slice(0, 3)}:00` : match[11] ? 'Z' : '' };
+}
+
+/** Reads a date. A time behind it is left out, so the day is the one that the source shows. */
 export function parseDate(value: unknown, { order, twoDigitYears = false }: DateOptions = {}): string | null {
   if (isBlank(value)) return null;
-  const text = String(value).trim();
+  const whole = String(value).trim();
+  const text = splitTime(whole, value)?.date ?? whole;
+  if (text.length > LONGEST_DATE) return reject('Not a recognized date', value);
+  const yearOf = (digits: string): number => digits.length === 4 ? +digits : twoDigitYears ? 2000 + +digits : reject('Two-digit year is ambiguous', value);
   let match: RegExpExecArray | null;
-  if ((match = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:[ap]m)?\s*(?:Z|[+-]\d{2}:?\d{2})?)?$/i.exec(text))) return isoDate(+match[1]!, +match[2]!, +match[3]!, value);
+  if ((match = /^(\d{4})(?:[-/.](\d{1,2})[-/.](\d{1,2})(?:z|[+-]\d{2}:\d{2})?|\s?[年년]\s?(\d{1,2})\s?[月월]\s?(\d{1,2})\s?[日일])$/i.exec(text))) return isoDate(+match[1]!, +(match[2] ?? match[4])!, +(match[3] ?? match[5])!, value);
+  // "20190729" is the short ISO form. No other order of day, month and year gives a real date of these centuries.
+  if ((match = /^((?:19|20)\d{2})(\d{2})(\d{2})$/.exec(text))) return isoDate(+match[1]!, +match[2]!, +match[3]!, value);
   if ((match = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})$/.exec(text))) {
     const [first, second] = [+match[1]!, +match[2]!];
-    if (match[3]!.length === 2 && !twoDigitYears) return reject('Two-digit year is ambiguous', value);
+    const year = yearOf(match[3]!);
     if (!order && first <= 12 && second <= 12 && first !== second) return reject('The day and month can be either order; set the date order', value);
     const dayFirst = order ? order === 'DMY' : first > 12;
-    const year = match[3]!.length === 2 ? 2000 + +match[3]! : +match[3]!;
     return dayFirst ? isoDate(year, second, first, value) : isoDate(year, first, second, value);
   }
   const monthDay = text.replace(/^(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+/i, '');
-  if ((match = /^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([A-Za-z]{3,9})\.?,?[\s-]+(\d{4})$/.exec(monthDay)) && monthNumber(match[2]!)) return isoDate(+match[3]!, monthNumber(match[2]!), +match[1]!, value);
-  if ((match = /^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/.exec(monthDay)) && monthNumber(match[1]!)) return isoDate(+match[3]!, monthNumber(match[1]!), +match[2]!, value);
+  // "29 Jul 2019", "29-Jul-2019", "29JUL2019", "29. Juli 2019", "29 de julio de 2019"
+  if ((match = /^(\d{1,2})(?:st|nd|rd|th|er|º)?[\s./-]*(?:de\s+)?(\p{L}{3,10})[\s.,/-]*(?:del?\s+)?(\d{4}|\d{2})$/iu.exec(monthDay)) && monthNumber(match[2]!)) return isoDate(yearOf(match[3]!), monthNumber(match[2]!), +match[1]!, value);
+  // "Jul 29 2019", "July 29, 2019", "Jul-29-2019"
+  if ((match = /^(\p{L}{3,10})[\s./-]*(\d{1,2})(?:st|nd|rd|th)?(?:,\s*|[\s/-]+)(\d{4}|\d{2})$/iu.exec(monthDay)) && monthNumber(match[1]!)) return isoDate(yearOf(match[3]!), monthNumber(match[1]!), +match[2]!, value);
+  // "2019 Jul 29", "2019-Jul-29", "2019, July 29"
+  if ((match = /^(\d{4})[\s.,/-]*(\p{L}{3,10})[\s./-]*(\d{1,2})(?:st|nd|rd|th)?$/iu.exec(monthDay)) && monthNumber(match[2]!)) return isoDate(+match[1]!, monthNumber(match[2]!), +match[3]!, value);
   return reject('Not a recognized date', value);
 }
 
 export function parseDateTime(value: unknown, options: DateOptions = {}): string | null {
   if (isBlank(value)) return null;
   const text = String(value).trim();
-  const match = /^(.*?\d)[T ,]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(am|pm)?(Z|[+-]\d{2}:?\d{2})?$/i.exec(text);
-  if (!match) return text.includes(':') ? reject('Not a recognized date and time', value) : `${parseDate(value, options)}T00:00:00`;
-  if (match[1]!.includes(':')) return reject('Not a recognized date and time', value);
-  const zone = /^[+-](\d{2}):?(\d{2})$/.exec(match[6] ?? '');
-  if (zone && (+zone[1]! > 14 || +zone[2]! > 59)) return reject('Not a real time zone', value);
-  let hour = +match[2]!;
-  const [minute, second] = [+match[3]!, +(match[4] || 0)];
-  const half = match[5]?.toLowerCase();
-  if (half && (hour < 1 || hour > 12)) return reject('Not a real time', value);
-  if (half) hour = (hour % 12) + (half === 'pm' ? 12 : 0);
-  if (hour > 23 || minute > 59 || second > 59) return reject('Not a real time', value);
+  const moment = splitTime(text, value);
+  if (!moment) return text.includes(':') ? reject('Not a recognized date and time', value) : `${parseDate(value, options)}T00:00:00`;
+  if (moment.zone === null) return reject('The name of the time zone is not clear; use an offset such as -05:00', value);
   const two = (n: number) => String(n).padStart(2, '0');
-  return `${parseDate(match[1], options)}T${two(hour)}:${two(minute)}:${two(second)}${match[6]?.toUpperCase() ?? ''}`;
+  return `${parseDate(moment.date, options)}T${two(moment.hour)}:${two(moment.minute)}:${two(moment.second)}${moment.zone}`;
 }
 
 export function parseName(value: unknown): Record<NamePart, string | null> {
