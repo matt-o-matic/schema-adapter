@@ -26,6 +26,12 @@ export interface RawTable {
   titled?: boolean;
   /** The title that stands over the table and is not in `rows`. */
   titles?: string[];
+  /** The row number of the header, if the table was cut out of a wider one. */
+  headerRow?: number;
+  /** The position in the source of the first column of `rows`, if the table was cut out of a wider one. */
+  firstColumn?: number;
+  /** The title over this list, if the lists beside it have other titles. It holds for each record. */
+  section?: string;
   /** The rows that have a text over them that is not a title. The section title above does not hold for them. */
   sectionEnds?: number[];
   /** A reason for each row that cannot be used. */
@@ -236,11 +242,11 @@ function findHeader(lines: Line[], raw: RawTable, forced: number | 'none' | unde
   if (forced === 'none' || (forced === undefined && raw.header === 'none')) return { titles: raw.titles ?? [], header: [], body: lines, headerless: true };
   if (forced !== undefined) {
     const at = lines.findIndex(line => rowNumberOf(raw, line) === forced);
-    if (at >= 0) return { titles: lines.slice(0, at).map(line => line.cells.map(text).filter(Boolean).join(' ')), header: [lines[at]!], body: lines.slice(at + 1), headerless: false };
+    if (at >= 0) return { titles: [...(raw.titles ?? []), ...lines.slice(0, at).map(line => line.cells.map(text).filter(Boolean).join(' '))], header: [lines[at]!], body: lines.slice(at + 1), headerless: false };
     throw new AdapterError('INVALID_INPUT', `headerRows: the table has no row ${forced} with a value.`);
   }
   const typical = median(lines.slice(0, 200).map(line => countFilled(line.cells)));
-  const titles: string[] = [];
+  const titles: string[] = [...(raw.titles ?? [])];
   let start = 0;
   while (start < lines.length - 1 && start < 30) {
     const cells = lines[start]!.cells;
@@ -293,7 +299,8 @@ function usedLines(raw: RawTable): { lines: Line[]; used: number[] } {
 function chosenHeader(lines: Line[], raw: RawTable, id: string, headerRows: HeaderRows): ReturnType<typeof findHeader> {
   const chosen = (label: string | null | undefined): number | 'none' | undefined => label && Object.hasOwn(headerRows, label) ? headerRows[label] : undefined;
   const own = chosen(raw.heading) ?? chosen(id);
-  const found = findHeader(lines, raw, own);
+  let found = findHeader(lines, raw, own);
+  if (own === undefined && raw.headerRow !== undefined && !(found.header.length && rowNumberOf(raw, found.header.at(-1)!) === raw.headerRow)) found = findHeader(lines, raw, raw.headerRow);
   // Without a heading, the first title is the label that the caller sees.
   const byTitle = raw.heading || own !== undefined ? undefined : chosen(found.titles[0]);
   return byTitle === undefined ? found : findHeader(lines, raw, byTitle);
@@ -399,7 +406,7 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
     headerSuspect,
     titles,
     columns,
-    columnIndexes: sectionColumn ? [...used, -1] : used,
+    columnIndexes: [...used.map(column => column + (raw.firstColumn ?? 0)), ...(sectionColumn ? [-1] : [])],
     ...(sectionColumn ? { sectionColumn } : {}),
     rows,
     notes,
@@ -487,7 +494,7 @@ function sharedLabel(sections: (string | null)[]): string | null {
  * not a title ends the section above it, because the rows below it can belong to another one. A row with
  * a reason in `problems` is still a record, but a person must look at it.
  */
-function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: Line[], body: Line[], { sectionEnds: breaks = [], problems = [], titled }: RawTable, faces?: string[]): (string | null)[] | null {
+function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: Line[], body: Line[], { sectionEnds: breaks = [], problems = [], titled, section: over }: RawTable, faces?: string[]): (string | null)[] | null {
   const ends = new Set<Row>();
   const labelText = (row: Row): string | null => {
     if (!row.problem || isBlank(row.cells[0])) return null;
@@ -512,7 +519,7 @@ function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: L
   };
   // If the header comes again under a section title, the title over the first header is a section title too.
   const headerAfter = new Set(body.flatMap((line, index) => index && !kept.has(line.rawIndex) ? [body[index - 1]!.rawIndex] : []));
-  let section: string | null = rows.some((row, index) => label(row) && headerAfter.has(data[index]!.rawIndex)) ? titles.at(-1)?.replace(CONTINUED, '').trim() || null : null;
+  let section: string | null = over ?? (rows.some((row, index) => label(row) && headerAfter.has(data[index]!.rawIndex)) ? titles.at(-1)?.replace(CONTINUED, '').trim() || null : null);
   let open = false, next = 0, bold = false;
   const used = new Set<string>();
   const result = rows.map((row, index) => {
@@ -528,7 +535,7 @@ function sectionTitles(rows: Row[], titles: string[], kept: Set<number>, data: L
     open = Boolean(title);
     return title ? null : section;
   });
-  return used.size >= 2 ? result : null;
+  return used.size >= (over ? 1 : 2) ? result : null;
 }
 
 const widest = (rows: Cell[][]): number => rows.reduce((width, row) => Math.max(width, row.length), 0);
@@ -634,6 +641,7 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
     if (starts.length === 1) return { ...raw, notes };
     return {
       ...raw, notes,
+      ...(index ? { headerRow: undefined, titles: undefined, section: undefined } : {}),
       heading: raw.heading && index ? `${raw.heading}, part ${part}` : raw.heading,
       rows: raw.rows.slice(from, to),
       rowNumbers: raw.rowNumbers?.slice(from, to) ?? raw.rows.slice(from, to).map((_, offset) => from + offset + 1),
@@ -641,6 +649,185 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
       ...(raw.problems ? { problems: raw.problems.slice(from, to) } : {}),
       ...(raw.faces ? { faces: raw.faces.slice(from, to) } : {}),
       ...(raw.merges ? { merges: raw.merges.filter(merge => merge.rowIndex >= from && merge.rowIndex < to).map(merge => ({ ...merge, rowIndex: merge.rowIndex - from })) } : {})
+    };
+  });
+}
+
+const isError = (cell: Cell): boolean => typeof cell === 'string' && /^#(?:N\/A|REF!|VALUE!|NAME\?|DIV\/0!|NUM!|NULL!)$/.test(cell);
+const HEADER_WITHIN = 60;
+
+/** "Product, Price, Product, Price": the columns at which a list with the same names starts again, or null. */
+function repeatedStarts(cells: Cell[]): number[] | null {
+  const first = cells.findIndex(cell => !isBlank(cell));
+  if (first < 0 || typeof cells[first] !== 'string' || isError(cells[first]!)) return null;
+  const key = nameKey(cells[first]);
+  const starts = cells.flatMap((cell, column) => !isBlank(cell) && nameKey(cell) === key ? [column] : []);
+  return starts.length > 1 && alikeBlocks(starts.map((from, index) => cells.slice(from, starts[index + 1]))) ? starts : null;
+}
+
+/** True if each block of names has at least two names of the first one, and most of them. */
+function alikeBlocks(blocks: Cell[][]): boolean {
+  const names = blocks.map(block => new Set(block.filter(cell => !isBlank(cell)).map(nameKey)));
+  return couldBeNames(blocks[0]!) && names.slice(1).every(block => {
+    const shared = [...block].filter(name => names[0]!.has(name)).length;
+    return shared >= 2 && shared >= Math.min(block.size, names[0]!.size) * 0.6;
+  });
+}
+
+/** The parts of a row of names between columns without any value, joined until the names of the first part come again. */
+function partedStarts(cells: Cell[], filled: number[], used: number[]): number[] | null {
+  const parts: number[] = [];
+  cells.forEach((cell, column) => { if (!isBlank(cell) && (!parts.length || hasGap(column))) parts.push(column); });
+  function hasGap(column: number): boolean {
+    let left = column - 1;
+    while (left >= 0 && !filled[left]) left -= 1;
+    return left >= 0 && used[column]! - used[left]! > 1;
+  }
+  const starts = parts.slice(0, 1);
+  const known = new Set<string>();
+  parts.forEach((from, index) => {
+    const names = cells.slice(from, parts[index + 1]).filter(cell => !isBlank(cell)).map(nameKey);
+    if (index && names.length > 1 && names.filter(name => known.has(name)).length >= Math.max(2, names.length * 0.6)) { starts.push(from); return; }
+    if (starts.length === 1) for (const name of names) known.add(name);
+  });
+  return starts.length > 1 && alikeBlocks(starts.map((from, index) => cells.slice(from, starts[index + 1]))) ? starts : null;
+}
+
+/** A list has a column that says what each row is: words, dates, or numbers that are nearly all different. */
+function hasKey(rows: Cell[][]): boolean {
+  const width = widest(rows);
+  for (let column = 0; column < width; column++) {
+    const filled = rows.map(cells => cells[column]).filter(cell => !isBlank(cell));
+    if (!filled.length || filled.length * 2 < rows.length) continue;
+    if (filled.filter(cell => typeof cell !== 'boolean' && (!isValue(cell) || DATE.test(text(cell)))).length * 2 >= filled.length) return true;
+    if (!column && filled.length >= 3 && new Set(filled.map(text)).size >= filled.length * 0.9) return true;
+  }
+  return false;
+}
+
+const OTHER_END = 3;
+interface Extent { end: number; full: boolean; keyed: boolean }
+
+/** Where the rows of a group of columns end, if they are filled from the top, and if a column has a name for each row. */
+function measure(rows: Cell[][]): Extent {
+  const filled = rows.flatMap((cells, index) => cells.some(cell => !isBlank(cell)) ? [index] : []);
+  const inside = filled.slice(0, 1000).map(index => rows[index]!);
+  const keyed = Array.from({ length: widest(inside) }, (_, column) => column).some(column => {
+    const words = inside.map(cells => cells[column]).filter(cell => !isBlank(cell) && !isValue(cell) && !isError(cell!)).map(text);
+    return words.length >= OTHER_END && words.length >= inside.length * 0.8 && new Set(words).size >= words.length * 0.9;
+  });
+  return { end: filled.at(-1) ?? -1, full: filled.length > 0 && filled.length >= (filled.at(-1)! + 1) * 0.9, keyed };
+}
+
+/** Lists of their own are filled from the top, and end at different rows. */
+const endApart = (extents: Extent[]): boolean => extents.every(({ full }) => full) && extents.some(({ end }) => Math.abs(end - extents[0]!.end) >= OTHER_END);
+
+const columnLetters = (column: number): string => (column >= 26 ? columnLetters(Math.floor(column / 26) - 1) : '') + String.fromCharCode(65 + column % 26);
+
+/**
+ * Splits a sheet or a CSV file in which lists with the same names stand side by side, such as "Product, Price,
+ * Product, Price". Without this, a mapping takes the first list, and the records of the others are lost.
+ */
+function splitBeside(raw: RawTable, id: string, headerRows: HeaderRows): RawTable[] {
+  if ((raw.kind !== 'sheet' && raw.kind !== 'delimited') || raw.header) return [raw];
+  const { lines, used } = usedLines(raw);
+  const { header } = chosenHeader(lines, raw, id, headerRows);
+  // The usual rules can take a form or a title for the header. The same names twice in one row are stronger evidence.
+  const likely = header.length ? lines.findIndex(line => line.rawIndex === header.at(-1)!.rawIndex) : -1;
+  const order = [...(likely >= 0 ? [likely] : []), ...Array.from({ length: Math.min(lines.length - 1, HEADER_WITHIN) }, (_, index) => index).filter(index => index !== likely)];
+  for (const at of order) {
+    const cells = lines[at]!.cells;
+    if (countFilled(cells) < 4) continue;
+    const body = lines.slice(at + 1);
+    let filled: number[] | undefined;
+    let starts = repeatedStarts(cells);
+    if (!starts) {
+      filled = cells.map((cell, column) => (isBlank(cell) ? 0 : 1) + body.reduce((sum, line) => sum + (isBlank(line.cells[column]) ? 0 : 1), 0));
+      starts = partedStarts(cells, filled, used);
+    }
+    if (!starts || (at !== likely && !readLikeNames(cells.slice(starts[0], starts[1])))) continue;
+    filled ??= cells.map((cell, column) => (isBlank(cell) ? 0 : 1) + body.reduce((sum, line) => sum + (isBlank(line.cells[column]) ? 0 : 1), 0));
+    // Names to the left of the lists belong to all of them, so the row is one record.
+    if (filled.slice(0, starts[0]).some(count => count > Math.max(1, body.length * 0.02))) continue;
+    // A title can start in the empty column before its list.
+    const froms = starts.map((start, index) => {
+      if (!index) return 0;
+      let last = start - 1;
+      while (last > 0 && !filled![last]) last -= 1;
+      return used[last]! + 1;
+    });
+    const blocks = froms.map((from, index) => ({ from, to: froms[index + 1] ?? widest(raw.rows) }));
+    const records = blocks.map(({ from, to }) => body.map(line => raw.rows[line.rawIndex]!.slice(from, to)).filter(row => countFilled(row) > 1));
+    // "Last, First, Last, First, Origin, Amount" is one record with two persons. Lists have about the same names, or end at other rows.
+    const sizes = starts.map((start, index) => countFilled(cells.slice(start, starts![index + 1])));
+    const uneven = sizes.some(size => Math.abs(size - sizes[0]!) > Math.max(1, sizes[0]! / 2));
+    if (uneven && !endApart(blocks.map(({ from, to }) => measure(body.map(line => raw.rows[line.rawIndex]!.slice(from, to)))))) continue;
+    if (records.filter(rows => rows.length).length < 2 || records.every(rows => rows.length < 2) || !records.every(rows => !rows.length || hasKey(rows.slice(0, 500)))) continue;
+    return cutBlocks(raw, lines, at, blocks);
+  }
+  return [raw];
+}
+
+/**
+ * Splits a sheet in which another list stands beside the first one, behind an empty column. The names differ, so the
+ * second list must have a header and a column of names of its own, and end at another row. With less evidence, the
+ * sheet stays whole and gets a note.
+ */
+function splitApart(raw: RawTable, id: string, headerRows: HeaderRows): RawTable[] {
+  if ((raw.kind !== 'sheet' && raw.kind !== 'delimited') || raw.header) return [raw];
+  const { lines, used } = usedLines(raw);
+  const { header, body } = chosenHeader(lines, raw, id, headerRows);
+  if (!header.length || body.length < OTHER_END) return [raw];
+  const at = lines.length - body.length - 1;
+  const names = header.at(-1)!.cells;
+  const counts = names.map((name, column) => (isBlank(name) ? 0 : 1) + body.reduce((sum, line) => sum + (isBlank(line.cells[column]) ? 0 : 1), 0));
+  const parts: number[][] = [];
+  let last = -2;
+  counts.forEach((count, column) => { if (!count) return; if (used[column]! > last + 1) parts.push([]); parts.at(-1)!.push(column); last = used[column]!; });
+  if (parts.length < 2) return [raw];
+  const named = (columns: number[]): boolean => columns.length > 1 && couldBeNames(columns.map(column => names[column]!), true) && columns.filter(column => !isBlank(names[column])).length * 2 > columns.length;
+  const starts = [parts[0]![0]!];
+  let left = parts[0]!;
+  const notes: string[] = [];
+  for (const part of parts.slice(1)) {
+    const [own, before] = [part, left].map(columns => measure(body.map(line => columns.map(column => line.cells[column] ?? null)))) as [Extent, Extent];
+    const apart = named(part) && named(left) && endApart([own, before]);
+    if (apart && (own.end < before.end ? own : before).keyed) { starts.push(part[0]!); left = part; continue; }
+    if (apart) notes.push(`The columns ${columnLetters((raw.firstColumn ?? 0) + used[part[0]!]!)} to ${columnLetters((raw.firstColumn ?? 0) + used[part.at(-1)!]!)} stand apart and end at another row. They can be another list. Check them.`);
+    left = [...left, ...part];
+  }
+  if (starts.length < 2) return notes.length ? [{ ...raw, notes: [...(raw.notes ?? []), ...notes] }] : [raw];
+  const lastBefore = (column: number): number => { let index = column - 1; while (!counts[index]) index -= 1; return used[index]!; };
+  const froms = starts.map((start, index) => index ? lastBefore(start) + 1 : 0);
+  return cutBlocks({ ...raw, notes: [...(raw.notes ?? []), ...notes] }, lines, at, froms.map((from, index) => ({ from, to: froms[index + 1] ?? widest(raw.rows) })));
+}
+
+function cutBlocks(raw: RawTable, lines: Line[], at: number, blocks: { from: number; to: number }[]): RawTable[] {
+  const above = lines.slice(0, at).map(line => blocks.map(({ from, to }) => raw.rows[line.rawIndex]!.slice(from, to).map(text).filter(Boolean)));
+  const headerRow = rowNumberOf(raw, lines[at]!);
+  const over = above.at(-1);
+  // "Fruit" over the first list and "Vegetables" over the second one are the groups of their records.
+  const grouped = over && over.every(cells => cells.length === 1 && cells[0]!.length <= LONGEST_TITLE && /\p{L}/u.test(cells[0]!) && !/[:：]$/.test(cells[0]!)) && new Set(over.flat()).size === over.length;
+  // A row of a CSV file with too many cells can be shifted, so no list can use it.
+  const allowed = widest(lines.slice(0, at + 1).map(line => raw.rows[line.rawIndex]!));
+  const shifted = raw.kind === 'delimited' ? raw.rows.map((row, index) => raw.problems?.[index] ?? (trimmedLength(row) > allowed ? `The row has ${row.length} cells and the header has ${allowed}` : undefined)) : raw.problems;
+  return blocks.map(({ from, to }, index) => {
+    // The titles above the first own title of a list are for the whole sheet.
+    const own = above.findIndex(titles => titles[index]!.length);
+    const shared = index ? above.slice(0, own < 0 ? undefined : own).filter(titles => titles[0]!.length && !titles.slice(1).some(cells => cells.length)).map(titles => titles[0]!.join(' ')) : [];
+    const inside = Array.from({ length: to - from }, (_, column) => from + column).filter(column => lines.slice(at).some(line => !isBlank(raw.rows[line.rawIndex]![column])));
+    const place = `columns ${columnLetters((raw.firstColumn ?? 0) + (inside[0] ?? from))} to ${columnLetters((raw.firstColumn ?? 0) + (inside.at(-1) ?? from))}`;
+    return {
+      ...raw,
+      headerRow, firstColumn: (raw.firstColumn ?? 0) + from,
+      ...(shared.length || raw.titles ? { titles: [...(raw.titles ?? []), ...shared] } : {}),
+      ...(grouped ? { section: over[index]![0]! } : {}),
+      heading: raw.heading && index ? `${raw.heading}, ${place}` : raw.heading,
+      rows: raw.rows.map(row => row.slice(from, to)),
+      ...(raw.rowNumbers ? {} : { rowNumbers: raw.rows.map((_, row) => row + 1) }),
+      ...(shifted ? { problems: shifted } : {}),
+      merges: raw.merges?.filter(merge => merge.from >= from && merge.from < to).map(merge => ({ ...merge, from: merge.from - from, to: Math.min(merge.to, to - 1) - from })),
+      notes: [...(raw.notes ?? []), `This is table ${index + 1} of ${blocks.length} that stand side by side. It has the ${place}.`]
     };
   });
 }
@@ -723,7 +910,9 @@ export function buildTables(raw: RawTable[], headerRows?: HeaderRows, before = 0
   const skipped: { label: string; reason: string }[] = [];
   let next = before + 1;
   for (const item of raw) {
-    for (const part of splitStacked(item, `T${next}`, headerRows ?? {})) {
+    const own = headerRows ?? {};
+    const blocks = splitStacked(item, `T${next}`, own).flatMap(part => splitBeside(part, `T${next}`, own)).flatMap(part => splitApart(part, `T${next}`, own));
+    for (const part of blocks.flatMap(part => part.headerRow === undefined ? [part] : splitStacked(part, `T${next}`, own))) {
       const table = normalizeTable(part, `T${next}`, headerRows);
       next += 1;
       if (table.columns.length < 2 || !table.rows.length) skipped.push({ label: table.label, reason: 'Fewer than two columns or no data rows.' });
