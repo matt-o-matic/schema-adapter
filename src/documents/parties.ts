@@ -1,28 +1,33 @@
 // The lines at the top of a document: which of them can be the name of the company that wrote it.
 import { amountsIn, datesIn, labelIn } from './labels.js';
 
-const COMPANIES = 'inc|llc|ltd|limited|corp|corporation|co|company|gmbh|ag|plc|lp|llp|sa|s\\.\\s?a|srl|s\\.\\s?r\\.\\s?l|bv|b\\.\\s?v|pty|kg|ohg|oy|ab|aps|sdn\\.?\\s?bhd|bhd|s\\/b|pte|pvt|ltda|lda|sarl|s\\.\\s?l|nv|n\\.\\s?v';
+const COMPANIES = 'inc|llc|ltd|limited|corp|corporation|co|company|gmbh|ag|plc|lp|llp|sa|s\\.\\s?a|srl|s\\.\\s?r\\.\\s?l|bv|b\\.\\s?v|pty|kg|ohg|oy|ab|aps|sdn\\.?\\s?bhd|bhd|s\\/b|pte|pvt|ltda|lda|sarl|s[.,]\\s?l|nv|n\\.\\s?v';
 export const COMPANY_SUFFIX = new RegExp(`^[\\s,]*(?:${COMPANIES})\\b`, 'i');
-export const ENDS_AS_COMPANY = new RegExp(`[\\s,](?:${COMPANIES})\\.?$`, 'i');
+/** Also "Q-PARK(NI)LTD" and "ALDERFOODSSDNBHD(583469-0)", if the spaces are lost. */
+export const ENDS_AS_COMPANY = new RegExp(`(?:[\\s,)](?:${COMPANIES})|\\p{L}{4}(?:sdn\\.?bhd|gmbh))[.,]?(?:\\(\\s*[\\d-]{5,}\\s*-?\\s*[A-Z]?\\s*\\))?$`, 'iu');
 
 const TITLE_WORDS = '(?:(?:sales?|(?:simplified\\s*)?tax|commercial|pro\\s?forma|final|customer|original|duplicate|copy|print(?:ed)?|cash|credit\\s*card|purchase|transaction|payment|retail|equipment|rental|merchant|parking|parcel)\\s*)*';
 /** "INVOICE", "Tax Invoice", "Guest Check": the title of the document. */
-export const DOCUMENT_TITLE = new RegExp(`^\\W*(?:(?:${TITLE_WORDS}(?:invoices?|receipt|quot\\w+|estimate|credit\\s*(?:note|memo)|statement|bill|proposal|order|refund|voucher)(?:\\s+copy)?|(?:order|booking)\\s*confirmation|(?:guest|customer|dinner)\\s*check|work\\s*order|delivery\\s*(?:order|note)|packing\\s*(?:slip|list)|settlement\\s*report|receipt\\s*details?|cash\\s*sales?|facture|factura|fattura|rechnung|quittung|kassabon|kassenbon)\\W*){1,2}$`, 'i');
+export const DOCUMENT_TITLE = new RegExp(`^\\W*(?:(?:${TITLE_WORDS}(?:invoices?|receipt|quot\\w+|estimate|credit\\s*(?:note|memo)|statement|bill|proposal|order|refund|voucher)(?:\\s+copy|\\s*(?:[od]riginal|duplicate))?|(?:order|booking)\\s*confirmation|(?:guest|customer|dinner)\\s*check|work\\s*order|delivery\\s*(?:order|note)|packing\\s*(?:slip|list)|settlement\\s*report|receipt\\s*details?|cash\\s*sales?|facture|factura|fattura|rechnung|quittung|kassabon|kassenbon)\\W*){1,2}$`, 'i');
 
+/** "WELECOME TO" and "Welcom to" too. */
+const WELCOME = 'wel+e?come?\\s*to';
 const GREETING = 'thank\\s*you\\s*for\\s*(?:choosing|visiting|(?:shopping|eating|dining)\\s*(?:at|with))';
 /** What can stand in front of the name of a vendor, as a complete cell or in the same cell. "The Original", "Patient:" and "Bank:" are not here. */
-export const VENDOR_INTRO = new RegExp(`^\\W*(?:(?:(?:sales|tax|commercial|pro\\s?forma|final|customer)\\s+)*(?:invoices?|receipt|quotation|estimate|credit\\s+(?:note|memo))(?:\\s+(?:from|by))?|welcome\\s*to|${GREETING}|(?:from|(?:issued|sold|billed|invoiced|own(?:ed)?|operated|managed)\\s*by|dimiliki(?:\\s+oleh)?))\\W*$`, 'i');
+export const VENDOR_INTRO = new RegExp(`^\\W*(?:(?:(?:sales|tax|commercial|pro\\s?forma|final|customer)\\s+)*(?:invoices?|receipt|quotation|estimate|credit\\s+(?:note|memo))(?:\\s+(?:from|by))?|${WELCOME}|${GREETING}|(?:from|(?:issued|sold|billed|invoiced|own(?:ed)?|operated|managed)\\s*by|dimiliki(?:\\s+oleh)?))\\W*$`, 'i');
 /** "Welcome to Alder Cafe" and "Operated by: Alder Ltd" as an answer: the name is behind these words. */
 const INTRODUCED = /^\W*(?:welcome\s*to|(?:own(?:ed)?|operated|managed)\s*by|dimiliki(?:\s+oleh)?(?!\p{L})|(?:restaurant|store|shop|merchant|vendor|company)\s*:)\W*(?=\p{L}{2})/iu;
 /** "Owned by" and "Dimiliki oleh": the company that runs the shop is behind or below these words. */
 export const OWNER = /(?<!\p{L})(?:own(?:ed)?|operated|managed)\s*by\W*$|(?<!\p{L})dimiliki(?:\s+oleh)?\W*$/iu;
 export const withoutIntro = (name: string): string => name.replace(INTRODUCED, '');
 export const letters = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-const VENDOR_CELL = /^\W*(?:(?:vendor|seller|supplier|merchant|company|business|store|shop|restaurant|provider|contractor)(?:\s+name)?|page|(?:(?:customer|merchant|guest)\s*)?(?:copy\W*)+|posted|duplicate|reprint|original|purchase|sale|parcel|(?:dine|eat|seat|walk)[\s-]*in|take[\s-]*(?:out|away)|to\s*go|delivery|drive[\s-]*(?:thru|through)|(?:transaction|customer|sales)\s*record|table|operator|#?\d*\s*operator|(?:\p{L}+\s*)?(?:demo|training)\s*(?:system|mode)|[\p{L} ]*error)\W*\d*\W*$/iu;
+const VENDOR_CELL = /^\W*(?:(?:vendor|seller|supplier|merchant|company|business|store|shop|restaurant|provider|contractor)(?:\s+name)?|page|(?:(?:customer|merchant|guest)\s*)?(?:copy\W*)+|posted|duplicate|reprint|original|purchase|sale|parcel|(?:dine|eat|seat|walk)[\s-]*in|take[\s-]*(?:out|away)|to\s*go|delivery|drive[\s-]*(?:thru|through)|(?:transaction|customer|sales)\s*record|table|host(?:ess)?|operator|#?\d*\s*operator|(?:\p{L}+\s*)?(?:demo|training)\s*(?:system|mode)|[\p{L} ]*error)\W*\d*\W*$/iu;
 
 /** "Thank you", "Your order number is", "Please come again": words to the customer. The name in "Welcome to Alder Cafe" is found with `greeted`. */
-const TO_CUSTOMER = /^\W*(?:thank\s*you|thanks\W*$|tq\s+for|welcome\W*$|welcome\s*to(?!\p{Ll})|terima\s*kasih|(?:merci|gracias|danke|grazie|obrigado|bienvenue|bienvenid[oa]s?|willkommen)\W*$|(?:please\s*)?(?:call|come)\s*again|keep\s*your\s*receipt|see\s*back\s*of|(?:please\s*)?visit\s*us|goods?\s*sold|no\s*(?:refund|exchange|purchase)|(?:this\s*is\s*)?your\s*(?:order|guest|table|check|ticket|receipt)\b|your(?:order|guest)number|have\s*a\s*(?:nice|good|great)\b)/iu;
-const GREETED = new RegExp(`(?:welcome\\s*to|${GREETING})\\W*(.*)$`, 'i');
+const TO_CUSTOMER = /^\W*(?:thank\s*you|thanks\W*$|tq\s+for|welcome\W*$|welcome\s*to(?!\p{Ll})|terima\s*kasih|(?:merci|gracias|danke|grazie|obrigado|bienvenue|bienvenid[oa]s?|willkommen)\W*$|(?:please\s*)?(?:call|come)\s*again|call\s*us\W*(?:at|on|now|today)?\W*$|keep\s*your\s*receipt|see\s*back\s*of|(?:please\s*)?visit\s*us|(?:our|your)\s*(?:store|shop|restaurant)\W*$|goods?\s*sold|no\s*(?:refund|exchange|purchase)|(?:this\s*is\s*)?your\s*(?:order|guest|table|check|ticket|receipt)\b|your(?:order|guest)number|have\s*a\s*(?:nice|good|great)\b)/iu;
+const GREETED = new RegExp(`(?:${WELCOME}|${GREETING})\\W*(.*)$`, 'i');
+/** "Thank you for choosing" and "Welcome to" without a name: the name is on the next line. */
+export const isGreeting = (text: string): boolean => GREETED.exec(text)?.[1] === '';
 export const greeted = (text: string): string => GREETED.exec(text)?.[1]?.replace(/\W+$/, '') ?? '';
 
 const STREET = 'st|street|ave|avenue|rd|road|blvd|boulevard|ln|lane|dr|drive|way|ct|court|hwy|highway|pkwy|parkway|sq|square|pl|place|jalan|jln|lorong|rue|calle|via|avenida|rua|str|strasse|straße|straat';
@@ -37,8 +42,8 @@ const ADDRESS = [
   // "No. 76, Jalan Besar" and "Unit G-5B, Ground Floor". "No. 1 Noodle House" is a name.
   new RegExp(`^\\W*(?:lot|no|unit|level|suite|ste|floor|block|blk|p\\.?\\s?o\\.?\\s*box)(?!\\p{L})[\\s.:#-]*(?:p\\.?t\\.?\\s*)?[a-z]{0,2}-?\\d[\\p{L}\\d/-]*(?:\\W*$|\\s*,|.*(?<!\\p{L})(?:${STREET})(?!\\p{L}))`, 'iu'),
   /^\W*(?:\d+\s*-\s*)?(?:jalan|jln|lorong|rue|calle|avenida|taman|tmn)\s/i,
-  // "10115 Berlin", "Leeds LS1 4DY", "Ottawa K1A 0B1", "Poway, CA 92064" and "Springfield, IL".
-  /^\W*\d{5}\s+\p{L}/u, /(?<![\p{L}\d])(?:[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2}|[A-Z]\d[A-Z]\s\d[A-Z]\d)\W*$/u, new RegExp(`(?<!\\p{L})(?:${STATES})[\\s,.]*\\d{5}(?:-\\d{4})?\\W*$`), new RegExp(`^[\\p{L}. ]+,\\s*(?:${STATES})\\W*$`, 'u')
+  // "Hwy 12", "10115 Berlin", "Leeds LS1 4DY", "Ottawa K1A 0B1", "Poway, CA 92064" and "Springfield, IL".
+  /^\W*(?:hwy|highway)\s?\d{1,4}\W*$/i, /^\W*\d{5}\s+\p{L}/u, /(?<![\p{L}\d])(?:[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2}|[A-Z]\d[A-Z]\s\d[A-Z]\d)\W*$/u, new RegExp(`(?<!\\p{L})(?:${STATES})[\\s,.]*\\d{5}(?:-\\d{4})?\\W*$`), new RegExp(`^[\\p{L}. ]+,\\s*(?:${STATES})\\W*$`, 'u')
 ];
 const STREET_END = new RegExp(`(?<!\\p{L})(?:${STREET})\\W*$`, 'iu');
 /** "Kings Court" and "Harbour Road": a street without a number. */
@@ -88,6 +93,8 @@ const LINK = /^(?:the|of|de|del|la|las|le|les|el|al|and|at|in|on|by|di|da|do|du|
 export function isScrap(text: string): boolean {
   // "Lp" behind other scraps is not a company.
   if (text.length > 200 || (ENDS_AS_COMPANY.test(text) && /\p{L}{3}/u.test(text))) return false;
+  // "Get Go#3601" and "Fox-214" have the number of the store behind the name, and "ABC/DE" has the sign of a second brand.
+  if (/^\W*(?:\p{Lu}\p{L}{2}[\p{L}'’. ]*(?:#\s?|-)\d{3,5}|(?=\p{Lu}*[AEIOUY]|\p{Lu}{3}\/)\p{Lu}{3,}\/\p{Lu}{2}\p{L}?)\W*$/u.test(text)) return false;
   let good = 0, bad = 0;
   for (const [read] of text.normalize('NFD').replace(/\p{M}/gu, '').replace(/[’‘`]/g, "'").matchAll(/[\p{L}\p{N}']+/gu)) {
     // "Alder1184" is a name with the number of the store.
@@ -132,15 +139,20 @@ const PERSON = /^\W*(?:server|cashier|operator|clerk|staff|waiter|waitress|manag
 
 /** "Quality you can trust since 1984" and "Family owned and operated" are no names. "House of Garden and Home" is one. */
 export function isSlogan(text: string): boolean {
+  // "Sweepstakesperiodendsonthedate" is a sentence without its spaces. The words of a joined name keep their capitals.
+  if (/^\W*\p{L}\p{Ll}{23,}/u.test(text) && !ENDS_AS_COMPANY.test(text)) return true;
   const words = text.match(/[\p{L}\p{N}'’]+/gu) ?? [];
   if (words.length < 4 || words.length > 14 || ENDS_AS_COMPANY.test(text) || !/^\W*\p{Lu}/u.test(text)) return false;
   return /(?<!\p{L})(?:you|your|yours|we|our|us)(?!\p{L})/iu.test(text) || words.filter(word => /^\p{Ll}{3,}$/u.test(word) && !LINK.test(word)).length > 1;
 }
 
+/** "Pay with Aldervouchers!" names the shop "Alder" in a sentence. */
+const isNamed = (text: string, name: string): boolean => letters(name).length > 5 && letters(text).includes(letters(name)) && !ENDS_AS_COMPANY.test(text);
+
 /** True for a line above a name that can be the name of the vendor too. */
 export function isRivalName(text: string, name: string): boolean {
   if (/^\W*c\/o\W*$/i.test(text)) return true;
-  if (text.replace(/[^\p{L}]/gu, '').length <= 3 || sameBrand(text, name) || isSlogan(text) || COPY.test(text)) return false;
+  if (text.replace(/[^\p{L}]/gu, '').length <= 3 || sameBrand(text, name) || isNamed(text, name) || isSlogan(text) || COPY.test(text)) return false;
   const host = greeted(text);
   if (host) return host.replace(/[^\p{L}]/gu, '').length > 3 && !sameBrand(host, name);
   if (isIntro(text) || isAddress(text) || TO_CUSTOMER.test(text) || PERSON.test(text) || (/\d/.test(text) && labelIn(text, 'code')) || hasOwnLabel(text)) return false;

@@ -10,6 +10,7 @@ import { labelIn } from '../dist/documents/labels.js';
 import { conceptOfName, labelWithDigits, misreadColumn, misreadLabel } from '../dist/documents/label-names.js';
 import { hasSameForm } from '../dist/documents/lookalike.js';
 import { isPlace, isReturnAddress } from '../dist/documents/parties.js';
+import { findPositions } from '../dist/documents/page-position.js';
 import { tableHeader } from '../dist/documents/table-header.js';
 import { tidyLines } from '../dist/documents/tidy.js';
 import { checkRecord } from '../dist/documents/verify.js';
@@ -3081,4 +3082,12 @@ test('a quantity in one cell with the name of its item stands below the first of
   const cells = { quantity: '3', description: door, unit_price: '191.40', amount: '574.20' };
   const checked = checkRecord({ ...invoice, columns: [] }, { fields: {}, children: { lines: [{ line: 2, lastLine: null, page: 1, cells }] } }, lines, [{ page: 1 }], {}, null);
   assert.deepEqual(opened(checked), []);
+});
+
+test('page numbers without a word that are complete and in the wrong order', async () => {
+  const order = async marks => { const pages = marks.map((mark, at) => ({ page: at + 1, lines: [placed(1, at + 1, ['Alder Electric', 0, 80], [mark, 200, 300])] })); await findPositions(pages); return pages.map(({ position }) => position?.n); };
+  const numbered = (...pages) => pages.map(n => `Invoice no. F-01135 ${n}/3`);
+  assert.deepEqual([await order(numbered(1, 2, 3)), await order(['1/3', ...numbered(3, 2)])], [[1, 2, 3], [1, 3, 2]]);
+  // A date without a year, or one page of a document that is not complete.
+  assert.deepEqual([await order(['5/12', '9/12', '2/12']), await order(['1/3', 'Invoice no. F-01136', '3/3'])], [[undefined, undefined, undefined], [undefined, undefined, undefined]]);
 });

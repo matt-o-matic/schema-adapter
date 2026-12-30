@@ -8,7 +8,7 @@ import { isPlace, notName } from './parties.js';
 export type Kind = 'money' | 'date' | 'code' | 'party' | 'cell';
 
 const TAX = '(?:tax(?:es)?|vat|gst|hst|sst|mwst|ust|iva|tva|btw)';
-const ALL = '(?:total\\w*|totl|totaal|gesamt\\w*|summe|somme|somma|suma|toplam|razem|celkem|kokku|ukupno|jumlah|yhteens[aä]|[oö]sszesen|v[eé]g[oö]sszeg|fizetend[oő]|итого|всего|σ[υύ]νολο|合計|合计|總計|总计|합계)';
+const ALL = '(?:total\\w*|totl|totaal|gesamt\\w*|summ[ae]|sum(?!\\s*[\\p{L}])|somme|somma|suma|toplam|razem|celkem|kokku|ukupno|jumlah|yhteens[aä]|[oö]sszesen|v[eé]g[oö]sszeg|fizetend[oő]|итого|всего|σ[υύ]νολο|合計|合计|總計|总计|합계)';
 const OF_AMOUNT = '(?:\\s+(?:amount|amt|sales?|price|cost|rm|usd|eur|gbp))*';
 
 // In each list, a specific label comes before a general one that it contains.
@@ -31,12 +31,12 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
     ['carry', /(?:carried|brought)\s+(?:forward|over)|page\s+(?:sub)?total|continued/],
     ['paid', /(?:(?:amount|total|already)\s+)?(?<!\b(?:until|unless|be)\s+(?:fully\s+)?)paid|payments?(?:\s+(?:received|made))?|deposit(?:\s+(?:paid|received))?|prepaid|total\s+(?:pago|pagado|pagato|pay[ée]|bezahlt|betaald)/u],
     ['balance', /balance(?:\s+(?:due|owing|remaining|outstanding))?|remaining(?:\s+balance)?/],
-    ['due', /(?:total|amount|amt\.?|net|payment)\s*(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:please|you)\s+pay|(?:(?:total|amount|amt)\s+)?to\s*(?:be\s+)?pa(?:y|id)|payable|zu\s*zahlen|te\s+betalen|(?:net\s+)?[aà]\s+payer|da\s+pagare|a\s+pagar/],
+    ['due', /(?:total|amount|amt\.?|net|payment)\s*(?:now\s+)?(?:[do]ue|payable|owing|owed|outstanding)|(?:please|you)\s+pay|(?:(?:total|amount|amt)\s+)?to\s*(?:be\s+)?pa(?:y|id)|payable|zu\s*zahlen|te\s+betalen|(?:net\s+)?[aà]\s+payer|da\s+pagare|a\s+pagar/],
     ['tip', /tips?|gratuity|service\s+charge/],
     ['change', /change(?:\s+due)?|cash\s+back|r[uü]ckgeld|wechselgeld|wisselgeld|troco|vuelto|kembali(?:an)?|reszta/],
     ['tendered', /cash|bar\s?gegeben|gegeben|contante?|comptant|efectivo|esp[eè]ces|contanti|dinheiro|numer[aá]rio|multibanco|tunai|tender(?:ed)?|visa|master\s?card|amex|american\s+express|discover|debit|credit\s+card|card|auth\w*/],
     ['fee', /(?:handling|late|service|processing|convenience|rush)?\s*(?:fees?|surcharge)/],
-    ['total', new RegExp(`(?:grand|invoice|order|quote|receipt|credit|estimated?|bill)?\\s*${ALL}(?:\\s+(?:amount|amt|cost|price))?|(?:grand|invoice|bill)\\s+am(?:oun)?t|ttl|importe\\s+total|rechnungsbetrag`)]
+    ['total', new RegExp(`(?:grand|invoice|order|quote|receipt|credit|estimated?|bill)?\\s*${ALL}(?:\\s+(?:amount|amt|cost|price))?|(?:grand|invoice|bill)\\s+am(?:oun)?t|ttl(?:\\s*due)?|importe\\s+total|rechnungsbetrag`)]
   ],
   date: [
     ['due', /(?:payment\s+|date\s+)?due(?:\s+(?:date|by|on))?|pay(?:able)?\s+(?:by|before)|f[aä]llig\w*/],

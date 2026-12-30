@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { extractPages } from '../dist/documents/extract.js';
 import { isMisreadPage, pageOf } from '../dist/documents/labels.js';
-import { invoice, only, start } from './record-helpers.js';
+import { isScrap } from '../dist/documents/parties.js';
+import { invoice, only, reasons, receipt, start } from './record-helpers.js';
 
 const kinds = { total: 'number', subtotal: 'number', tax: 'number', issue_date: 'date', vendor: 'string', invoice_number: 'string' };
 const schemaOf = (column, type = kinds[column]) => ({ name: 'sales', columns: [{ name: column, type }] });
@@ -127,4 +128,23 @@ test('the amounts and currencies that real receipts print', async () => {
   assert.deepEqual(await read('Total USD45.00', '45.00', 'USD'), [45, 'USD']);
   assert.deepEqual(await wrong('stop', 'total', '45.00', ['Total 45.00 thousand', 'Total 45.00 points']), []);
   assert.ok(invoice.columns.length);
+});
+
+test('shop names with a store number or a second brand, below a greeting, and beside words that are no names', async () => {
+  const REST = '12 Mill Road\nDayton, OH 45402\nDate: 2026-02-03\nSoup | 8.00\nTotal | 8.00';
+  const read = async (vendor, top) => { const record = await only(`${top}\n${REST}`, { vendor, issue_date: '2026-02-03', total: '8.00' }, { schema: receipt, fromImage: true }); return [record.data.vendor, reasons(record, 'vendor')]; };
+  for (const [vendor, top] of [
+    ['Fox-214', 'Fox-214'], ['Sun Go#3601', 'Sun Go#3601'], ['QFC/AM', 'QFC/AM'],
+    ['Alderfil-A', 'Thank You For Choosing\nAlderfil-A'], ['Alder Cafe', 'WELECOME TO\nAlder Cafe'], ['ALDER COFFEE', 'WELCOME TO\nOUR STORE\nALDER COFFEE'],
+    ['ALDERCOFFEE', 'HOST\nALDERCOFFEE'], ['ALDERCOFFEE', 'Call us today\nALDERCOFFEE'], ['ALDERCOFFEE', 'Buy with Aldercoffeevouchers!\nALDERCOFFEE'],
+    ['Alder Restauration S, L,', 'Alder Restauration S, L,'], ['ALDERFOODSSDNBHD(583469-0)', 'ALDERFOODSSDNBHD(583469-0)']
+  ]) assert.deepEqual(await read(vendor, top), [vendor, []], top);
+  assert.deepEqual(['Fox-214', 'Sun Go#3601', 'QFC/AM', 'Tq-Lp', 'Fx-12', 'xQ/AM'].map(isScrap), [false, false, false, true, true, true]);
+  // Another name above it still goes to a person.
+  for (const [vendor, top] of [['Alder Cafe', 'Birch Market\nAlder Cafe'], ['OUR STORE', 'OUR STORE']]) assert.equal((await read(vendor, top))[1].length > 0, true, top);
+});
+
+test('totals with the Scandinavian label, a joined label, and a misread "Due"', async () => {
+  const read = async label => { const record = await only(`Alder Cafe\n12 Mill Road\nDate: 2026-02-03\nSoup and bread\nPoints | 4.00\n${label} | 15.00\nCash | 20.00`, { vendor: 'Alder Cafe', issue_date: '2026-02-03', total: '15.00' }, { schema: receipt, fromImage: true }); return reasons(record, 'total'); };
+  for (const label of ['SUM', 'Summa', 'TTLDUE', 'Amount Oue']) assert.deepEqual(await read(label), [], label);
 });

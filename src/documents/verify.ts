@@ -6,7 +6,7 @@ import { normalizeName, similarity } from '../names.js';
 import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, TableSchema, TotalCheck } from '../types.js';
 import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, isWhole, headsBlock, isSlipTitle, joinMarks, joinedDate, labelAt, labelFor, labelIn, namedDate, notSale, onSlip, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
-import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isFilledField, isIntro, isRegistration, isPlace, isAddressBehind, isReturnAddress, isSenderLine, isStreet, isRivalName, isScrap, isSlogan, letters, notName, sameBrand, withoutIntro } from './parties.js';
+import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isFilledField, isGreeting, isIntro, isRegistration, isPlace, isAddressBehind, isReturnAddress, isSenderLine, isStreet, isRivalName, isScrap, isSlogan, letters, notName, sameBrand, withoutIntro } from './parties.js';
 import { distance, hasExtraLetter, hasThinSlash, isMisreadOnce, looksSame } from './lookalike.js';
 import { tableHeader } from './table-header.js';
 import { CONTACT } from './tidy.js';
@@ -1168,9 +1168,9 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
         if (concept !== 'vendor') return refuse('no-label', 'Nothing in the document shows that this is the customer.');
         const top = places.filter(item => depthAt(item) < (clear ? TOP : 5));
         const first = top.find(item => complete(item, kind)) ?? top[0];
-        // OCR makes words from a logo or a fold. A name that looks like that needs another sign, such as "Ltd" or its web address.
+        // OCR makes words from a logo or a fold. A name that looks like that needs another sign, such as "Ltd", its web address, or "Welcome to" above it.
         const shop = shops?.find(item => item.index === first?.index && item.segment === first.segment)?.signs;
-        const signed = shop !== undefined && Boolean(shop.company || shop.registered || shop.trade || shop.again);
+        const signed = shop !== undefined && Boolean(shop.company || shop.registered || shop.trade || shop.again) || (first !== undefined && first.index > 0 && lines[first.index - 1]!.segments.some(({ text }) => isGreeting(text)));
         const noisy = first !== undefined && lines[first.index]!.fromImage && first.index - depthAt(first) > 1;
         if (!first || (shop?.scrap && !signed) || (noisy && !signed && !shop?.address) || (first.index > 4 && (lead?.points ?? 0) <= 0)) return refuse('no-label', 'The name has no label and is not at the top of the document.');
         if (lead && lead.points <= WEAK && !registered(first)) return refuse('conflict', `"${squash(lead.rival!).slice(0, 60)}" has more signs of the name of the vendor.`);

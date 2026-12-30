@@ -1,6 +1,6 @@
 // The place of a page in its document, such as "Page 2 of 3", as OCR reads it.
 import { AdapterError } from '../errors.js';
-import { pageOf } from './labels.js';
+import { labelIn, pageOf } from './labels.js';
 import type { Line, Page } from './pages.js';
 import { lettersIn, visualLines } from './reading.js';
 
@@ -25,10 +25,10 @@ export function positionOf(lines: Line[], image: boolean): Position | null {
   return null;
 }
 
-/** "1 / 2" alone in a cell of the first or the last lines. It can be a fraction or a date too, so it needs the next page with "2 / 2". */
+/** "1 / 2" alone in a cell of the first or the last lines, or "2/2" behind the number of the document. It can be a fraction or a date too, so it needs the next page with "2 / 2". */
 function shortPosition({ lines }: Page): Position | null {
-  for (const { segments } of [...lines.slice(0, 3), ...lines.slice(-3)]) for (const { text } of segments) {
-    const match = /^\s*[(\[-]?\s*(\d{1,3})\s*\/\s*(\d{1,3})\s*[)\]-]?\s*$/.exec(text);
+  for (const { segments } of [...lines.slice(0, 5), ...lines.slice(-3)]) for (const { text } of segments) {
+    const match = /^\s*[(\[-]?\s*(\d{1,3})\s*\/\s*(\d{1,3})\s*[)\]-]?\s*$/.exec(text) ?? (labelIn(text, 'code') ? /[\p{L}\p{N}]\s+[(\[]?(\d{1,3})\/(\d{1,3})[)\]]?\s*$/u.exec(text) : null);
     if (match && +match[1]! > 0 && +match[1]! <= +match[2]!) return { n: +match[1]!, of: +match[2]! };
   }
   return null;
@@ -40,7 +40,11 @@ function shortPosition({ lines }: Page): Position | null {
  */
 export async function findPositions(pages: Page[], signal?: AbortSignal): Promise<void> {
   const short = pages.map(shortPosition);
-  short.forEach((own, at) => { if (own && [at - 1, at + 1].some(next => short[next]?.of === own.of && short[next].n - own.n === next - at)) pages[at]!.position ??= own; });
+  // "1/3", "3/3", "2/3" on three pages: the numbers from 1 to 3 are complete, so the pages are in the wrong order.
+  const isComplete = (from: number, of: number): boolean => from >= 0 && of > 1 && of < 100 && new Set(Array.from({ length: of }, (_, step) => short[from + step]).map(item => item?.of === of ? item.n : 0).filter(Boolean)).size === of;
+  short.forEach((own, at) => {
+    if (own && ([at - 1, at + 1].some(next => short[next]?.of === own.of && short[next].n - own.n === next - at) || Array.from({ length: Math.min(own.of!, 100) }, (_, step) => at - step).some(from => isComplete(from, own.of!)))) pages[at]!.position ??= own;
+  });
   const known = new Map(pages.map(page => [page, page.images ? positionOf(page.lines, true) : null]));
   const look = async (page: Page, wanted: number): Promise<void> => {
     if (!page.readParts || known.get(page)) return;
