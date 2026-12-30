@@ -129,6 +129,8 @@ const MOST_ROWS = 500;
 const SAMPLE = 400;
 const FIRST = 60, LAST = 20, BLOCK = 20;
 const RARE = 3;
+/** All rows of a kind with up to this many rows are shown while there is room. */
+const SMALL = 40;
 /** The rest of the sample is for the examples, if a sheet has very many titles. */
 const MOST_THIN = 340;
 const LONGEST_TEXT = 70;
@@ -190,6 +192,8 @@ function sampleRows(kinds: string[], reading: number): number[] {
   for (const group of often) if (group.length <= RARE) for (const at of group) if (!shown.has(at)) add(at - 1, at + 2);
   const sizes = kinds.map(kind => kind.replace(/[.*]/g, '').length), usual = median(sizes);
   for (let at = 0; at < count && shown.size < MOST_THIN; at++) if (sizes[at]! > 0 && sizes[at]! * 2 < usual) add(at, at + 2, MOST_THIN);
+  // A title and an article without a price can have the same kind, and then only their texts tell which is which.
+  for (const group of [...often].reverse()) if (group.length > RARE && group.length <= SMALL) for (const at of group) if (!shown.has(at)) add(at - 1, at + 2, MOST_THIN);
   for (const place of [0.1, 0.9]) for (const group of often) { const at = group[Math.floor((group.length - 1) * place)]!; if (!shown.has(at)) add(at - 1, at + 2); }
   return [...shown].sort((a, b) => a - b);
 }
@@ -652,11 +656,14 @@ const OTHER_TITLE = 'The readings of this row do not agree on the title above it
 export function toRawTable(table: Placed, sheet: Sheet, place: string, count: number, maxRows: number, marks: Marks = NO_MARKS): RawTable {
   const { rows, rowNumbers } = sheet, { columns, spread } = table;
   const all = columns.map(({ at }) => at), options = spread?.options ?? [], given = new Set<number>();
-  type Line = { index: number; own: Cell[]; options: Cell[][]; labels?: (string | null)[]; problem?: string; sections: (string | null)[] };
+  type Line = { index: number; own: Cell[]; options: Cell[][]; labels?: (string | null)[]; problem?: string; titleProblem?: string; sections: (string | null)[] };
   const lines: Line[] = [];
   const beside = table.apart.size ? [...table.apart].flatMap(([row, cells]) => [...cells].map(column => `${letters(column)}${rowNumbers[row]}`)) : [];
-  let sections: (string | null)[] = [table.over, null], head: Cell[] = [], last: Cell[] = [], heads = 0, joined = 0, again = 0, filled = 0, record: Line | null = null, labels = options.map(({ label }) => label), unsure = 0;
-  const start = (): void => { head = []; last = []; record = null; };
+  let sections: (string | null)[] = [table.over, null], head: Cell[] = [], last: Cell[] = [], heads = 0, again = 0, filled = 0, record: Line | null = null, labels = options.map(({ label }) => label), unsure = 0;
+  const joined: number[] = [];
+  /** The columns whose value from above stands above a row that can be a title. It can belong to another group. */
+  const old = new Set<number>();
+  const start = (): void => { head = []; last = []; record = null; old.clear(); };
   for (let index = table.from; index <= table.to; index++) {
     const role = table.roles.get(index), aside = table.apart.get(index), source = aside ? rows[index]!.map((cell, at) => aside.has(at) ? null : cell) : rows[index]!, own = all.map(at => source[at] ?? null), values = options.map(option => option.columns.map(at => source[at] ?? null));
     labels = spread?.labels.get(index) ?? labels;
@@ -671,14 +678,14 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
       continue;
     }
     if (own.every(isBlank) && values.flat().every(isBlank)) continue;
-    if (role === 'head') { head = own; last = []; record = null; heads += 1; own.forEach((cell, at) => { if (!isBlank(cell)) given.add(at); }); continue; }
+    if (role === 'head') { start(); head = own; heads += 1; own.forEach((cell, at) => { if (!isBlank(cell)) given.add(at); }); continue; }
     if (role === 'continued' && !record && head.length) {
-      joined += 1;
+      joined.push(rowNumbers[index]!);
       own.forEach((cell, at) => { if (!isBlank(cell)) { head[at] = isBlank(head[at]) ? cell : `${toText(head[at])} ${toText(cell)}`; given.add(at); } });
       continue;
     }
     if (role === 'continued' && record) {
-      joined += 1;
+      joined.push(rowNumbers[index]!);
       const before: Line = record;
       [before.own, ...before.options].forEach((cells, part) => (part ? values[part - 1]! : own).forEach((cell, at) => {
         if (isBlank(cell) || cell === cells[at]) return;
@@ -689,20 +696,25 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
       continue;
     }
     if (role === 'record') {
+      const taken: number[] = [];
       // A new value ends the values of the smaller groups: the second lot of a product has no name, and the next product has one.
       for (const column of table.fill) {
         const at = all.indexOf(column);
         if (at < 0) continue;
         if (!isBlank(own[at])) break;
-        if (!isBlank(last[at])) { own[at] = last[at]!; filled += 1; }
+        if (!isBlank(last[at])) { own[at] = last[at]!; filled += 1; taken.push(at); }
       }
-      own.forEach((cell, at) => { if (isBlank(cell) && !isBlank(head[at])) own[at] = head[at]!; });
+      own.forEach((cell, at) => { if (isBlank(cell) && !isBlank(head[at])) { own[at] = head[at]!; taken.push(at); } else if (!taken.includes(at) && isBlank(head[at])) old.delete(at); });
       last = [...own];
-      record = { index, own, options: values, labels, sections, ...(marks.alone.has(index) ? { problem: marks.alone.get(index)! } : unsure ? { problem: `Row ${unsure} above it can be its title, but the provider did not see that row` } : {}) };
+      const above = unsure ? `Row ${unsure} above it can be its title, but the provider did not see that row` : undefined;
+      record = { index, own, options: values, labels, sections };
+      if (marks.alone.has(index)) record.problem = marks.alone.get(index)!;
+      else if (above && (labels.includes(null) || taken.some(at => old.has(at)))) record.problem = above;
+      else if (above || marks.titles.has(index)) record.titleProblem = above ?? OTHER_TITLE;
       lines.push(record);
       continue;
     }
-    if (table.unsure.has(index)) unsure = rowNumbers[index]!;
+    if (table.unsure.has(index)) { unsure = rowNumbers[index]!; record = null; [head, last].forEach(cells => cells.forEach((cell, at) => { if (!isBlank(cell)) old.add(at); })); }
     lines.push({ index, own, options: [], problem: role && role in REASONS ? REASONS[role as Why] : role === 'continued' ? 'The row belongs to a record above it, but there is none' : NO_ROLE, sections: [null, null] });
   }
   const shifted = sheet.kind === 'delimited' && table.namesAt >= 0 ? shiftedRows(rows[table.namesAt]!, lines.filter(line => !line.problem).map(line => rows[line.index]!)) : new Map<Cell[], string>();
@@ -731,7 +743,7 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
     if (out.length > maxRows) throw new AdapterError('LIMIT_EXCEEDED', `The file has more than ${maxRows} table rows.`);
   }
   const letter = (names: number[]): string => names.map(column => letters(column)).join(', ');
-  const doubted = lines.filter(line => !line.problem && marks.titles.has(line.index)).map(line => rowNumbers[line.index]!);
+  const doubted = lines.filter(line => !line.problem && line.titleProblem).map(line => rowNumbers[line.index]!);
   const guessed = columns.filter(({ proposed }) => proposed), more = [...(spread ? [spread.of, ...spread.values] : [])].filter(({ proposed }) => proposed);
   const notes = [
     ...(sheet.notes ?? []),
@@ -741,9 +753,9 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
     ...(heads ? [`${heads} rows name a thing for the rows below them. Their values in the columns ${letter([...given].sort((a, b) => a - b).map(index => all[index]!))} were repeated in these rows.`] : []),
     ...(filled ? [`${filled} blank cells in the columns ${letter(all.filter(column => table.fill.includes(column)))} were filled with the value above them.`] : []),
     ...(beside.length ? [`The cells ${beside.slice(0, 12).join(', ')}${beside.length > 12 ? ' and more' : ''} stand beside records but are no part of them, such as a total, so they were left out.`] : []),
-    ...(joined ? [`${joined} rows hold more text for the row above them, so they were joined to it.`] : []),
+    ...(joined.length ? [joined.length === 1 ? `Row ${joined[0]} holds more text for the row above it, so it was joined to it.` : `The rows ${ranges(joined)} hold more text for the rows above them, so they were joined to them.`] : []),
     ...(again ? [`${again} repeated header rows were skipped.`] : []),
-    ...(doubted.length ? [`The readings do not agree on the title above ${doubted.length === 1 ? 'row' : 'the rows'} ${ranges(doubted)}.${levels.length ? ' If a mapping reads a section column, these rows are set aside.' : ''}`] : [])
+    ...(doubted.length ? [`It is not certain which title stands above ${doubted.length === 1 ? 'row' : 'the rows'} ${ranges(doubted)}.${levels.length ? ' If a mapping reads a section column, these rows are set aside.' : ''}`] : [])
   ];
   return {
     kind: sheet.kind, sheet: sheet.sheet ?? null, heading: sheet.heading ?? null,
@@ -753,7 +765,7 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
     ...(table.title ? { titles: [table.title] } : {}),
     ...(sheet.money ? { money: positions.flatMap((column, index) => sheet.money!.includes(column) ? [index] : []) } : {}),
     notes,
-    settled: { positions, named: table.namesAt >= 0, proposed: proposals.flatMap((proposed, index) => proposed ? [index] : []), sections: levels.map(level => [null, ...out.map(({ line }) => line.sections[level]!)]), titleProblems: [undefined, ...out.map(({ line }) => marks.titles.has(line.index) ? OTHER_TITLE : undefined)] }
+    settled: { positions, named: table.namesAt >= 0, proposed: proposals.flatMap((proposed, index) => proposed ? [index] : []), sections: levels.map(level => [null, ...out.map(({ line }) => line.sections[level]!)]), titleProblems: [undefined, ...out.map(({ line }) => line.titleProblem)] }
   };
 }
 

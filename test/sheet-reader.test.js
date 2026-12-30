@@ -97,7 +97,7 @@ test('blank cells of a second lot take the product above, and a new product ends
   const expected = [[2, 'Buffer', 7, 'L1', 2], [3, 'Buffer', 7, 'L2', 5], [4, 'Saline', null, 'L3', 1], [5, 'Saline', null, 'L4', 4], [6, 'Dye (keep cold)', 3, 'L5', 3]];
   const { tables: [table] } = await read(workbook({ Lab: rows }), model(sheet(right)));
   assert.deepEqual(good(table), expected);
-  assert.match(table.notes.join(' '), /3 blank cells in the columns A, B were filled.*1 rows hold more text/);
+  assert.match(table.notes.join(' '), /3 blank cells in the columns A, B were filled.*Row 7 holds more text for the row above it/);
   // A head with a lot of its own is the first record of its group.
   const { tables: [other] } = await read(workbook({ Lab: rows }), model(sheet({ ...right, fill: 'A', heads: '2' })));
   assert.deepEqual(good(other), expected);
@@ -282,6 +282,35 @@ test('a title and a remark between the names and the records are no rows of the 
   assert.match(warnings.join(' '), /outside of its tables in row 3\./);
 });
 
+/** A long list with a title over each group. A title has the same kinds of cells as the article without a price in row 4. The maker stands in the first row of a group only. */
+const longList = (groups, size) => {
+  const rows = [['Code', 'Name', 'Price', 'Maker']];
+  for (let group = 1; group <= groups; group++) rows.push([`G-${group}`, `Group ${group}`], ...Array.from({ length: size }, (_, index) => index + 1).map(item => [`K-${group}-${item}`, `Article ${group}-${item}`, group === 1 && item === 2 ? null : group + item, item === 1 && group % 3 ? `Maker ${group}` : null]));
+  return rows;
+};
+const longAnswer = ({ input }) => sheet({ columns: ['A A1', 'B B1', 'C C1', 'D D1'], records: `2-${/up to row (\d+)/.exec(input)[1] % 1000}`, titles: [...input.matchAll(/^(\d+): \w+ "G-\d+"/gm)].map(([, row]) => `A${row % 1000}:B${row % 1000}`).join(' '), fill: 'D' });
+
+test('the model sees each title of a long list if there are few of them', async () => {
+  const rows = longList(30, 20), provider = model(longAnswer), { tables: [table] } = await read(workbook({ Stock: rows }), provider);
+  assert.match(provider.seen[0].input, /and 631 rows with values.* of them are shown/);
+  assert.equal(provider.seen[0].input.match(/"G-\d+"/g).length, 30);
+  assert.equal(good(table).filter(([row, code, , , , section]) => code.split('-')[1] === section.split(' ').at(-1)).length, 600);
+});
+
+test('a title that the model did not see makes only the title of the rows below it uncertain', async () => {
+  const rows = longList(150, 4), provider = model(longAnswer), { tables: [table], warnings } = await read(workbook({ Stock: rows }), provider);
+  const titles = new Set([...provider.seen[0].input.matchAll(/"G-(\d+)"/g)].map(([, group]) => Number(group)));
+  assert.ok(titles.size > 5 && titles.size < 100);
+  assert.match(warnings.join(' '), /did not see in rows/);
+  const isSeen = ({ cells }) => titles.has(Number(cells[0].split('-')[1])), records = table.rows.filter(({ cells }) => /^K-/.test(cells[0])), hidden = records.filter(row => !isSeen(row));
+  assert.equal(records.length, 600);
+  assert.ok(records.filter(isSeen).every(row => !row.problem && row.cells[4].endsWith(`Group ${row.cells[0].split('-')[1]}`)));
+  // Each third group has no maker. The maker of the group before it can be wrong there, so these rows are set aside.
+  const third = hidden.filter(({ cells }) => Number(cells[0].split('-')[1]) % 3 === 0), others = hidden.filter(row => !third.includes(row));
+  assert.ok(third.length && third.every(row => /^Row \d+ above it can be its title/.test(row.problem)));
+  assert.ok(others.length && others.every(row => !row.problem && /^Row \d+ above it can be its title/.test(row.titleProblem) && row.cells[3] === `Maker ${row.cells[0].split('-')[1]}`));
+});
+
 test('if the readings do not agree, the rows that differ get a mark', async () => {
   const rows = [['Article', 'Name', 'Price'], ['K-100', 'Wall hook', 4.1], ['K-200', 'Door hook', 5.2], [null, 'Hook for doors', 5.4], ['K-300', 'Coat rail', 9.9], ['K-400', 'Towel rail', 12.4]];
   const one = extra => sheet({ columns: ['A A1', 'B B1', 'C C1'], records: '2-6', ...extra });
@@ -301,7 +330,7 @@ test('if only the title above a row is in doubt, only a mapping that reads the t
   assert.deepEqual(good(table).map(([row]) => row), [3, 5, 8, 9]);
   const doubted = table.rows.filter(row => row.titleProblem).map(({ row }) => row);
   assert.deepEqual(doubted, [8, 9]);
-  assert.match(table.notes.join(' '), /do not agree on the title above/);
+  assert.match(table.notes.join(' '), /not certain which title stands above/);
   const schema = { name: 'articles', columns: [{ name: 'code', type: 'string', required: true }, { name: 'price', type: 'number' }, { name: 'category', type: 'string' }] };
   const run = async category => { const fields = { code: { op: 'text', source: 'Article' }, price: { op: 'number', source: 'Price' }, category }; const mapping = { ...await suggestMapping({ schema, table }), fields: Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, { ...field, status: 'ok' }])) }; return applyMapping({ schema, table, approved: approveMapping({ schema, table, mapping, reviewed: ['code', 'price', 'category'] }) }); };
   const without = await run({ op: 'skip' }), withTitle = await run({ op: 'text', source: table.sectionColumn });
