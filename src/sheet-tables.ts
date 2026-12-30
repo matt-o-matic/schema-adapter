@@ -320,32 +320,49 @@ function reader({ sheet, width, moveRows, moveColumns }: View, problems: string[
     const [from, to] = name.split(':');
     const first = cell(from!, place);
     if (!to || !first) return first ? [first] : [];
-    const [, letter, number] = CELL.exec(to) ?? [], end = letter ? columnOf(letter.toUpperCase()) - moveColumns : -1, bottom = byNumber.get(Number(number) - moveRows);
-    if (end < 0 || end >= width || bottom === undefined || bottom < first.row || bottom - first.row > 5) { problems.push(`${place}: "${name.slice(0, 20)}" is no range of the sheet.`); return [first]; }
+    const [, letter, number] = CELL.exec(to) ?? [], end = letter ? Math.min(columnOf(letter.toUpperCase()) - moveColumns, width - 1) : -1, bottom = indexFrom(Number(number) - moveRows + 1) - 1;
+    if (end < 0 || !(bottom >= first.row) || bottom - first.row > 5) { problems.push(`${place}: "${name.slice(0, 20)}" is no range of the sheet.`); return [first]; }
     const found: Address[] = [];
     for (let row = first.row; row <= bottom; row++) for (let at = first.column; at <= end; at++) if (!isBlank(rows[row]![at])) found.push({ row, column: at });
     return found;
   };
   // An answer that names the same rows again and again must not cost time without end.
   let budget = 20 * rows.length + 10_000;
-  const span = (text: string, place: string): [number, number][] => words(text).flatMap(word => {
+  const spend = (count: number): boolean => {
+    budget -= count;
+    if (budget < 0 && !problems.includes(TOO_MANY)) problems.push(TOO_MANY);
+    return budget >= 0;
+  };
+  /** The cells with a value in a part of the sheet that is no part of a table. A merged cell can go past the values of the sheet. */
+  const area = (name: string, place: string): Address[] => {
+    const [from, to] = name.split(':').map(part => CELL.exec(part));
+    if (!to) return cells(name, place);
+    const [left, right] = [from, to].map(part => part ? columnOf(part[1]!.toUpperCase()) - moveColumns : -1) as [number, number], [top, bottom] = [from, to].map(part => Number(part?.[2]) - moveRows) as [number, number];
+    if (left < 0 || left >= width || right < left || !(top >= 1 && top <= last && bottom >= top)) { problems.push(`${place}: "${name.slice(0, 20)}" is no range of the sheet.`); return []; }
+    const start = indexFrom(top), stop = indexFrom(bottom + 1) - 1, end = Math.min(right, width - 1), found: Address[] = [];
+    if (!spend((stop - start + 1) * (end - left + 1))) return [];
+    for (let row = start; row <= stop; row++) for (let at = left; at <= end; at++) if (!isBlank(rows[row]![at])) found.push({ row, column: at });
+    return found;
+  };
+  /** The rows of an address such as "5-38". `cut` takes the part that is in the sheet. */
+  const span = (text: string, place: string, cut = false): [number, number][] => words(text).flatMap(word => {
     // Some answers name the cells of a row.
-    const [, from, to = from] = RANGE.exec(word.replace(/\$?[A-Z]{1,3}\$?(?=\d)/gi, '')) ?? [], first = Number(from) - moveRows, end = Number(to) - moveRows;
+    const [, from, to = from] = RANGE.exec(word.replace(/\$?[A-Z]{1,3}\$?(?=\d)/gi, '')) ?? [], first = Number(from) - moveRows, end = cut && first <= last ? Math.min(Number(to) - moveRows, last) : Number(to) - moveRows;
     if (!from || first < 1 || end > last || end < first) { problems.push(`${place}: "${word.slice(0, 20)}" are no rows of the sheet.`); return []; }
     const start = indexFrom(first), stop = indexFrom(end + 1) - 1;
-    budget -= stop - start + 1;
-    if (budget >= 0) return [[start, stop] as [number, number]];
-    if (!problems.includes(TOO_MANY)) problems.push(TOO_MANY);
-    return [];
+    return spend(stop - start + 1) ? [[start, stop] as [number, number]] : [];
   });
   return {
-    column, span,
+    column, span, area,
     columns: (text: string, place: string): number[] => words(text).flatMap(word => column(word, place) ?? []),
     cells: (text: string, place: string): Address[] => words(text).flatMap(word => cells(word, place)),
     /** One text for each address. "A5:B5" is one title in two cells. */
     titles: (text: string, place: string): Address[][] => words(text).map(word => cells(word, place)).filter(found => found.length)
   };
 }
+
+/** A long sheet has more rows than a function can have arguments. */
+const lowest = (rows: number[]): number => rows.reduce((least, row) => Math.min(least, row), Infinity);
 
 const LONGEST_NAME = 40;
 /** A name that the model proposes is the only text of it that can reach the table, so it is short and has plain signs only. */
@@ -367,8 +384,8 @@ export function placeTables(answer: SheetAnswer, view: View): Checked {
   const used = new Set<number>(), key = (row: number, column: number): number => row * width + column;
   const outsideRows = new Set<number>();
   for (const word of words(answer.outside)) {
-    if (/[a-z]/i.test(word)) for (const { row, column } of read.cells(word, 'outside')) used.add(key(row, column));
-    else for (const [from, to] of read.span(word, 'outside')) for (let row = from; row <= to; row++) outsideRows.add(row);
+    if (/[a-z]/i.test(word)) for (const { row, column } of read.area(word, 'outside')) used.add(key(row, column));
+    else for (const [from, to] of read.span(word, 'outside', true)) for (let row = from; row <= to; row++) outsideRows.add(row);
   }
   const tables: Placed[] = [];
   answer.tables.forEach((table, number) => {
@@ -382,7 +399,7 @@ export function placeTables(answer: SheetAnswer, view: View): Checked {
     }).sort((a, b) => a.at - b.at);
     columns.forEach(({ at }, index) => { if (columns[index - 1]?.at === at) problems.push(`${place}: the column ${letters(at + view.moveColumns)} is there two times.`); });
     const roles = new Map<number, Role>(), titles = new Map<number, string>();
-    const give = (text: string, role: Role, part: string): void => { for (const [from, to] of read.span(text, `${place}.${part}`)) for (let row = from; row <= to; row++) roles.set(row, role); };
+    const give = (text: string, role: Role, part: string, cut = false): void => { for (const [from, to] of read.span(text, `${place}.${part}`, cut)) for (let row = from; row <= to; row++) roles.set(row, role); };
     give(table.records, 'record', 'records');
     const records = [...roles.keys()];
     if (!records.length) { problems.push(`${place} has no records.`); return; }
@@ -392,10 +409,10 @@ export function placeTables(answer: SheetAnswer, view: View): Checked {
       const only = new Map<number, Set<number>>();
       give(words(text).filter(word => {
         if (!/[a-z]/i.test(word)) return true;
-        const cells = read.cells(word, `${place}.leftOut[${index}]`);
+        const cells = read.area(word, `${place}.leftOut[${index}]`);
         for (const { row, column } of cells) only.set(row, (only.get(row) ?? new Set()).add(column));
         return false;
-      }).join(' '), why, `leftOut[${index}]`);
+      }).join(' '), why, `leftOut[${index}]`, true);
       // "G12" for a total beside a record leaves the record in the table.
       for (const [row, cells] of only) if (roles.get(row) === 'record' && own.some(column => !isBlank(rows[row]![column]) && !cells.has(column))) apart.set(row, cells); else roles.set(row, why);
     });
@@ -406,7 +423,7 @@ export function placeTables(answer: SheetAnswer, view: View): Checked {
       titles.set(cells[0]!.row, cells.map(textAt).join(' '));
       for (const cell of cells) used.add(key(cell.row, cell.column));
     }
-    const first = Math.min(...records.filter(row => roles.get(row) === 'record' || roles.get(row) === 'head'));
+    const first = lowest(records.filter(row => roles.get(row) === 'record' || roles.get(row) === 'head'));
     // Some answers also name the cells where the same name comes again below.
     for (const column of columns) {
       const above = column.cells.filter(({ row }) => row < first), below = column.cells.filter(({ row }) => row >= first);
@@ -428,7 +445,7 @@ export function placeTables(answer: SheetAnswer, view: View): Checked {
     const numbers = names.filter(({ row, column }) => ['n', 'd'].includes(typeOf(rows[row]![column])));
     if (numbers.length) doubts.push(`${place}: ${numbers.slice(0, 5).map(show).join(', ')} is a value and no name of a column. If the file has no names, use "" and propose names.`);
     const all = [...roles.keys()];
-    tables.push({ title: title.map(textAt).join(' '), over: null, columns, roles, titles, apart, fill: [...new Set(read.columns(table.fill, `${place}.fill`))], spread, from: Math.min(...all), to: Math.max(...all), namesAt: Math.max(-1, ...nameRows), away: new Set([...outsideRows, ...title.map(({ row }) => row)]), unsure: new Set() });
+    tables.push({ title: title.map(textAt).join(' '), over: null, columns, roles, titles, apart, fill: [...new Set(read.columns(table.fill, `${place}.fill`))], spread, from: lowest(all), to: all.reduce((most, row) => Math.max(most, row), -1), namesAt: Math.max(-1, ...nameRows), away: new Set([...outsideRows, ...title.map(({ row }) => row)]), unsure: new Set() });
   });
   nameLists(tables);
   // A head with a value where the row below has its own one is the first record of its group.
@@ -436,12 +453,19 @@ export function placeTables(answer: SheetAnswer, view: View): Checked {
     if (role !== 'head') continue;
     let below = row + 1;
     while (below <= table.to && table.roles.get(below) !== 'record' && table.roles.get(below) !== 'head') below += 1;
-    const both = table.roles.get(below) === 'record' ? table.columns.filter(({ at }) => !isBlank(rows[row]![at]) && !isBlank(rows[below]![at])) : [];
+    // A cell that is merged down stands in both rows, and says nothing about the head.
+    const isMerged = (column: number): boolean => rows[row]![column] === rows[below]![column] && (sheet.covers ?? []).some(({ from, top, to, bottom }) => column >= from && column <= to && top <= sheet.rowNumbers[row]! && bottom >= sheet.rowNumbers[below]!);
+    const both = table.roles.get(below) === 'record' ? table.columns.filter(({ at }) => !isBlank(rows[row]![at]) && !isBlank(rows[below]![at]) && !isMerged(at)) : [];
     if (both.length) { table.roles.set(row, 'record'); table.fill = [...table.fill, ...table.columns.map(({ at }) => at).filter(at => !table.fill.includes(at) && !isBlank(rows[row]![at]) && isBlank(rows[below]![at]))]; }
   }
   const covers = tables.map(({ columns, spread }) => new Set([...columns.map(({ at }) => at), ...(spread?.options.flatMap(option => option.columns) ?? [])]));
+  // Tables that stand one below the other can share the row of names. The records between them are in one of them only.
+  tables.forEach((table, index) => {
+    const names = [...table.roles].flatMap(([row, role]) => role === 'names' ? [row] : []), start = lowest([...table.roles].flatMap(([row, role]) => role === 'names' ? [] : [row]));
+    if (tables.some((other, at) => at !== index && names.some(row => other.roles.get(row) === 'names') && [...covers[at]!].some(column => covers[index]!.has(column)) && [...other.roles].some(([row, role]) => role !== 'names' && row > table.from && row < start))) table.from = start;
+  });
   tables.forEach((table, index) => tables.slice(0, index).forEach((other, before) => {
-    const both = [...covers[index]!].filter(column => covers[before]!.has(column)), row = both.length ? shown.find(at => table.roles.has(at) && other.roles.has(at) && both.some(column => !isBlank(rows[at]![column]))) : undefined;
+    const both = [...covers[index]!].filter(column => covers[before]!.has(column)), row = both.length ? shown.find(at => table.roles.has(at) && other.roles.has(at) && !(table.roles.get(at) === 'names' && other.roles.get(at) === 'names') && both.some(column => !isBlank(rows[at]![column]))) : undefined;
     if (row !== undefined) problems.push(`tables[${before}] and tables[${index}] both have the cells of row ${nameRow(row)} in column ${letters(both[0]! + view.moveColumns)}. A cell can be in one table only.`);
   }));
   const without = new Set<number>(), beside = new Map<string, { table: number; column: number; cells: Address[] }>();
@@ -574,6 +598,15 @@ function doubtsOf(table: Placed, number: number, { sheet, shown }: View, kinds: 
   const next = (row: number): number | undefined => { for (let at = row + 1; at <= table.to; at++) if (!isShown.has(at) || (table.roles.has(at) && !['note', 'names', 'form', 'total'].includes(table.roles.get(at)!))) return at; return undefined; };
   const empty = of('head').filter(row => { const at = next(row); return at === undefined || (isShown.has(at) && !['record', 'continued'].includes(table.roles.get(at)!)); });
   if (empty.length) doubts.push(`${place}: ${list(empty)} ${empty.length === 1 ? 'is a head' : 'are heads'} without a record below: ${empty.slice(0, 6).map(first).join(', ')}. If such a row names one thing with its values, it is a record.`);
+  // A record below a head has no name of its own. Such a text is often a second line about the head.
+  const doubled: Address[] = [];
+  let head: Cell[] | null = null, headRow = 0, firstHead = 0;
+  for (const row of inside) {
+    const role = table.roles.get(row)!;
+    if (role === 'head') { head = rows[row]!; headRow = row; } else if (role === 'title' || role === 'subtitle') head = null;
+    else if (role === 'record' && head) for (const { at } of table.columns) if (!isBlank(rows[row]![at]) && !isBlank(head[at]) && plain(rows[row]![at]) !== plain(head[at]) && !table.apart.get(row)?.has(at)) { if (!doubled.length) firstHead = headRow; doubled.push({ row, column: at }); }
+  }
+  if (doubled.length) doubts.push(`${place}: ${doubled.slice(0, 6).map(show).join(', ')} ${doubled.length === 1 ? 'stands' : 'stand'} in a record below a head, in a column where the head has a value too, such as row ${nameRow(firstHead)}. The value of the head is then not used. If the text only says more about the head, name the cell in leftOut with "note". If it names another thing, the row is no variant of the head.`);
   const bare = of('title').filter(row => next(row) === undefined);
   if (bare.length) doubts.push(`${place}: ${list(bare)} ${bare.length === 1 ? 'is a title' : 'are titles'} without a record below.`);
   const beside = (row: number): number[] => { const labels = table.spread && (row <= table.namesAt || table.spread.labels.has(row)) ? new Set(table.spread.options.flatMap(({ columns }) => columns)) : null; return labels ? filled(row).filter(column => !labels.has(column)) : filled(row); };
@@ -704,11 +737,13 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
         if (!isBlank(own[at])) break;
         if (!isBlank(last[at])) { own[at] = last[at]!; filled += 1; taken.push(at); }
       }
+      const twice = own.findIndex((cell, at) => !isBlank(cell) && !isBlank(head[at]) && plain(cell) !== plain(head[at]));
       own.forEach((cell, at) => { if (isBlank(cell) && !isBlank(head[at])) { own[at] = head[at]!; taken.push(at); } else if (!taken.includes(at) && isBlank(head[at])) old.delete(at); });
       last = [...own];
       const above = unsure ? `Row ${unsure} above it can be its title, but the provider did not see that row` : undefined;
       record = { index, own, options: values, labels, sections };
       if (marks.alone.has(index)) record.problem = marks.alone.get(index)!;
+      else if (twice >= 0) record.problem = `The row has a value of its own in the column ${letters(all[twice]!)}, where the row that names the thing has one too`;
       else if (above && (labels.includes(null) || taken.some(at => old.has(at)))) record.problem = above;
       else if (above || marks.titles.has(index)) record.titleProblem = above ?? OTHER_TITLE;
       lines.push(record);

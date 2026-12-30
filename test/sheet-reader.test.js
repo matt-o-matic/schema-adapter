@@ -91,6 +91,38 @@ test('a head gives its values to the rows of its variants, and titles have two l
   assert.match(table.notes.join(' '), /3 rows name a thing for the rows below them.*columns A, D/);
 });
 
+test('a merged cell does not make a record of a head, and a text below a head is no name', async () => {
+  const rows = [['Product', 'Code', 'Storage', 'Price', 'From'], ['Bread mix', 'M-1', 'Keep cool'], [null, null, null, 8, 50], ['In a paper bag', null, null, 7.75, 501], ['Soup mix', 'M-2', 'Keep dry'], [null, null, null, 6, 50], [null, null, null, 5, 501]];
+  const file = workbook({ Shop: rows }, { sheetXml: { Shop: '<mergeCells><mergeCell ref="C2:C3"/></mergeCells>' } }), layout = { columns: ['A A1', 'B B1', 'C C1', 'D D1', 'E E1'], records: '2-7', heads: '2, 5' };
+  const expected = [[3, 'Bread mix', 'M-1', 'Keep cool', 8, 50], [4, 'Bread mix', 'M-1', 'Keep cool', 7.75, 501], [6, 'Soup mix', 'M-2', 'Keep dry', 6, 50], [7, 'Soup mix', 'M-2', 'Keep dry', 5, 501]];
+  const provider = model(sheet(layout), sheet({ ...layout, leftOut: { note: 'A4' } })), { tables: [table] } = await read(file, provider);
+  assert.match(provider.seen[1].input, /A4 "In a paper bag" stands in a record below a head, .* such as row 2/);
+  assert.deepEqual(good(table), expected);
+  // If the model keeps its answer, a person decides.
+  const { tables: [kept] } = await read(file, model(sheet(layout)));
+  assert.deepEqual(good(kept), expected.filter(([row]) => row !== 4));
+  assert.match(held(kept)[0][1], /value of its own in the column A/);
+});
+
+test('two tables below each other can share the row of names', async () => {
+  const rows = [['Article', 'Price', 'Length'], ['Rope', 4, 10], ['Cord', 3, 20], ['Sold by weight'], ['Nails', 9, null, 1.5], ['Screws', 11, null, 2.5]];
+  const provider = model(sheet([{ columns: ['A A1', 'B B1', 'C C1'], records: '2-3' }, { title: 'A4', columns: ['A A1', 'B B1', 'D =Weight'], records: '5-6' }])), { tables } = await read(workbook({ Shop: rows }), provider);
+  assert.equal(provider.seen.length, 2);
+  assert.deepEqual(tables.map(table => [table.columns, good(table), held(table)]), [
+    [['Article', 'Price', 'Length'], [[2, 'Rope', 4, 10], [3, 'Cord', 3, 20]], []],
+    [['Article', 'Price', 'Weight'], [[5, 'Nails', 9, 1.5], [6, 'Screws', 11, 2.5]], []]
+  ]);
+});
+
+test('an address can go past the last value, because a merged cell does so too', async () => {
+  const rows = [['Price list'], ...LIST, ['See the shop']], file = workbook({ Stock: rows }, { sheetXml: { Stock: '<mergeCells><mergeCell ref="A1:H1"/><mergeCell ref="A7:F9"/></mergeCells>' } });
+  const provider = model(sheet({ title: 'A1:H1', columns: ['A A2', 'B B2', 'C C2'], records: '3-6' }, 'A7:F9')), { tables: [table] } = await read(file, provider);
+  assert.deepEqual([provider.seen.length, good(table).length, table.titles], [1, 4, ['Price list']]);
+  const lines = model(sheet({ title: 'A1:H1', columns: ['A A2', 'B B2', 'C C2'], records: '3-6' }, '7-9'));
+  await read(file, lines);
+  assert.equal(lines.seen.length, 1);
+});
+
 test('blank cells of a second lot take the product above, and a new product ends its values', async () => {
   const rows = [['Product', 'Total', 'Lot', 'Left'], ['Buffer', 7, 'L1', 2], [null, null, 'L2', 5], ['Saline', null, 'L3', 1], [null, null, 'L4', 4], ['Dye', 3, 'L5', 3], ['(keep cold)']];
   const right = { columns: ['A A1', 'B B1', 'C C1', 'D D1'], records: '2-6', fill: 'A B', continued: '7' };
@@ -378,9 +410,9 @@ test('the request shows marks, amounts, merged cells and formulas', async () => 
   assert.deepEqual(good(table).length, 2);
 });
 
-test('a request for 100,000 rows does not grow with the file, and each row gets the role of its kind', async () => {
+test('a request for 150,000 rows does not grow with the file, and each row gets the role of its kind', async () => {
   const lines = ['Code,Name,Price'];
-  for (let group = 0; group < 100; group++) { lines.push(`Group ${group} of the list,,`); for (let row = 0; row < 999; row++) lines.push(`K-${group}-${row},Part ${row},${row}.50`); }
+  for (let group = 0; group < 150; group++) { lines.push(`Group ${group} of the list,,`); for (let row = 0; row < 999; row++) lines.push(`K-${group}-${row},Part ${row},${row}.50`); }
   lines[44_444] = 'Closed,today,no price';
   const provider = model(({ input }) => {
     const titles = [...input.matchAll(/^(\d+): ([A-Z]+) "Group \d+ of the list"$/gm)].map(([, row, column]) => [row, column]), start = /columns ([A-Z]+) to/.exec(input)[1], back = { A: 0, D: 1000, K: 5000 }[start];
@@ -392,8 +424,8 @@ test('a request for 100,000 rows does not grow with the file, and each row gets 
   assert.ok(performance.now() - started < 60_000);
   assert.ok(provider.seen.every(({ input }) => input.length < 40_000));
   const rows = good(table);
-  assert.equal(rows.length, 99_899);
-  assert.deepEqual([rows[0], rows.at(-1)], [[3, 'K-0-0', 'Part 0', '0.50', 'Group 0 of the list'], [100_001, 'K-99-998', 'Part 998', '998.50', 'Group 99 of the list']]);
+  assert.equal(rows.length, 149_849);
+  assert.deepEqual([rows[0], rows.at(-1)], [[3, 'K-0-0', 'Part 0', '0.50', 'Group 0 of the list'], [150_001, 'K-149-998', 'Part 998', '998.50', 'Group 149 of the list']]);
   assert.deepEqual(warnings, []);
   assert.deepEqual(held(table).filter(([, problem]) => /note/.test(problem)).map(([row]) => row), [44_445]);
 });
