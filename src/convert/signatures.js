@@ -1,6 +1,7 @@
 // Content-signature checks. They run before a file is parsed, so a renamed or damaged file
 // gets a clear message and not a parser error.
 import { AdapterError } from '../errors.js';
+import { wide } from './charset.js';
 
 const starts = signature => bytes => signature.every((value, index) => bytes[index] === value);
 const ascii = (bytes, start, end) => Buffer.from(bytes.subarray(start, end)).toString('latin1');
@@ -49,7 +50,7 @@ export function checkSignature(bytes, format, name) {
     if (!starts([0x50, 0x4b, 0x03, 0x04])(bytes)) mismatch(OFFICE[format]);
   } else {
     const utf16 = starts([0xff, 0xfe])(bytes) || starts([0xfe, 0xff])(bytes);
-    if (!utf16 && bytes.includes(0)) mismatch(`${format.toUpperCase()} file`);
+    if (!utf16 && bytes.includes(0) && !wide(bytes)) mismatch(`${format.toUpperCase()} file`);
   }
 }
 

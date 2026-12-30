@@ -46,7 +46,7 @@ const HAS_DIGIT = /\d/;
 const NAMES_THE_ITEM = /(?:^|[^\p{L}])(?:lot|sku|code|asset|serial)(?![\p{L}])/iu;
 
 /** The mark that starts the decimals, if the text proves it. 1,666 proves nothing. */
-function decimalMark(printed: string): '.' | ',' | 'either' | null {
+export function decimalMark(printed: string): '.' | ',' | 'either' | null {
   const marks = printed.replace(/[^.,]/g, '');
   if (!marks) return null;
   const last = marks.at(-1) as '.' | ',';

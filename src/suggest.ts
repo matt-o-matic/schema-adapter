@@ -54,7 +54,8 @@ function numberFacts(field: NumberFormat, column: SchemaColumn, sources: ColumnP
   else if (marks.has(',')) { field.decimal = ','; notes.push('The numbers have a decimal comma.'); }
   else {
     const read = marks.has('either') && !marks.has('.') ? threeDigits(column, sources, profiles) : { decimal: '.' as const, note: '' };
-    if (read.decimal === ',') field.decimal = ','; else delete field.decimal;
+    // The mark is written down if a person has to check it. Without it, applyMapping refuses such numbers.
+    if (read.decimal === ',' || read.note) field.decimal = read.decimal; else delete field.decimal;
     if (read.note) { limit = 0.6; notes.push(read.note); }
   }
   if (sources.some(item => item.percents)) {

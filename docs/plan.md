@@ -280,6 +280,9 @@ a number with a decimal comma when the field does not set `decimal`, a percentag
 and a row that has fewer or more cells than the header.
 Numbers keep the text of the source file until an operation parses them, so a long identifier in JSON or Excel does not change.
 
+A column in which each number has exactly three digits behind its only mark, such as 8.099, does not prove its decimal mark. For a suggestion, the mark counts as a thousands mark for money and whole numbers, unless other amounts of the file prove a decimal point. A person checks it, unless the mark is a comma and another column proves the decimal point.
+An approved mapping is used for later files, which nobody checks. So if its field does not set `decimal`, and a later file has such a column with points, those rows go to quarantine.
+
 Rules for suggestions:
 
 - If a target name has a number or a month, the source header must have the same one.

@@ -1,5 +1,6 @@
 // Applies a mapping to every row. Rows are independent, so one bad cell sets aside one row.
-import { coerce, ConversionError, isBlank, runOperation, toText } from './ops.js';
+import { coerce, ConversionError, isBlank, readNumber, runOperation, toText } from './ops.js';
+import { decimalMark } from './profile.js';
 import type { Cell, MappingResult, OutputRow, OutputValue, SuggestedField, Table, TableSchema } from './types.js';
 
 export interface MovedRecord {
@@ -47,11 +48,38 @@ function reader(table: Table, fields: Fields) {
   };
 }
 
+const UNDECIDED = 'The point can start the decimals or separate the thousands, as in 8.099; set decimal to "." or ","';
+/** A text such as 8.099, which is 8.099 or 8099. */
+const isUndecided = (value: Cell): boolean => { const read = typeof value === 'string' && value.includes('.') ? readNumber(value) : null; return read !== null && read.printed.includes('.') && decimalMark(read.printed) === 'either'; };
+
+/**
+ * The number columns in which each point has exactly three digits behind it, if their field does not say what the point is. A mapping
+ * is approved once and used for later files, so nobody looks at such a column again.
+ */
+function undecidedSources(table: Table, fields: Fields): Set<string> {
+  const found = new Set<string>();
+  for (const field of Object.values(fields)) {
+    if ((field.op !== 'number' && field.op !== 'integer' && field.op !== 'sum') || field.decimal !== undefined) continue;
+    for (const source of field.op === 'sum' ? field.sources : [field.source]) {
+      const at = table.columns.indexOf(source);
+      let some = false, proven = false;
+      for (const { cells, problem } of table.rows) {
+        const cell = cells[at] ?? null;
+        if (problem || typeof cell !== 'string' || !cell.includes('.')) continue;
+        if (isUndecided(cell)) some = true;
+        else if (readNumber(cell)?.printed.includes('.')) { proven = true; break; }
+      }
+      if (some && !proven) found.add(source);
+    }
+  }
+  return found;
+}
+
 export function executeMapping(schema: TableSchema, table: Table, fields: Fields): Omit<MappingResult, 'ready'> {
   const { note, read } = reader(table, fields);
   const rows: OutputRow[] = [];
   const rowSources: MappingResult['rowSources'] = [];
-  const quarantine: MappingResult['quarantine'] = [], titled = titledTargets(table, schema, fields);
+  const quarantine: MappingResult['quarantine'] = [], titled = titledTargets(table, schema, fields), undecided = undecidedSources(table, fields);
   for (const { row, page, cells, problem, titleProblem } of table.rows) {
     const errors: { column: string; value: string; reason: string }[] = [];
     if (problem) errors.push({ column: '', value: cells.map(toText).join(' | ').slice(0, 200), reason: problem });
@@ -62,7 +90,11 @@ export function executeMapping(schema: TableSchema, table: Table, fields: Fields
       for (const column of schema.columns) {
         const field = fields[column.name]!;
         try {
-          const value: OutputValue = runOperation(field, source => read(cells, field, source));
+          const value: OutputValue = runOperation(field, source => {
+            const cell = read(cells, field, source);
+            if (undecided.has(source) && (field.op === 'number' || field.op === 'integer' || field.op === 'sum') && field.decimal === undefined && isUndecided(cell)) throw new ConversionError(UNDECIDED, cell);
+            return cell;
+          });
           output[column.name] = coerce(value, column, 'order' in field ? { order: field.order } : {});
           if (column.required && output[column.name] === null) throw new ConversionError('Required value is missing', '');
         } catch (error) {

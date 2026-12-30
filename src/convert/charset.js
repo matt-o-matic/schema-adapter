@@ -117,7 +117,10 @@ export function wide(bytes) {
   for (let at = 0; at < end; at++) if (!bytes[at]) zeros[at & 1] += 1;
   const [big, little] = zeros;
   if (bytes.length % 2 || Math.max(big, little) * 20 < end || Math.min(big, little) * 20 > Math.max(big, little)) return null;
-  return big > little ? 'UTF-16BE' : 'UTF-16LE';
+  const name = big > little ? 'UTF-16BE' : 'UTF-16LE';
+  // A few zeros in a damaged file of one byte per character are not enough: the text must have line ends, and no control characters.
+  const text = decode(bytes.subarray(0, end), name);
+  return /[\r\n]/.test(text) && !/[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text) ? name : null;
 }
 
 /** The text of a file, and a warning if the character set is a guess. `named` is a set that the file names itself. */

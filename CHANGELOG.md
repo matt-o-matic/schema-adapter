@@ -18,6 +18,9 @@ The first version.
 - Reads dates with a time behind them, such as "2019 Jul 29 12:00:00 AM", and month names in several languages. Reads the empty words of a database, such as `NULL` and `\N`, as blank.
 - Leaves out an optional field that most rows cannot fill, for review, so that it does not set aside those rows.
 - Keeps all digits of a long serial number in a spreadsheet.
+- Marks a column with numbers such as 8.099 and 12.990 for review, because the point can stand for thousands or for decimals. An approved mapping does not read such a column in a later file, unless it sets `decimal`.
+- Finds the character set of a text file that is not UTF-8, such as Windows, Mac, DOS, Cyrillic or UTF-16, and names it in a warning.
+- Marks a field for review if a title between the rows was lost, or if many rows have no name.
 - Reads decimal commas, percentages, currency signs of about 40 countries, and Indian digit groups with a rupee sign, with the format set for each column.
 - Proposes a schema from SQL, JSON Schema, a data dictionary or sample data.
 - Suggests a column mapping with local rules or with a model, and converts rows with an approved mapping.

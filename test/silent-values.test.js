@@ -41,6 +41,32 @@ test('a number with exactly three digits behind its only mark goes to a person, 
   assert.deepEqual(await read(weight, 'Weight', ['1.250', '0.750']), ['ok', 1.25, 0.75]);
 });
 
+test('an approved mapping does not read 8.099 in a later file if nobody said what the point is', async () => {
+  const schema = { name: 'items', columns: [column('name'), column('price', 'number')] };
+  const list = (...prices) => table(['Name', 'Price'], prices.map((price, index) => [`Lamp ${'abcdefgh'[index]}`, price]));
+  const approve = (source, field) => approveMapping({ schema, table: source, mapping: { fields: { name: { op: 'text', source: 'Name' }, price: { op: 'number', source: 'Price', ...field } } }, reviewed: ['name', 'price'] });
+  const apply = async (source, approved) => { const { rows, quarantine } = await applyMapping({ schema, table: source, approved }); return [rows.map(row => row.price), quarantine.map(({ errors }) => errors[0])]; };
+  // The first file proves the mark, so the mapping does not name it.
+  const first = list('8.50', '12.99'), { fields } = await suggestMapping({ schema, table: first });
+  assert.equal(fields.price.decimal, undefined);
+  const later = list('8.099', '12.990', '999'), [rows, held] = await apply(later, approve(first));
+  assert.deepEqual(rows, [999]);
+  assert.deepEqual(held.map(({ column: name, value }) => [name, value]), [['price', '8.099'], ['price', '12.990']]);
+  assert.match(held[0].reason, /set decimal/);
+  // The column proves the mark, a person said it, or the cell of a spreadsheet holds a number.
+  assert.deepEqual(await apply(list('8.099', '0.750'), approve(first)), [[8.099, 0.75], []]);
+  assert.deepEqual(await apply(list('8.099', '1,250.5'), approve(first)), [[8.099, 1250.5], []]);
+  assert.deepEqual(await apply(later, approve(first, { decimal: '.' })), [[8.099, 12.99, 999], []]);
+  assert.deepEqual(await apply(later, approve(first, { decimal: ',' })), [[8099, 12990, 999], []]);
+  assert.deepEqual(await apply(list(8.099, 12.125), approve(first)), [[8.099, 12.125], []]);
+  assert.deepEqual(await apply(list('1,250', '900'), approve(first)), [[1250, 900], []]);
+  // The parts of a sum are read in the same way.
+  const parts = table(['Name', 'Net', 'Tax'], [['Lamp', '8.099', '1.50'], ['Desk', '750', '2.25']]);
+  const sum = approveMapping({ schema, table: parts, mapping: { fields: { name: { op: 'text', source: 'Name' }, price: { op: 'sum', sources: ['Net', 'Tax'] } } }, reviewed: ['name', 'price'] });
+  const { rows: sums, quarantine } = await applyMapping({ schema, table: parts, approved: sum });
+  assert.deepEqual([sums.map(row => row.price), quarantine.map(({ row }) => row)], [[752.25], [2]]);
+});
+
 test('a line between the rows that is not written as the titles are goes to a person', async () => {
   const schema = { name: 'items', columns: [column('name'), column('category'), column('price', 'number')] };
   const statusOf = async list => {
@@ -111,6 +137,14 @@ test('UTF-16 without its mark and UTF-8 with a damaged character are read', asyn
   const [found, warnings] = await namesIn(damaged);
   assert.deepEqual(found, [...words, 'Caf\ufffd']);
   assert.deepEqual(warnings, ['1 character is damaged in the file and show as \ufffd. The rest is UTF-8.']);
+});
+
+test('a CSV file in UTF-16 without its mark is accepted, and a file that is not text is refused', async () => {
+  const bytes = Buffer.from('Name;Preis\nTür;12,50\nLeuchte;8,00\n', 'utf16le');
+  const { tables: [list], warnings } = await readDocument({ bytes, fileName: 'list.csv' });
+  assert.deepEqual([list.columns, list.rows.map(row => row.cells)], [['Name', 'Preis'], [['Tür', '12,50'], ['Leuchte', '8,00']]]);
+  assert.match(warnings.join(), /UTF-16LE/);
+  await assert.rejects(readDocument({ bytes: Uint8Array.from({ length: 400 }, (_, index) => index * 7 % 256), fileName: 'list.csv' }), { code: 'SIGNATURE_MISMATCH' });
 });
 
 test('codes with zeros in front are no reference designators', async () => {

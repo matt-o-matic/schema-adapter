@@ -124,7 +124,7 @@ Returns `rows`, `rowSources` (`{ row, page }` for each row), `quarantine` (`{ ro
 It refuses a mapping if the source columns, the types or the rules of the schema changed after approval.
 If `table.review` is set, it needs `valuesReviewed: true`: a person compared the values of this file with the original.
 
-These cases are set aside: a sum of different currencies or with a blank part, an impossible date, a two-digit year, a day and month in either order without `order`, a number that does not fit the `decimal` of its field, a percentage in a field without `percent`, a number with more digits than JavaScript holds, an Excel error value, and a row that does not line up with the header.
+These cases are set aside: a sum of different currencies or with a blank part, an impossible date, a two-digit year, a day and month in either order without `order`, a number that does not fit the `decimal` of its field, a number such as 8.099 if the field does not set `decimal` and no other number of the column shows what the point is, a percentage in a field without `percent`, a number with more digits than JavaScript holds, an Excel error value, and a row that does not line up with the header.
 
 ### `moveColumns({ schema, table, approved, valuesReviewed?, ... })`
 
@@ -191,6 +191,7 @@ From `@matt-o-matic/schema-adapter/openai`. It uses the Responses API with `stor
 `reasoningEffort` is `'high'` by default, because a right answer matters more than a fast one. Pass `''` for a model that does not take this setting. `timeoutMs` is 10 minutes for one request.
 
 `share` is `'nothing'`, `'masked'` (the default) or `'raw'`. It applies to `suggestMapping` and `proposeSchema`.
+With `'raw'`, a request has up to five real values of each column, so the model makes fewer mistakes. If a mapping with `'masked'` has many fields in review, the reason of one field says so.
 
 ## Limits
 
