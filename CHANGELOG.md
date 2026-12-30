@@ -15,6 +15,9 @@ The first version.
 - Empty cells at the right side of a sheet do not count for the limit of columns. A row that repeats the same cells up to the last column of the sheet keeps one copy, with a note.
 - Reads the product exports of web shops. A variant without a name takes the name above it, for review, and a row that holds only another picture is set aside.
 - Keeps the rows of a CSV file that leave out the empty cells at the end, with a note.
+- Reads dates with a time behind them, such as "2019 Jul 29 12:00:00 AM", and month names in several languages. Reads the empty words of a database, such as `NULL` and `\N`, as blank.
+- Leaves out an optional field that most rows cannot fill, for review, so that it does not set aside those rows.
+- Keeps all digits of a long serial number in a spreadsheet.
 - Reads decimal commas, percentages, currency signs of about 40 countries, and Indian digit groups with a rupee sign, with the format set for each column.
 - Proposes a schema from SQL, JSON Schema, a data dictionary or sample data.
 - Suggests a column mapping with local rules or with a model, and converts rows with an approved mapping.

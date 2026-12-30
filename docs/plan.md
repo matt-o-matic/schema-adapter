@@ -285,6 +285,8 @@ Rules for suggestions:
 - If a target name has a number or a month, the source header must have the same one.
 - `readDocument` repeats the value of a merged cell on each row that the merge covers. Other blank cells stay blank unless `fillDown` is on. A person turns it on, or the suggestion turns it on for a product name, for review.
 - Repeated rows are never merged or dropped. Only an exact repeat of the header is skipped.
+- Before a suggestion is returned, code converts all rows with each field. An optional field that fails in half of its cells or more is left out, because it would set aside most rows. A field that fails in a few cells stays. Both go to review, with the number of cells.
+- `null`, `(null)`, `\N` and `NaN` are the empty words of a database. In a number, date or yes/no field they count as blank. "N/A" does not: such a row is set aside.
 
 ## Schema builder
 
@@ -314,7 +316,8 @@ Rules for suggestions:
 - A cell such as "R1, R2," goes on in the next row if that row has nothing but the rest of the list.
 - Lists that stand side by side on one sheet become tables of their own.
 - If the names change in the middle of a sheet, another table starts there.
-- A CSV row can leave out its empty cells at the end. The row is kept, and the table has a note.
+- If several tables on one sheet each have a title directly above their names, the title becomes the `Section` of each row.
+- Rows of a CSV file can leave out the empty cells at the end. If all short rows have the same number of cells, they are kept, and the table has a note. Other short rows are set aside.
 - A row that holds only another picture of the product above is set aside.
 - A second table below the first one gets its own names. A row of names after a blank row or a title is not enough: it needs evidence, such as names of the first header in other columns, common column words that no other row has, or columns that change from text to numbers. Without evidence the table stays whole, and a note names the row.
 
