@@ -350,6 +350,23 @@ function mergedHeader(header: Line[], merges: NonNullable<RawTable['merges']>, u
   });
 }
 
+/**
+ * The rows of a CSV file that end before the header does because the writer left out empty cells at the end. Such rows
+ * all have the same number of cells. One short row, or rows of several lengths, can be the parts of a damaged record.
+ */
+function endEarly(rows: Cell[][], expected: number): { rows: Set<number>; length: number } | null {
+  const short = rows.flatMap((row, index) => row.length < expected && countFilled(row) > 2 ? [index] : []);
+  const length = short.length >= 3 ? rows[short[0]!]!.length : 0;
+  if (length * 2 <= expected + 1 || short.some(index => rows[index]!.length !== length)) return null;
+  const kind = (cell: Cell | undefined): string => isValue(cell!) ? 'value' : /^https?:/i.test(text(cell)) ? 'link' : 'text';
+  const whole = rows.filter(row => row.length >= expected).slice(0, 1000);
+  const kinds = Array.from({ length }, (_, column) => {
+    const filled = whole.map(row => row[column]).filter(cell => !isBlank(cell)).map(kind);
+    return ['value', 'link', 'text'].find(item => filled.length >= 3 && filled.filter(other => other === item).length >= filled.length * 0.9);
+  });
+  return { rows: new Set(short.filter(index => kinds.every((item, column) => !item || isBlank(rows[index]![column]) || kind(rows[index]![column]) === item))), length };
+}
+
 /** How many cells are words over a column of numbers or dates. A record has a value of its column there. */
 function wordsOverValues(cells: Cell[], below: Cell[][]): number {
   return cells.filter((cell, column) => {
@@ -384,12 +401,13 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
   const widestAllowed = sourceRows ? widest(sourceRows) : typicalWidth;
   const evenWidth = ragged ? data.every(line => raw.rows[line.rawIndex]!.length === raw.rows[data[0]!.rawIndex]!.length) : true;
   let misaligned = 0;
-  const rows: Row[] = data.map(({ cells, rawIndex }) => {
+  const early = sourceRows && raw.kind === 'delimited' ? endEarly(data.map(line => raw.problems?.[line.rawIndex] ? [] : raw.rows[line.rawIndex]!), expected) : null;
+  const rows: Row[] = data.map(({ cells, rawIndex }, index) => {
     const row: Row = { row: raw.rowNumbers?.[rawIndex] ?? rawIndex + 1, page: raw.pages?.[rawIndex] ?? raw.page ?? null, cells };
     if (raw.problems?.[rawIndex]) row.problem = raw.problems[rawIndex];
     else if (ragged) {
       const source = raw.rows[rawIndex]!;
-      if (source.length < expected || trimmedLength(source) > widestAllowed || (source.length > widestAllowed && !evenWidth)) {
+      if ((source.length < expected && !early?.rows.has(index)) || trimmedLength(source) > widestAllowed || (source.length > widestAllowed && !evenWidth)) {
         row.problem = `The row has ${source.length} cells and the header has ${expected}`;
         misaligned += 1;
       }
@@ -397,6 +415,8 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
     return row;
   });
   if (misaligned) notes.push(`${misaligned} rows have a different number of cells than the header, so they cannot be converted.`);
+
+  if (early?.rows.size) notes.push(`${early.rows.size} rows have only the first ${early.length} of ${expected} cells. The missing cells are read as empty.`);
 
   const faces = raw.faces && data.map(line => raw.faces![line.rawIndex]!);
   const summaries = markSummaries(rows, faces);
@@ -647,7 +667,10 @@ function startsWithHeader(rows: Cell[][]): boolean {
 // Column names are short words, all different. A long row can name a few of them again, as in "Qty, Date, Qty, Date".
 function couldBeNames(cells: Cell[], repeats = false): boolean {
   const filled = cells.filter(cell => !isBlank(cell));
-  return filled.length >= 2 && filled.every(cell => typeof cell === 'string' && cell.length <= 60 && /\p{L}|^(?:#|\p{Sc}+)$/u.test(cell) && !isValue(cell) && !EMAIL.test(cell)) && new Set(filled.map(nameKey)).size >= (repeats && filled.length >= 6 ? filled.length * 2 / 3 : filled.length);
+  // One of several names can be a whole sentence.
+  if (filled.filter(cell => text(cell).length > 60).length > filled.length / 4) return false;
+  // "oz" and "$/oz" are two names.
+  return filled.length >= 2 && filled.every(cell => typeof cell === 'string' && cell.length <= 250 && /\p{L}|^(?:#|\p{Sc}+)$/u.test(cell) && !isValue(cell) && !EMAIL.test(cell)) && new Set(filled.map(cell => text(cell).toLowerCase())).size >= (repeats && filled.length >= 6 ? filled.length * 2 / 3 : filled.length);
 }
 function readLikeNames(cells: Cell[], share = 2 / 3): boolean {
   const filled = cells.filter(cell => !isBlank(cell));
@@ -693,6 +716,12 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
     });
     return shared >= 3 && moved >= 2 && readLikeNames(cells);
   };
+  /** True for names of the table in their own columns, and other names over the numbers, such as "Batch, 30 ml" and then "Batch, 1 ml, 3 ml". */
+  const renamesColumns = (cells: Cell[], index: number): boolean => {
+    const same = cells.map((cell, column) => !isBlank(cell) && names.some(row => nameKey(row[column]) === nameKey(cell)));
+    const others = cells.map((cell, column) => same[column] ? null : cell);
+    return same.filter(Boolean).length >= 2 && countFilled(others) > 0 && couldBeNames(cells) && wordsOverValues(others, lines.slice(index + 1, index + NEARBY).map(line => line.cells)) > 0;
+  };
   const starts = [0];
   const unsure = new Map<number, string>(); // by part
   for (let index = bodyStart; index < lines.length - 1; index++) {
@@ -700,7 +729,7 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
     const { cells, rawIndex } = lines[index]!;
     const full = lastFull;
     lastFull = index;
-    if (full < bodyStart || !(startsBlock(raw, lines[index - 1]!, lines[index]!) || movesNames(cells)) || gap(index + 1) || !couldBeNames(cells)) continue;
+    if (full < bodyStart || !(startsBlock(raw, lines[index - 1]!, lines[index]!) || movesNames(cells) || renamesColumns(cells, index)) || gap(index + 1) || !couldBeNames(cells)) continue;
     if (cells.every((cell, column) => isBlank(cell) || names.some(row => nameKey(row[column]) === nameKey(cell)))) continue;
     const below: Cell[][] = [];
     for (let next = index + 1; next < lines.length && next <= index + NEARBY && !gap(next); next++) below.push(lines[next]!.cells);
@@ -842,6 +871,13 @@ function splitBeside(raw: RawTable, id: string, headerRows: HeaderRows): RawTabl
     }
     if (!starts || (at !== likely && !readLikeNames(cells.slice(starts[0], starts[1])))) continue;
     filled ??= cells.map((cell, column) => (isBlank(cell) ? 0 : 1) + body.reduce((sum, line) => sum + (isBlank(line.cells[column]) ? 0 : 1), 0));
+    // Each list can start with a column without a name, such as a column of marks.
+    const ahead = starts.map((start, index) => {
+      let count = 0;
+      while (start - count - 1 > (index ? starts![index - 1]! : -1) && isBlank(cells[start - count - 1]) && filled![start - count - 1] && used[start - count - 1] === used[start]! - count - 1) count += 1;
+      return count;
+    });
+    if (ahead[0] && ahead.every(count => count === ahead[0])) starts = starts.map(start => start - ahead[0]!);
     // Names to the left of the lists belong to all of them, so the row is one record.
     if (filled.slice(0, starts[0]).some(count => count > Math.max(1, body.length * 0.02))) continue;
     // A title can start in the empty column before its list.

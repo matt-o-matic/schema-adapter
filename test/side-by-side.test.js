@@ -82,3 +82,17 @@ test('one list with repeated names or an empty column stays whole', () => {
   const notes = build([['Name', 'Stock', null, 'Comment', 'By'], ...Array.from({ length: 8 }, (_, index) => [`Lamp ${index}`, index, null, ...(index === 3 ? ['Broken', 'Avery'] : [null, null])])]);
   assert.equal(notes.length, 1);
 });
+
+test('each list can start with a column of marks that has no name', () => {
+  const found = build([
+    [null, 'Brand', 'Kind', 'Price', 'oz', '$/oz', null, null, 'Brand', 'Kind', 'Price', 'oz', '$/oz'],
+    ['***', 'Alder', 'salmon', 2.6, 13, 0.2, null, '*', 'Dune', 'beef', 1.3, 13, 0.1],
+    ['**', 'Birch', 'duck', 3.9, 13, 0.3, null, '**', 'Birch', 'duck', 3.9, 13, 0.3],
+    ['*', 'Dune', 'beef', 1.3, 13, 0.1, null, '***', 'Alder', 'salmon', 2.6, 13, 0.2]
+  ]);
+  assert.deepEqual(found.map(item => item.columns.slice(1)), [['Brand', 'Kind', 'Price', 'oz', '$/oz'], ['Brand', 'Kind', 'Price', 'oz', '$/oz']]);
+  assert.deepEqual(found.map(item => item.rows.map(row => row.cells.slice(0, 2).join(' '))), [['*** Alder', '** Birch', '* Dune'], ['* Dune', '** Birch', '*** Alder']]);
+  // One such column before the first list only belongs to the whole row.
+  const whole = build([[null, 'Name', 'Phone', 'Name', 'Phone'], ['Gate', 'Ann', 'x101', 'Bo', 'x201'], ['Yard', 'Cy', 'x102', 'Di', 'x202'], ['Shop', 'Ed', 'x103', 'Flo', 'x203']]);
+  assert.equal(whole.length, 1);
+});

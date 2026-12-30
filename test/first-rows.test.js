@@ -71,3 +71,40 @@ test('names below a letterhead are found by the numbers below them', () => {
   const two = buildTables([{ kind: 'sheet', heading: 'S', sheet: 'S', rows: [['Shop', 'City'], ['Bolt', 'Alden'], [null, null], ['Tree', 'Kind', 'Small', 'Large'], ['Olive', 'Lucca', 50, 95], ['Fig', 'Celeste', 40, 80], ['Plum', 'Opal', 30, 60]] }]).tables;
   assert.equal(two[0].headerRow, 1);
 });
+
+test('one name can be a whole sentence', () => {
+  const long = 'Usual weight of one packet, as you find it on the shelf of a supermarket';
+  const found = build([
+    [null, null, 'Send this form back before the end of the month', null, null, null], [null, null, 'We pack on Monday', null, null, null],
+    [null, null, 'Name:', null, null, null], [null, null, 'Street:', null, null, null], [null, null, 'Phone:', null, null, null], [],
+    [null, 'Order', 'Cost for 100 g', 'Total', 'Notes', long],
+    ['Oats', null, 0.4, 0, null, '500 g'], ['Rice', null, 0.6, 0, 'short grain', '1 kg'], ['Lentils', null, 0.7, 0, null, '500 g'], ['Salt', null, 0.1, 0, null, '750 g']
+  ]);
+  assert.deepEqual([found.headerRow, found.columns.slice(1), found.rows.length], [7, ['Order', 'Cost for 100 g', 'Total', 'Notes', long], 4]);
+});
+
+test('names that change over the prices start another table', () => {
+  const found = buildTables([{ kind: 'sheet', heading: 'Stock', sheet: 'Stock', rows: [
+    ['House', 'New scents', 'Batch', '30 ml', null], ['Alder', 'Moss', 'F25', 64.5, null], ['Alder', 'Pine', 'F26', 61, null],
+    ['House', 'Old scents', 'Batch', '1 ml', '3 ml'], ['Birch', 'Rain', 'C02', 11.5, 35], ['Birch', 'Clay', 'W15', 8.5, 27], ['Birch', 'Rust', 'H01', 4.5, 14]
+  ] }]).tables;
+  assert.deepEqual(found.map(item => [item.headerRow, item.columns, item.rows.length]), [[1, ['House', 'New scents', 'Batch', '30 ml'], 2], [4, ['House', 'Old scents', 'Batch', '1 ml', '3 ml'], 3]]);
+});
+
+test('rows of a CSV file can leave out the empty cells at the end', () => {
+  const csv = rows => buildTables([{ kind: 'delimited', rows }]).tables[0];
+  const names = ['Item', 'Quantity', 'Link', 'Notes'];
+  const whole = [['Tube', '1', 'https://shop.example/tube', 'long'], ['Cap', '2', 'https://shop.example/cap', 'red'], ['Clip', '9', 'https://shop.example/clip', 'steel']];
+  const short = [['Knob', '4', 'https://shop.example/knob'], ['Lamp', '6', 'https://shop.example/lamp'], ['Wire', '3', 'https://shop.example/wire']];
+  const found = csv([names, ...whole, ...short]);
+  assert.deepEqual(found.rows.map(row => [row.cells[0], row.cells[3], row.problem]).slice(3), [['Knob', null, undefined], ['Lamp', null, undefined], ['Wire', null, undefined]]);
+  assert.match(found.notes.join(' '), /3 rows have only the first 3 of 4 cells/);
+  // All rows can end early.
+  assert.ok(csv([names, ...short]).rows.every(row => !row.problem));
+  // A lost cell in the middle, one short row, and rows of several lengths stay with a person.
+  const lost = [names, ...whole, ...short.slice(0, 2), ['Wire', 'https://shop.example/wire', 'thin']];
+  assert.deepEqual(csv(lost).rows.map(row => Boolean(row.problem)), [false, false, false, false, false, true]);
+  assert.ok(csv([names, ...whole, short[0]]).rows.at(-1).problem);
+  assert.equal(csv([names, ...whole, ...short, ['Bolt', 'x', 'y'].slice(0, 2), ['Nut', '4', 'https://shop.example/nut']]).rows.filter(row => row.problem).length, 1);
+  assert.equal(csv([[...names, 'Shop'], ...whole.map(row => [...row, 'A']), ...short, ['Nut', '4', 'https://shop.example/nut', 'thin']]).rows.filter(row => row.problem).length, 4);
+});
