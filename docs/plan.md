@@ -313,6 +313,9 @@ Rules for suggestions:
 - The same header again is skipped, also if it leaves out a name.
 - A cell such as "R1, R2," goes on in the next row if that row has nothing but the rest of the list.
 - Lists that stand side by side on one sheet become tables of their own.
+- If the names change in the middle of a sheet, another table starts there.
+- A CSV row can leave out its empty cells at the end. The row is kept, and the table has a note.
+- A row that holds only another picture of the product above is set aside.
 - A second table below the first one gets its own names. A row of names after a blank row or a title is not enough: it needs evidence, such as names of the first header in other columns, common column words that no other row has, or columns that change from text to numbers. Without evidence the table stays whole, and a note names the row.
 
 These rules were checked on 1,082 public workbooks and CSV files. The files stay out of the repository.
