@@ -1,7 +1,7 @@
 // Asks a provider for a mapping. The answer can only choose from the closed set of
 // operations, and facts from the file limit the confidence that the model claims.
 import { validateMapping } from './mapping.js';
-import { isBlank, NAME_PARTS, OPERATION_NAMES } from './ops.js';
+import { isBlank, NAME_PARTS, OPERATION_NAMES, toText } from './ops.js';
 import { describes, IS_DESCRIPTION, IS_NAME, normalizeName, parseName, PART_NAME, similarity } from './names.js';
 import { asksForValue, lookFor, type Look } from './looks.js';
 import type { ColumnProfile } from './profile.js';
@@ -186,6 +186,82 @@ function fillRequired(schema: TableSchema, table: Table, profiles: ColumnProfile
   }
 }
 
+const isItem = ({ name }: SchemaColumn): boolean => describes(name) || PART_NAME.test(normalizeName(name));
+const saysItem = (label: string): boolean => describes(label) || PART_NAME.test(normalizeName(label));
+
+/**
+ * The model can refuse a whole table, because "Procedure code" is no code of an article. The caller chose the target, so a list
+ * with a code, a description and an amount on each row goes to a person with these columns.
+ */
+function fillRefused(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  if (table.headerSuspect || Object.values(fields).filter(field => sourcesOf(field).length).length > 1) return;
+  const often = profiles.filter(item => item.filled * 2 >= table.rows.length && item.distinct > 1);
+  const parts = (item: ColumnProfile): string[] => normalizeName(item.label).split(' ');
+  const code = often.find(item => CODE_NAME.test(normalizeName(item.label)) && !item.shares.date);
+  const text = often.find(item => item !== code && item.shares.number < 0.5 && item.meanWords >= 1.5 && (saysItem(item.label) || parts(item).some(word => /^(?:name|description|desc)$/.test(word))));
+  const amount = often.filter(item => PRICE.test(normalizeName(item.label)) && item.shares.number >= 0.5 && !item.shares.date).sort((a, b) => b.distinct - a.distinct)[0];
+  if (!code || !text || !amount) return;
+  const targets: [SchemaColumn | undefined, ColumnProfile][] = [
+    [schema.columns.find(column => column.type === 'string' && isCode(column) && !isItem(column)), code],
+    [schema.columns.find(column => column.type === 'string' && !column.values && isItem(column)), text],
+    [schema.columns.find(column => (column.type === 'number' || column.type === 'integer') && PRICE.test(normalizeName(column.name))), amount]
+  ];
+  // One of them can be there already, because the two answers of the model differ.
+  const taken = new Set(Object.values(fields).flatMap(sourcesOf));
+  if (targets.some(([column]) => !column) || [...taken].some(source => !targets.some(([column, item]) => item.label === source && sourcesOf(fields[column!.name]!).includes(source)))) return;
+  for (const [column, item] of targets) if (!taken.has(item.label)) fields[column!.name] = applyColumnFacts({ ...operationFor(column!, item.label), confidence: 0.3, status: 'review', why: `The model found that this table does not fit the target. The column "${item.label}" is the closest one. Check that the file is the right one.` }, column!, table, profiles);
+}
+
+/** "Catalog title" is empty in most rows, and one other column has a text in each of them. No other target says what the item is. */
+function fillBlankNames(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  const items = schema.columns.filter(column => isItem(column) && sourcesOf(fields[column.name]!).length);
+  for (const column of items.length === 1 ? items : []) {
+    const field = fields[column.name]!;
+    if (column.type !== 'string' || column.values || field.op !== 'text' || field.fillDown || [column.name, ...(column.aliases ?? [])].some(name => similarity(name, field.source) >= 0.95)) continue;
+    const own = profiles.find(item => item.label === field.source);
+    if (!own || own.filled * 2 >= table.rows.length || own.label === table.sectionColumn) continue;
+    const settled = new Set(schema.columns.flatMap(({ name, required }) => fields[name]!.status === 'ok' || required ? sourcesOf(fields[name]!) : []));
+    const full = profiles.filter(item => item !== own && !settled.has(item.label) && item.label !== table.sectionColumn && item.filled >= table.rows.length * 0.95 && item.distinct > Math.max(10, own.distinct)
+      && item.meanWords >= 2 && item.shares.number < 0.2 && item.shares.date < 0.2 && !item.looks.some(look => APART.has(look)));
+    if (full.length !== 1) continue;
+    const [best] = full;
+    for (const { name } of schema.columns) if (name !== column.name && sourcesOf(fields[name]!).includes(best!.label)) fields[name] = { op: 'skip', confidence: 0, status: 'review', why: `The column "${best!.label}" is used for the target "${column.name}".` };
+    fields[column.name] = applyColumnFacts({ ...operationFor(column, best!.label), confidence: 0.6, why: `The column "${own.label}" is empty in most rows, and "${best!.label}" has a text in each row.` }, column, table, profiles);
+  }
+}
+
+const COMPANY = /\b(?:brands?|makers?|manufacturers?|mfr|mfg|suppliers?|vendors?|sellers?|publishers?|company|creators?|authors?|artists?)\b/;
+/**
+ * "Acme 20 mg tablet, 60" starts with the brand "Acme" on each row. Then the column describes the whole item, and not only its
+ * pack or its size. A column with the word of the target in its name is taken in its place.
+ */
+function checkWhole(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  const sourceOf = (column: SchemaColumn): ColumnProfile | undefined => { const field = fields[column.name]!; return field.op === 'text' ? profiles.find(item => item.label === field.source) : undefined; };
+  const wholes = schema.columns.filter(column => column.type === 'string' && (isItem(column) || COMPANY.test(normalizeName(column.name)))).flatMap(column => sourceOf(column) ?? []).filter(item => item.distinct >= 3);
+  for (const column of schema.columns) {
+    const own = sourceOf(column), name = normalizeName(column.name);
+    if (!own || own.meanWords < 2 || column.type !== 'string' || isItem(column) || isCode(column) || lookFor(column) || COMPANY.test(name) || NOTE.test(name) || GROUP_NAME.test(name)) continue;
+    const whole = wholes.find(item => {
+      let both = 0, longer = 0;
+      if (item === own) return false;
+      for (const { cells } of table.rows.slice(0, 1000)) {
+        const [part, all] = [item, own].map(({ index }) => toText(cells[index]).trim().toLowerCase()) as [string, string];
+        if (part.length < 2 || !all) continue;
+        both += 1;
+        if (all.startsWith(part) && /^[\s,;:(-]+\S+\s+\S/.test(all.slice(part.length))) longer += 1;
+      }
+      return both >= 5 && longer >= both * 0.6;
+    });
+    if (!whole) continue;
+    const used = new Set(Object.values(fields).flatMap(sourcesOf)), words = name.split(' ').filter(word => word.length > 2);
+    const rivals = profiles.filter(item => item !== own && !used.has(item.label) && item.filled * 2 >= table.rows.length && normalizeName(item.label).split(' ').some(word => words.includes(word)));
+    const why = `The values of the column "${own.label}" start with those of the column "${whole.label}", so they describe the whole item.`;
+    const field = fields[column.name]!;
+    if (rivals.length === 1) fields[column.name] = applyColumnFacts({ ...operationFor(column, rivals[0]!.label), confidence: 0.6, why }, column, table, profiles);
+    else Object.assign(field, { confidence: Math.min(field.confidence ?? 0, 0.6), status: 'review', why: `${field.why ?? ''} ${why}`.trim() });
+  }
+}
+
 const CODE_NAME = /\b(?:number|no|nr|code|id|sku|pn|mpn|position)\b/;
 const isCode = ({ name, description }: SchemaColumn): boolean => CODE_NAME.test(normalizeName(`${name} ${description ?? ''}`));
 
@@ -208,6 +284,7 @@ function goesOnBeside(table: Table, label: string): boolean {
   return beside >= 2 && both <= beside * 0.1;
 }
 
+const PICTURE = /\b(?:images?|img|pictures?|photos?|thumbnails?)\b/;
 /** Compares the answer with what the values look like. A person checks each field that this changes. */
 function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
   for (const column of schema.columns) {
@@ -242,6 +319,14 @@ function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[]
       fill(fits[0]!.label);
       continue;
     }
+    if (wanted === 'web addresses' && field.op === 'skip' && PICTURE.test(normalizeName(column.name))) {
+      const pictures = profiles.filter(item => item.looks.includes('names of files') && !used.has(item.label) && PICTURE.test(normalizeName(item.label)));
+      if (pictures.length === 1) {
+        used.add(pictures[0]!.label);
+        fields[column.name] = applyColumnFacts({ ...operationFor(column, pictures[0]!.label), confidence: 0.6, why: `The column "${pictures[0]!.label}" holds the names of picture files, and no full web addresses.` }, column, table, profiles);
+        continue;
+      }
+    }
     if (!profile) continue;
     if (other && wanted) doubt(`The values look like ${other}.`);
     else if (other === 'row numbers' && column.type !== 'string') doubt('The values look like the numbers of the rows.');
@@ -256,6 +341,9 @@ function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[]
       doubt(`Only the values speak for the column "${profile.label}", and its name does not.`);
     }
     if (UNNAMED.test(profile.label)) {
+      if (!column.required && column.type !== 'string' && profile.filled >= 8 && profile.distinct === 1) { drop('A column has no name, and each row has the same value. Nothing says what it is.'); continue; }
+      // "New" and "Price change" beside some rows of a table in which nearly each column has a name.
+      if (!column.required && profile.filled * 2 < table.rows.length && profile.distinct <= 3 && table.rows.length >= 8 && table.columns.filter(label => UNNAMED.test(label)).length <= table.columns.length * 0.2) { drop('A column has no name, and it holds a few marks beside some of the rows.'); continue; }
       const numbered = profile.filled >= 8 && profile.distinct === profile.filled && profile.shares.integer === 1 && !profile.product;
       if (numbered && column.type !== 'string' && !column.required) { drop('A column has no name, and each row has another whole number. This can be a number of the row.'); continue; }
       doubt('This column has no name.', 0.8);
@@ -326,26 +414,32 @@ function compareNames(schema: TableSchema, table: Table, profiles: ColumnProfile
   }
 }
 
+const PLAIN_WORD = /^(?:number|code|name|description|desc|price|cost|item|product|unit|the|and|for|per|date|type|list|net|total)$/;
 const OF_ALL = /\b(?:total|totals|sum|extended|ext|subtotal)\b/;
 
 /** "$/lb" is taken for the price and "Price" is free, or "Total cost" is taken for the cost of one piece and "Cost per 100 g" is free. */
 function compareAmounts(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
   const used = new Set(Object.values(fields).flatMap(sourcesOf));
+  // The words of the columns that say what the item is, such as "spare" and "part" in "Spare part no.".
+  const about = new Set(schema.columns.filter(column => isItem(column) || isCode(column)).flatMap(column => sourcesOf(fields[column.name]!)).flatMap(label => normalizeName(label).split(' ')).filter(word => word.length > 2 && !PLAIN_WORD.test(word)));
   for (const column of schema.columns) {
     const field = fields[column.name]!;
     if ((field.op !== 'number' && field.op !== 'integer') || !('source' in field)) continue;
     const { source } = field;
+    const shares = (label: string): number => new Set(normalizeName(label).split(' ').filter(word => about.has(word))).size;
     const fit = (label: string): number => Math.max(...[column.name, ...(column.aliases ?? [])].map(name => similarity(name, label)));
     const free = profiles.filter(item => !used.has(item.label) && item.filled * 2 >= table.rows.length && item.shares.number >= 0.9);
     const told = normalizeName(`${column.name} ${column.description ?? ''}`);
     const own = fit(source);
     const same = own < 0.6 ? free.filter(item => fit(item.label) >= 0.95) : [];
     const ofOne = !same.length && PRICE.test(told) && !OF_ALL.test(told) && OF_ALL.test(normalizeName(source)) ? free.filter(item => PRICE.test(normalizeName(item.label)) && !OF_ALL.test(normalizeName(item.label))) : [];
-    const [rival] = same.length === 1 ? same : ofOne.length === 1 ? ofOne : [];
+    // "Product price" beside "Spare part no.", "Spare part price" is the price of another thing.
+    const ofItem = !same.length && !ofOne.length && own < 0.95 && PRICE.test(told) && PRICE.test(normalizeName(source)) && !shares(source) ? free.filter(item => PRICE.test(normalizeName(item.label)) && shares(item.label) >= 2) : [];
+    const [rival] = same.length === 1 ? same : ofOne.length === 1 ? ofOne : ofItem.length === 1 ? ofItem : [];
     if (!rival) continue;
     used.delete(source);
     used.add(rival.label);
-    fields[column.name] = applyColumnFacts({ ...operationFor(column, rival.label), confidence: 0.6, why: `The model chose "${source}", but the name of the column "${rival.label}" fits this target better.` }, column, table, profiles);
+    fields[column.name] = applyColumnFacts({ ...operationFor(column, rival.label), confidence: 0.6, why: `The model chose "${source}", but the name of the column "${rival.label}" fits this ${rival === ofItem[0] ? 'item' : 'target'} better.` }, column, table, profiles);
   }
 }
 
@@ -369,10 +463,19 @@ function checkCounts(schema: TableSchema, table: Table, profiles: ColumnProfile[
 
 const GROUP_NAME = /\b(?:categor(?:y|ies)|groups?|class|kind|type|family)\b/;
 
+/** "Hose, black" over rows with only a size, a code and a price: no column can say what the item is, so the title above the rows does. */
+function nameFromSection(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields'], target: SchemaColumn): void {
+  const source = table.sectionColumn!;
+  const speaks = (item: ColumnProfile): boolean => item.filled > 0 && (saysItem(item.label) || (item.meanWords >= 2 && item.shares.number < 0.5 && item.distinct > 1));
+  if (profiles.some(item => item.label !== source && speaks(item))) return;
+  for (const { name } of schema.columns) if (sourcesOf(fields[name]!).includes(source)) fields[name] = { op: 'skip', confidence: 0, status: 'review', why: `The title above the rows is the only text that says what the item is, so it is used for the target "${target.name}".` };
+  fields[target.name] = applyColumnFacts({ ...operationFor(target, source), confidence: 0.6, why: 'No column has the name of the item. The title above the rows is the closest text.' }, target, table, profiles);
+}
+
 /** "Department | Equipment class | Count": if only the group says what the item of a row is, it is the name of the item. */
 function nameFromGroup(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
-  const isItem = ({ name }: SchemaColumn): boolean => describes(name) || PART_NAME.test(normalizeName(name));
   const target = schema.columns.find(column => column.type === 'string' && !column.values && isItem(column));
+  if (target && table.sectionColumn && schema.columns.every(column => !isItem(column) || fields[column.name]!.op === 'skip')) nameFromSection(schema, table, profiles, fields, target);
   if (!target || schema.columns.some(column => fields[column.name]!.op !== 'skip' && column.type === 'string' && (isItem(column) || isCode(column)))) return;
   for (const column of schema.columns) {
     const field = fields[column.name]!;
@@ -464,11 +567,14 @@ export async function suggestByModel(schema: TableSchema, table: Table, profiles
   const [first, second] = answers.map(({ output }) => fieldsOf(output.fields, schema, table, profiles));
   const fields = settle(schema, first!, second!);
   addLeftOut(schema, table, profiles, fields, rules);
+  fillRefused(schema, table, profiles, fields);
   checkLooks(schema, table, profiles, fields);
+  fillBlankNames(schema, table, profiles, fields);
   fillRequired(schema, table, profiles, fields);
   compareAmounts(schema, table, profiles, fields);
   checkCounts(schema, table, profiles, fields);
   nameFromGroup(schema, table, profiles, fields);
+  checkWhole(schema, table, profiles, fields);
   limitShared(schema, profiles, fields);
   compareNames(schema, table, profiles, fields);
   joinUnits(schema, profiles, fields);

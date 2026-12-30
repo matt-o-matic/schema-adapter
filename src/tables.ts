@@ -281,8 +281,11 @@ function namesBelow(lines: Line[], start: number, end: number, raw: RawTable): n
       && (readLikeNames(cells, letter ? 1 / 2 : 2 / 3) || wordsOverValues(cells, lines.slice(at + 1, at + 201).map(line => line.cells)) >= 2)) return at;
     widestLine = Math.max(widestLine, filled);
     // Long texts and addresses are the head of a letter. Short names or values can be a table of their own.
-    const contact = cells.some(cell => CONTACT.test(text(cell)));
-    names ||= filled > 1 && !contact && couldBeNames(cells);
+    const words = cells.map(text).filter(Boolean);
+    const contact = words.some((word, index) => CONTACT.test(word) || CONTACT.test(`${word} ${words[index + 1] ?? ''}`));
+    // "Company | Name: | Ann Lee" is a line of a form.
+    const label = words.some(word => /[:：]$/.test(word)) && !words.every(word => /[:：]$/.test(word));
+    names ||= filled > 1 && !contact && !label && couldBeNames(cells);
     values ||= filled > 1 && cells.some(isValue);
     letter ||= contact;
   }
@@ -672,8 +675,28 @@ function markSummaries(rows: Row[], faces?: string[]): number {
     row.problem = LONE_WITH_ZEROS;
     marked += 1;
   });
+  marked -= keepLongRuns(rows, lastFull);
   for (const index of titlesWithSum(rows, filled, typical)) { rows[index]!.problem = TITLE_WITH_SUM; marked += 1; }
   return marked;
+}
+
+const LONGEST_RUN = 4;
+/** Titles can stand one below the other, a group over its parts. Many names in a row are records without other values. */
+function keepLongRuns(rows: Row[], lastFull: number): number {
+  let kept = 0;
+  for (let from = 0; from < lastFull; from++) {
+    const column = rows[from]!.problem === LONE_VALUE ? rows[from]!.cells.findIndex(cell => !isBlank(cell)) : -1;
+    if (column < 0) continue;
+    let to = from + 1;
+    while (to < lastFull && rows[to]!.problem === LONE_VALUE && !isBlank(rows[to]!.cells[column]) && rows[to]!.row === rows[to - 1]!.row + 1) to += 1;
+    const names = rows.slice(from, to).map(row => text(row.cells[column]));
+    if (names.length > LONGEST_RUN && names.every(name => name.length <= LONGEST_LONE_NAME && !isError(name) && !SENTENCE.test(name) && !/^\*|:$/.test(name))) {
+      for (const row of rows.slice(from, to)) delete row.problem;
+      kept += names.length;
+    }
+    from = to - 1;
+  }
+  return kept;
 }
 
 const PICTURE = /\b(?:images?|img|pictures?|photos?|thumbnails?)\b/;
@@ -706,6 +729,8 @@ function sharedLabel(sections: (string | null)[]): string | null {
   for (const title of new Set(sections)) {
     if (title === null) continue;
     const own = /^([^:/]{2,40}):\s*[^:\s/][^:]*$/.exec(title)?.[1]!.trim();
+    // "Elbow: 90° long" and "Elbow: 45° short" are names of items, and "Category: Bolts" is a category.
+    if (own && !readsLikeColumnName(own) && /:\s*\d[\d.,\s]*[^\d.,\s]/.test(title)) return null;
     if (!own || !/^\p{L}/u.test(own) || (label !== null && nameKey(own) !== nameKey(label))) return null;
     label ??= own;
   }
@@ -934,8 +959,9 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
     return isGroupTitle(title) ? { title, face: raw.faces?.[line.rawIndex] } : null;
   }) : [];
   // The first of them can be the title of the whole sheet, and then it looks different or says what the sheet is.
-  const grouped = over.every(item => item) && new Set(over.map(item => item!.title)).size === over.length && over.length > 0
-    && (raw.faces ? over.every(item => item!.face === over[0]!.face) : !WHOLE_SHEET.test(over[0]!.title));
+  const titled = over.flatMap(item => item ? [item] : []), alike = titled.filter(item => item.face === over[0]?.face).length;
+  const grouped = Boolean(over[0]) && titled.length >= Math.max(2, over.length * 0.75) && new Set(titled.map(item => item.title)).size >= Math.max(2, titled.length * 0.75)
+    && (raw.faces ? alike >= Math.max(2, titled.length * 0.6) : titled.length === over.length && !WHOLE_SHEET.test(over[0]!.title));
   return starts.map((from, index) => {
     const part = index + 1;
     const to = starts[part] ?? raw.rows.length;
@@ -944,7 +970,7 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
     return {
       ...raw, notes,
       ...(index ? { headerRow: undefined, titles: undefined, section: undefined } : {}),
-      ...(grouped ? { section: over[index]!.title } : {}),
+      ...(grouped && over[index] ? { section: over[index].title } : {}),
       heading: raw.heading && index ? `${raw.heading}, part ${part}` : raw.heading,
       rows: raw.rows.slice(from, to),
       rowNumbers: raw.rowNumbers?.slice(from, to) ?? raw.rows.slice(from, to).map((_, offset) => from + offset + 1),
@@ -996,14 +1022,18 @@ function partedStarts(cells: Cell[], filled: number[], used: number[]): number[]
   return starts.length > 1 && alikeBlocks(starts.map((from, index) => cells.slice(from, starts[index + 1]))) ? starts : null;
 }
 
+const CODES = /\b(?:upc|ean|gtin|isbn|barcode|sku|mpn|pn|code|item|part|article|artikel|number|no|nr|id)\b/;
 /** A list has a column that says what each row is: words, dates, or numbers that are nearly all different. */
-function hasKey(rows: Cell[][]): boolean {
+function hasKey(rows: Cell[][], names: Cell[]): boolean {
   const width = widest(rows);
   for (let column = 0; column < width; column++) {
     const filled = rows.map(cells => cells[column]).filter(cell => !isBlank(cell));
     if (!filled.length || filled.length * 2 < rows.length) continue;
     if (filled.filter(cell => typeof cell !== 'boolean' && (!isValue(cell) || DATE.test(text(cell)))).length * 2 >= filled.length) return true;
-    if (!column && filled.length >= 3 && new Set(filled.map(text)).size >= filled.length * 0.9) return true;
+    // The names can come again below a title.
+    const texts = filled.map(text).filter(value => value !== text(names[column]));
+    // Behind the first column, only long numbers below a name such as "UPC" are codes.
+    if ((!column || (CODES.test(normalizeName(text(names[column]))) && texts.every(value => /^\d{5,}$/.test(value)))) && texts.length >= 3 && new Set(texts).size >= texts.length * 0.9) return true;
   }
   return false;
 }
@@ -1030,8 +1060,9 @@ const columnLetters = (column: number): string => (column >= 26 ? columnLetters(
 /**
  * Splits a sheet or a CSV file in which lists with the same names stand side by side, such as "Product, Price,
  * Product, Price". Without this, a mapping takes the first list, and the records of the others are lost.
+ * With `whole`, a column without any value must stand between the lists over the whole sheet, and only titles above them.
  */
-function splitBeside(raw: RawTable, id: string, headerRows: HeaderRows): RawTable[] {
+function splitBeside(raw: RawTable, id: string, headerRows: HeaderRows, whole = false): RawTable[] {
   if ((raw.kind !== 'sheet' && raw.kind !== 'delimited') || raw.header) return [raw];
   const { lines, used } = usedLines(raw);
   const { header } = chosenHeader(lines, raw, used, id, headerRows);
@@ -1066,13 +1097,14 @@ function splitBeside(raw: RawTable, id: string, headerRows: HeaderRows): RawTabl
       while (last > 0 && !filled![last]) last -= 1;
       return used[last]! + 1;
     });
+    if (whole && (starts.some((start, index) => index > 0 && used[start]! - used[start - 1]! < 2) || lines.slice(0, at).some(line => countFilled(line.cells) > starts!.length))) return [raw];
     const blocks = froms.map((from, index) => ({ from, to: froms[index + 1] ?? widest(raw.rows) }));
     const records = blocks.map(({ from, to }) => body.map(line => raw.rows[line.rawIndex]!.slice(from, to)).filter(row => countFilled(row) > 1));
     // "Last, First, Last, First, Origin, Amount" is one record with two persons. Lists have about the same names, or end at other rows.
     const sizes = starts.map((start, index) => countFilled(cells.slice(start, starts![index + 1])));
     const uneven = sizes.some(size => Math.abs(size - sizes[0]!) > Math.max(1, sizes[0]! / 2));
     if (uneven && !endApart(blocks.map(({ from, to }) => measure(body.map(line => raw.rows[line.rawIndex]!.slice(from, to)))))) continue;
-    if (records.filter(rows => rows.length).length < 2 || records.every(rows => rows.length < 2) || !records.every(rows => !rows.length || hasKey(rows.slice(0, 500)))) continue;
+    if (records.filter(rows => rows.length).length < 2 || records.every(rows => rows.length < 2) || !records.every((rows, index) => !rows.length || hasKey(rows.slice(0, 500), raw.rows[lines[at]!.rawIndex]!.slice(blocks[index]!.from, blocks[index]!.to)))) continue;
     return cutBlocks(raw, lines, at, blocks);
   }
   return [raw];
@@ -1093,7 +1125,9 @@ function splitApart(raw: RawTable, id: string, headerRows: HeaderRows): RawTable
   const counts = names.map((name, column) => (isBlank(name) ? 0 : 1) + body.reduce((sum, line) => sum + (isBlank(line.cells[column]) ? 0 : 1), 0));
   const parts: number[][] = [];
   let last = -2;
-  counts.forEach((count, column) => { if (!count) return; if (used[column]! > last + 1) parts.push([]); parts.at(-1)!.push(column); last = used[column]!; });
+  // A word that somebody wrote between two lists does not join them.
+  const stray = Math.max(1, body.length * 0.02);
+  counts.forEach((count, column) => { if (count <= stray && isBlank(names[column])) return; if (used[column]! > last + 1) parts.push([]); parts.at(-1)!.push(column); last = used[column]!; });
   if (parts.length < 2) return [raw];
   const named = (columns: number[]): boolean => columns.length > 1 && couldBeNames(columns.map(column => names[column]!), true) && columns.filter(column => !isBlank(names[column])).length * 2 > columns.length;
   const starts = [parts[0]![0]!];
@@ -1102,7 +1136,9 @@ function splitApart(raw: RawTable, id: string, headerRows: HeaderRows): RawTable
   for (const part of parts.slice(1)) {
     const [own, before] = [part, left].map(columns => measure(body.map(line => columns.map(column => line.cells[column] ?? null)))) as [Extent, Extent];
     const apart = named(part) && named(left) && endApart([own, before]);
-    if (apart && (own.end < before.end ? own : before).keyed) { starts.push(part[0]!); left = part; continue; }
+    // "Game title" in both lists is the same evidence as a name for each row.
+    const known = new Set(left.map(column => nameKey(names[column])).filter(Boolean));
+    if (apart && ((own.end < before.end ? own : before).keyed || part.some(column => !isBlank(names[column]) && known.has(nameKey(names[column]))))) { starts.push(part[0]!); left = part; continue; }
     if (apart) notes.push(`The columns ${columnLetters((raw.firstColumn ?? 0) + used[part[0]!]!)} to ${columnLetters((raw.firstColumn ?? 0) + used[part.at(-1)!]!)} stand apart and end at another row. They can be another list. Check them.`);
     left = [...left, ...part];
   }
@@ -1229,7 +1265,9 @@ export function buildTables(raw: RawTable[], headerRows?: HeaderRows, before = 0
   let next = before + 1;
   for (const item of raw) {
     const own = headerRows ?? {};
-    const blocks = splitStacked(item, `T${next}`, own).flatMap(part => splitBeside(part, `T${next}`, own)).flatMap(part => splitApart(part, `T${next}`, own));
+    // Lists beside each other can each have other lists below them, and those start at other rows.
+    const beside = splitBeside(item, `T${next}`, own, true);
+    const blocks = (beside.length > 1 ? beside : splitStacked(item, `T${next}`, own).flatMap(part => splitBeside(part, `T${next}`, own))).flatMap(part => splitApart(part, `T${next}`, own));
     for (const part of blocks.flatMap(part => part.headerRow === undefined ? [part] : splitStacked(part, `T${next}`, own))) {
       const table = normalizeTable(part, `T${next}`, headerRows);
       next += 1;
