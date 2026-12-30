@@ -44,7 +44,7 @@ A file is a path, or `{ bytes, fileName, contentType? }` with `bytes` as a `Uint
 |---|---|
 | `name` | The table name if the source has none |
 | `provider`, `share` | Lets a model improve names, types and descriptions. See [Providers](#providers). |
-| `readImages`, `readPages`, `headerRows`, `limits`, `signal` | As in `readDocument` |
+| `readImages`, `readPages`, `readSheets`, `headerRows`, `limits`, `signal` | As in `readDocument` |
 
 The result is plain JSON, so you can store it and show it to a person:
 
@@ -66,21 +66,43 @@ Returns the schemas without the evidence. It throws `OPEN_QUESTIONS` if `questio
 | `headerRows` | Corrects a header: `{ Members: 3, Notes: 'none' }`, by table label or id |
 | `readImages` | `{ provider, sendDocument: true, concurrency? }` reads tables from images and scanned pages |
 | `readPages` | `{ provider, sendDocument: true, concurrency? }` reads the tables of PDF pages that have text. The model sees the picture and the text of each page and says where each value stands. The values come from the text of the file. A row on which the readings do not agree has a `problem`. `markdown` does not change. |
+| `readSheets` | `{ provider, sendDocument: true, concurrency? }` reads the layout of XLSX, XLSM, CSV and TSV sheets. See [Sheets with a difficult layout](#sheets-with-a-difficult-layout). |
 | `ocr` | Reads the text of images and scanned pages on this computer. It gives text and not tables. |
 | `limits`, `signal` | See [Limits](#limits) |
 
 The result has `tables`, `skipped` (tables that were left out, with the reason), `markdown` (the text), `warnings`, `fileName`, `format`, and `noRecordsReason`, which says why `tables` is empty.
 
-A table has `id`, `label`, `columns`, `rows` (`{ row, page, cells, problem? }`), `titles`, `notes`, and:
+A table has `id`, `label`, `columns`, `rows` (`{ row, page, cells, problem?, titleProblem? }`), `titles`, `notes`, and:
 
 - `headerSuspect`: true if the first row can be data, or if most columns have no name. Ask a person, and correct it with `headerRows`.
 - `review`: set if a person must compare the values with the original. The `reason` is `read-from-image`, `read-from-list`, `two-readings` (the model read the page more than one time, and the readings do not agree on this table) or `read-by-rules` (the model gave no answer that fits the page, so the rows come from the rules).
+- `proposedNames`: the columns that have no name in the file and got one from a provider. `suggestMapping` marks each field that reads one of them for review.
 - `sectionColumn`: the name of a column that the reader added, if titles stand between the rows of the table. It repeats the title above each row. Its entry in `columnIndexes` is -1.
   The name is usually `Section`. If every title reads like "Category: Bolts", the name is `Category` and the value is "Bolts".
 
 Cells keep the value of the file. Blank cells are `null`. Excel dates are ISO text.
 
 If two tables stand one below the other in a sheet or a CSV file, each one becomes a table. The label of the second one is `Stock, part 2`, or its title in a CSV file. If the reader is not sure that a second table starts, the table stays whole and `notes` names the row.
+
+### Sheets with a difficult layout
+
+```js
+const { tables, warnings } = await readDocument('stock.xlsx', { readSheets: { provider, sendDocument: true } });
+```
+
+The rules read a sheet with one row of names well. Use `readSheets` for lists side by side, titles between the rows, names on two rows, or one price column for each size.
+
+The model sees the rows of the sheet with their addresses. It answers with addresses only: which cells are names, titles, records, totals and remarks. The library takes every value from the file and checks the answer. If the answer does not agree with the rules, the library asks again, up to three readings.
+
+- The content of the sheet goes to the provider, so `sendDocument: true` is required.
+- Of a sheet with more than 500 rows, the model sees 400, so the request does not grow with the file. Rows of a kind that it did not see are set aside, and a warning names them.
+- A row on which the readings do not agree has a `problem`, so a mapping sets it aside.
+- `titleProblem` says that the title above a row is not certain. Only a mapping that reads the section column sets such a row aside.
+- A price column for each size becomes one row for each price, only if two readings agree. The row number stays that of the file. This is the weakest layout: many of these lists keep their columns, or have rows set aside.
+- If no answer fits the sheet, the tables come from the rules, with the review reason `read-by-rules`.
+- `headerRows` for a sheet turns the model off for this sheet. Hidden sheets are left out.
+
+A simple sheet needs one answer and a few seconds, with 50 rows or with 100,000. A difficult sheet took 1 to 6 minutes, and a workbook with 28 tables took 11 minutes.
 
 ### `rankTables(schema, tables, options?)`
 

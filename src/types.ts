@@ -79,7 +79,7 @@ export interface TotalCheck {
 export type NamePart = 'given' | 'first' | 'middle' | 'last' | 'prefix' | 'suffix';
 export type DateOrder = 'MDY' | 'DMY';
 export interface NumberFormat {
-  /** The decimal mark of the source. `,` reads `1.234,56` as 1234.56. The default is `.`. */
+  /** The decimal mark of the source. `,` reads `1.234,56` as 1234.56. The default is `.`, but a column of texts such as `8.099` alone is set aside without it. */
   decimal?: '.' | ',';
   /** What `56%` becomes: 56 for `number`, or 0.56 for `fraction`. Without it, a percentage is refused. */
   percent?: 'number' | 'fraction';

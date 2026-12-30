@@ -54,6 +54,7 @@ await suggestMapping({ schema, table, provider, share: 'masked' });
 await proposeSchema('members.xlsx', { provider, share: 'masked' });
 await readDocument('scan.png', { readImages: { provider, sendDocument: true } });
 await readDocument('prices.pdf', { readPages: { provider, sendDocument: true } });
+await readDocument('stock.xlsx', { readSheets: { provider, sendDocument: true } });
 ```
 
 | `share` | What leaves the process |
@@ -325,6 +326,19 @@ Rules for suggestions:
 - A second table below the first one gets its own names. A row of names after a blank row or a title is not enough: it needs evidence, such as names of the first header in other columns, common column words that no other row has, or columns that change from text to numbers. Without evidence the table stays whole, and a note names the row.
 
 These rules were checked on 1,082 public workbooks and CSV files. The files stay out of the repository.
+
+### The layout of a sheet with a model
+
+Rules cannot know every layout. For a difficult sheet, `readSheets` asks a model what each row and column is. `src/sheet-tables.ts` makes the request, checks the answer and builds the tables. `src/sheet-reader.ts` compares the readings.
+
+1. The model gets the rows with their addresses, and signs for bold text, fills, currency formats, formulas and merged cells. Of a sheet with more than 500 rows, it gets 400: rows of every kind that the sheet has.
+2. It answers with addresses only: the names, the records, the titles, the totals and the remarks. It writes no value. It can propose a name for a column that has none, and that column goes to a person.
+3. Code checks the answer: every address exists, no cell has two roles, and no row with a value is left out. If something does not fit, the model gets its answer back with the places.
+4. If the answer agrees with the tables of the rules, one reading is enough. If not, there are up to three readings, and two must agree.
+5. A row on which the readings differ, or of a kind that the model did not see, has a `problem`. If only the title above a row is not certain, the row has a `titleProblem`, and only a mapping that reads the title sets it aside.
+6. If no answer fits, the tables of the rules stay, with `review` and the reason `read-by-rules`.
+
+`test/sheet-reader.test.js` has a test for each of these steps, with invented sheets and a provider that gives fixed answers.
 
 ## Tables in PDFs with text
 

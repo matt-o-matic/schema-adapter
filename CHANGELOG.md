@@ -9,6 +9,7 @@ The first version.
 - Reads tables from XLSX, XLSM, CSV, TSV, JSON, DOCX, PPTX, HTML, Markdown and PDF, and with a model from images and scanned PDFs.
 - Reads PDF tables with and without drawn lines: tight columns, wrapped and merged cells, turned text, names on colored boxes, lists side by side, several items in one box, and section titles, which become a column.
 - Can use a model for the tables of a PDF with text (`readPages`). The model only says where each value stands. The values come from the text of the file. A row on which the readings differ is set aside for a person.
+- Can use a model for the layout of a sheet in an XLSX, XLSM, CSV or TSV file (`readSheets`). The model answers with addresses only, and code checks the answer against the sheet. The values come from the file. A column without a name in the file gets one from the model, for review.
 - Reads sheets with a letterhead, titles between the rows, lists that go on in the next row, and several tables on one sheet, one below the other or side by side. It finds the column names below a letterhead, a form, a legend, a total or a row of group names. A first row of data is not taken for the names.
 - Uses the bold titles of a workbook to tell a title between the rows from a record that has only a name.
 - Reads a workbook with a missing sheet or with extra bytes at the end of the file, and a text file with a few damaged characters. Each missing sheet and each damaged text gives a warning.
