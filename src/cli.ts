@@ -11,6 +11,7 @@ import { openai } from './providers/openai.js';
 import { readDocument, type DocumentResult } from './read.js';
 import { requireSchema } from './schema.js';
 import { startDemo } from './demo.js';
+import { tableNames } from './table-names.js';
 import type { ApprovedMapping, Mapping, ModelProvider, Share, SuggestedField, Table, TableSchema } from './types.js';
 
 const HELP = `Usage: schema-adapter <command> [file] [options]
@@ -29,7 +30,7 @@ Options
   --schema <file>            The target schema
   --mapping <file>           The approved mapping (convert)
   --file <file>              The source file of the draft (approve)
-  --table <label>            The table to use. The default is the best match for the schema
+  --table <label>            The table to use, by its label or its id, such as T2. The default is the best match for the schema
   --out <path>               Write the result to a file, or to a folder (accept)
   --reviewed <names|all>     The columns that a person checked (approve)
   --values-reviewed          A person compared the values with the original (images and lists)
@@ -130,15 +131,16 @@ async function pickTable(document: DocumentResult, values: Values, schema: Table
 async function chooseTable(document: DocumentResult, values: Values, schema: TableSchema): Promise<Table> {
   const { tables } = document;
   if (!tables.length) throw new AdapterError('INVALID_TABLE', document.noRecordsReason ?? 'The file has no table.');
+  const names = tableNames(tables), listed = names.map(name => shown(name, 100)).join(', ');
   if (values.table !== undefined) {
-    const table = tables.find(item => item.id === values.table) ?? tables.find(item => item.label === values.table);
-    if (!table) throw usage(`There is no table "${values.table}". Tables: ${tables.map(item => shown(item.label, 60)).join(', ')}.`);
+    const own = tables.find(item => item.id === values.table), named = tables.filter(item => item.label === values.table), table = own ?? named[0];
+    if (!table || (!own && named.length > 1)) throw usage(`${table ? 'More than one table has the name' : 'There is no table'} "${values.table}". Tables: ${listed}.`);
     return table;
   }
   if (tables.length === 1) return tables[0]!;
   const ranked = await rankTables(schema, tables);
-  if (ranked[0]!.score === ranked[1]!.score) throw usage(`More than one table fits the schema. Add --table with one of: ${tables.map(item => shown(item.label, 60)).join(', ')}.`);
-  say(`Using the table "${shown(ranked[0]!.table.label, 60)}" of ${tables.length}. Use --table to choose a different one.`);
+  if (ranked[0]!.score === ranked[1]!.score) throw usage(`More than one table fits the schema. Add --table with one of: ${listed}.`);
+  say(`Using the table "${shown(names[tables.indexOf(ranked[0]!.table)]!, 100)}" of ${tables.length}. Use --table to choose a different one.`);
   return ranked[0]!.table;
 }
 

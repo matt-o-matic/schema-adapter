@@ -72,7 +72,7 @@ Returns the schemas without the evidence. It throws `OPEN_QUESTIONS` if `questio
 
 The result has `tables`, `skipped` (tables that were left out, with the reason), `markdown` (the text), `warnings`, `fileName`, `format`, and `noRecordsReason`, which says why `tables` is empty.
 
-A table has `id`, `label`, `columns`, `rows` (`{ row, page, cells, problem?, titleProblem? }`), `titles`, `notes`, and:
+A table has `id`, `label`, `columns`, `rows` (`{ row, page, cells, problem?, titleProblem? }`), `titles`, `notes`, and the fields below. Two tables can have the same `label`, such as two lists with the same title. The `id` is different for each table of a file.
 
 - `headerSuspect`: true if the first row can be data, or if most columns have no name. Ask a person, and correct it with `headerRows`.
 - `review`: set if a person must compare the values with the original. The `reason` is `read-from-image`, `read-from-list`, `two-readings` (the model read the page more than one time, and the readings do not agree on this table) or `read-by-rules` (the model gave no answer that fits the page, so the rows come from the rules).

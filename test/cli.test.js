@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -30,6 +30,22 @@ test('the command line goes from a workbook to rows', async t => {
   // A draft is not an approved mapping.
   assert.match((await at(['convert', sample('orders.csv'), '--schema', 'schemas/orders.json', '--mapping', 'draft.json'])).stderr, /^INVALID_MAPPING/);
   assert.equal((await at(['convert', sample('orders.csv'), '--schema', 'schemas/orders.json', '--mapping', 'draft.json', '--draft'])).code, 2);
+});
+
+test('tables with the same title are told apart by their id and their place', async t => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'schema-adapter-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const lists = 'Price list,,\nItem,Code,Price\nBolt,A1,1.50\nNut,A2,0.50\nScrew,A3,0.75\n,,\nPrice list,,\nName,Unit price,Stock\nPipe,4.50,3\nTee,2.50,8\nElbow,2.75,9\n';
+  const schema = { name: 'items', columns: [{ name: 'name', type: 'string', required: true }, { name: 'price', type: 'number' }, { name: 'stock', type: 'integer' }] };
+  await Promise.all([writeFile(path.join(folder, 'lists.csv'), lists), writeFile(path.join(folder, 'items.json'), JSON.stringify(schema))]);
+  const map = (...args) => run(['map', 'lists.csv', '--schema', 'items.json', ...args], folder), names = /T1 \(Price list, columns A to C, rows 3 to 5\), T2 \(Price list, columns A to C, rows 9 to 11\)/;
+  assert.match((await map()).stderr, /Using the table "T2 \(Price list, columns A to C, rows 9 to 11\)"/);
+  // The title alone does not say which list is meant, so nothing is chosen.
+  const unclear = await map('--table', 'Price list');
+  assert.deepEqual([unclear.code, unclear.stdout], [1, '']);
+  assert.match(unclear.stderr, names);
+  assert.match((await map('--table', 'T9')).stderr, names);
+  assert.equal(JSON.parse((await map('--table', 'T1')).stdout).fields.price.source, 'Price');
 });
 
 test('the command line explains a wrong call and keeps the key and the document private', async () => {
@@ -75,6 +91,8 @@ test('the review page converts a file and refuses other sites', async t => {
   assert.deepEqual([refused.status, refused.body.code], [400, 'REVIEW_REQUIRED']);
   assert.equal((await post(url, '/api/extract', JSON.stringify({ opened, schema }))).body.code, 'PROVIDER_REQUIRED');
   // A second tab opens another file. The first tab must not get the rows of that file.
+  const same = await post(url, '/api/open?name=lists.csv', 'Price list,,\nItem,Code,Price\nBolt,A1,1.50\nNut,A2,0.50\n,,\nPrice list,,\nName,Unit price,Stock\nPipe,4.50,3\nTee,2.50,8\n');
+  assert.equal(new Set(same.body.tables.map(item => item.label)).size, 2, 'the page tells two tables with one title apart');
   await post(url, '/api/open?name=members.xlsx', await readFile(sample('members.xlsx')));
   const other = await post(url, '/api/convert', JSON.stringify({ opened, schema, table, mapping, reviewed: [] }));
   assert.match(other.body.message, /Another file was opened/);

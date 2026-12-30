@@ -9,6 +9,7 @@ import { DEFAULT_LIMITS } from './limits.js';
 import { applyMapping, approveMapping, previewMapping } from './mapping.js';
 import { acceptProposal, proposeSchema } from './propose.js';
 import { readDocument } from './read.js';
+import { tableNames } from './table-names.js';
 import type { ModelProvider, Table } from './types.js';
 
 const FILES: Record<string, [string, string]> = {
@@ -74,10 +75,11 @@ export async function startDemo({ port = 4310, provider, signal }: { port?: numb
       [file, tables] = [next, document?.tables ?? []];
       opened += 1;
       if (!document) return { opened, tables: [] };
+      const names = tableNames(tables);
       return {
         opened,
         warnings: document.warnings, skipped: document.skipped, reason: document.noRecordsReason,
-        tables: tables.map(({ id, label, columns, rows, review, headerSuspect, notes }) => ({ id, label, columns, review, headerSuspect, notes, count: rows.length, sample: rows.slice(0, 5).map(row => row.cells) }))
+        tables: tables.map(({ id, columns, rows, review, headerSuspect, notes }, index) => ({ id, label: names[index], columns, review, headerSuspect, notes, count: rows.length, sample: rows.slice(0, 5).map(row => row.cells) }))
       };
     }
     const action = Object.hasOwn(actions, name) ? actions[name] : undefined;
