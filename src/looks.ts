@@ -73,7 +73,8 @@ function holdsDesignators(values: string[], rows: number): boolean {
   const common = (part: string): boolean => values.length >= 4 && inRows.get(part)! >= values.length * 0.5;
   const seen = new Set<string>();
   const kinds = new Set<string>();
-  let tokens = 0, valid = 0, digits = 0, lists = 0, known = 0, sizes = 0, apart = 0;
+  const widths = new Set<number>();
+  let tokens = 0, valid = 0, digits = 0, lists = 0, known = 0, sizes = 0, apart = 0, padded = 0;
   for (const parts of split) {
     let own = 0;
     for (const part of parts) {
@@ -86,7 +87,10 @@ function holdsDesignators(values: string[], rows: number): boolean {
       valid += 1;
       if (CHIP_SIZE.test(part)) sizes += 1;
       if (/[A-Z][-_]\d/i.test(part)) apart += 1;
-      digits += /\d+/.exec(part)![0].length;
+      const number = /\d+/.exec(part)![0];
+      digits += number.length;
+      widths.add(number.length);
+      if (number.startsWith('0')) padded += 1;
       seen.add(part.toUpperCase());
       const kind = match[1]!.toUpperCase();
       kinds.add(kind);
@@ -98,6 +102,8 @@ function holdsDesignators(values: string[], rows: number): boolean {
   if (valid < 2 || valid < tokens * 0.7 || seen.size < valid * 0.85 || sizes >= valid * 0.5) return false;
   // A-11 and G-3 are the numbers of shelves or of articles. Only a list, such as "R-1, R-2", names parts in this way.
   if (!lists && apart >= valid * 0.8) return false;
+  // C001, M002 and S014 are codes of articles too: a board has C1 and C14, and their numbers have no zeros in front.
+  if (!lists && padded && widths.size === 1 && !widths.has(1) && !widths.has(2)) return false;
   // C14663 is an article number. A list of only such codes has no other letter.
   if (kinds.size === 1 && digits >= valid * 4) return false;
   // A designator belongs to one row. The size of a package or the number of a room comes again.

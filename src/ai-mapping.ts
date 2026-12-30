@@ -471,6 +471,19 @@ function fillMoney(schema: TableSchema, table: Table, profiles: ColumnProfile[],
   fields[column!.name] = applyColumnFacts({ ...operationFor(column!, best.label), confidence: 0.5, why }, column!, table, profiles);
 }
 
+const SALE = /\b(?:sale|discount(?:ed)?|special|offer|promo(?:tion)?(?:al)?|reduced|clearance|deal)\b/;
+
+/** One price without a word such as "sale" is the regular price, if the target has a place for both. */
+function regularPrice(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  const prices = schema.columns.filter(column => (column.type === 'number' || column.type === 'integer') && /\bprice\b/.test(normalizeName(column.name)));
+  const sale = prices.filter(column => SALE.test(normalizeName(column.name))), regular = prices.filter(column => !SPECIAL_PRICE.test(normalizeName(`${column.name} ${column.description ?? ''}`)) && !SALE.test(normalizeName(column.name)));
+  if (sale.length !== 1 || regular.length !== 1 || fields[regular[0]!.name]!.op !== 'skip') return;
+  const field = fields[sale[0]!.name]!;
+  if (field.op !== sale[0]!.type || !('source' in field) || !OWN_PRICE.test(normalizeName(field.source)) || SALE.test(normalizeName(field.source))) return;
+  fields[regular[0]!.name] = applyColumnFacts({ ...operationFor(regular[0]!, field.source), confidence: 0.6, why: `The column "${field.source}" is the only price, and its name has no word for a sale, so it is the regular price.` }, regular[0]!, table, profiles);
+  fields[sale[0]!.name] = { op: 'skip', confidence: 0, status: 'review', why: `The column "${field.source}" is used for the target "${regular[0]!.name}", because its name has no word for a sale.` };
+}
+
 const COUNT_NAME = /\b(?:counts?|counted|qty|quantit(?:y|ies)|number of|pieces|pcs|copies|stock|on hand|in stock)\b/;
 const SUM_NAME = /^(?:(?:grand|sub) ?)?totals?$/;
 const FEW = 12;
@@ -530,6 +543,17 @@ function checkBreaks(schema: TableSchema, table: Table, fields: Mapping['fields'
   }
 }
 
+/** 1, 1, 2, 1 below "#" is how many there are, and not which one. A code names one item, so most of its values differ. */
+function checkCodes(schema: TableSchema, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  for (const column of schema.columns) {
+    const field = fields[column.name]!;
+    if (column.required || column.type !== 'string' || field.op !== 'text' || !isCode(column) || isItem(column)) continue;
+    const profile = profiles.find(item => item.label === field.source);
+    if (!profile || profile.filled < 10 || profile.distinct * 5 > profile.filled || profile.shares.integer < 1 || profile.maxLength > 3 || profile.leadingZeros || (/\p{L}/u.test(field.source) && similarity(column.name, field.source) >= 0.6)) continue;
+    fields[column.name] = { op: 'skip', confidence: 0, status: 'review', why: `The column "${field.source}" has only ${profile.distinct} different small numbers in ${profile.filled} rows, so it looks like a count and not like a code.` };
+  }
+}
+
 const GROUP_NAME = /\b(?:categor(?:y|ies)|groups?|class|kind|type|family)\b/;
 
 /** "Hose, black" over rows with only a size, a code and a price: no column can say what the item is, so the title above the rows does. */
@@ -541,11 +565,23 @@ function nameFromSection(schema: TableSchema, table: Table, profiles: ColumnProf
   fields[target.name] = applyColumnFacts({ ...operationFor(target, source), confidence: 0.6, why: 'No column has the name of the item. The title above the rows is the closest text.' }, target, table, profiles);
 }
 
+/** Words for things, without a word such as "number" or "code" beside them. */
+const ITEMS = /^(?:materials?|items?|products?|articles?|goods|parts?|components?|equipment|supplies|tools?)$/;
+
 /** "Department | Equipment class | Count": if only the group says what the item of a row is, it is the name of the item. */
 function nameFromGroup(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
   const target = schema.columns.find(column => column.type === 'string' && !column.values && isItem(column));
   if (target && table.sectionColumn && schema.columns.every(column => !isItem(column) || fields[column.name]!.op === 'skip')) nameFromSection(schema, table, profiles, fields, target);
-  if (!target || schema.columns.some(column => fields[column.name]!.op !== 'skip' && column.type === 'string' && (isItem(column) || isCode(column)))) return;
+  if (!target || schema.columns.some(column => fields[column.name]!.op !== 'skip' && column.type === 'string' && isItem(column))) return;
+  const codes = schema.columns.filter(column => fields[column.name]!.op === 'text' && column.type === 'string' && isCode(column));
+  if (codes.length) {
+    // "Materials | Price" with "MDF 3 mm" and "Cork": the material is the item, and no other column says what the item is. "Material" with 55344380 is a code.
+    const [code] = codes, { source } = fields[code!.name] as { source: string };
+    if (codes.length > 1 || code!.required || isItem(code!) || !ITEMS.test(normalizeName(source)) || (profiles.find(item => item.label === source)?.shares.number ?? 1) > 0.2) return;
+    fields[target.name] = applyColumnFacts({ ...operationFor(target, source), confidence: 0.6, why: `Only the column "${source}" says what the item of a row is, so it is the name.` }, target, table, profiles);
+    fields[code!.name] = { op: 'skip', confidence: 0, status: 'review', why: `The column "${source}" is the only one that says what the item is, so it is used for the target "${target.name}".` };
+    return;
+  }
   for (const column of schema.columns) {
     const field = fields[column.name]!;
     if (column.required || column.type !== 'string' || field.op !== 'text' || !GROUP_NAME.test(normalizeName(`${column.name} ${column.description ?? ''}`))) continue;
@@ -630,6 +666,16 @@ function settle(schema: TableSchema, first: Mapping['fields'], second: Mapping['
   return Object.fromEntries(schema.columns.map(({ name }) => [name, fields[name]!]));
 }
 
+/** Many doubts after masked samples: real values can settle most of them, and the person who decides about the data must know that. */
+function tellAboutRaw(profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  const all = Object.values(fields), used = new Set(all.flatMap(sourcesOf));
+  const unsure = all.filter(field => field.status === 'review' && sourcesOf(field).length), empty = all.filter(field => field.op === 'skip');
+  const doubts = unsure.length + Math.min(empty.length, profiles.filter(profile => profile.filled && !used.has(profile.label)).length);
+  if (doubts < 3 || doubts * 2 < all.length) return;
+  const first = unsure[0] ?? empty[0]!;
+  first.why = `${first.why ?? ''} Many fields of this mapping need a check. The model saw only masked values: with share: 'raw' it has more to go on.`.trim();
+}
+
 export async function suggestByModel(schema: TableSchema, table: Table, profiles: ColumnProfile[], rules: Mapping, { provider, share, signal }: { provider: ModelProvider; share: Exclude<Share, 'nothing'>; signal?: AbortSignal }): Promise<Mapping> {
   // The second request has the columns in the reverse order, so the place of a column cannot decide both answers.
   const answers = await Promise.all([false, true].map(reverse => ask<{ fields: Entry[] }>(provider, { ...mappingRequest(schema, table, profiles, share, reverse), signal })));
@@ -643,11 +689,14 @@ export async function suggestByModel(schema: TableSchema, table: Table, profiles
   compareAmounts(schema, table, profiles, fields);
   checkCounts(schema, table, profiles, fields);
   checkBreaks(schema, table, fields);
+  checkCodes(schema, profiles, fields);
+  regularPrice(schema, table, profiles, fields);
   fillMoney(schema, table, profiles, fields);
   nameFromGroup(schema, table, profiles, fields);
   checkWhole(schema, table, profiles, fields);
   limitShared(schema, profiles, fields);
   compareNames(schema, table, profiles, fields);
   joinUnits(schema, profiles, fields);
+  if (share === 'masked') tellAboutRaw(profiles, fields);
   return { version: 1, schema: schema.name, engine: provider.name, fields };
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { applyMapping, approveMapping, readDocument, suggestMapping } from '@matt-o-matic/schema-adapter';
 import { buildTables } from '../dist/tables.js';
 import { readText } from '../dist/convert/charset.js';
+import { profileTable } from '../dist/profile.js';
 import { table } from './helpers.js';
 
 const column = (name, type = 'string', more = {}) => ({ name, type, ...more });
@@ -110,6 +111,44 @@ test('UTF-16 without its mark and UTF-8 with a damaged character are read', asyn
   const [found, warnings] = await namesIn(damaged);
   assert.deepEqual(found, [...words, 'Caf\ufffd']);
   assert.deepEqual(warnings, ['1 character is damaged in the file and show as \ufffd. The rest is UTF-8.']);
+});
+
+test('codes with zeros in front are no reference designators', async () => {
+  const looks = values => profileTable(table(['Code'], values.map(value => [value]))).at(0).looks;
+  assert.ok(!looks(many(40, index => `C${String(index + 1).padStart(3, '0')}`)).includes('reference designators'));
+  assert.ok(!looks(many(40, index => `${'CRUL'[index % 4]}${String(index + 1).padStart(3, '0')}`)).includes('reference designators'));
+  assert.ok(looks(many(40, index => `${'CRUL'[index % 4]}${index + 1}`)).includes('reference designators'));
+  assert.ok(looks(many(20, index => `R${String(index * 2 + 1).padStart(3, '0')}, R${String(index * 2 + 2).padStart(3, '0')}`)).includes('reference designators'));
+});
+
+test('a column of small numbers that come again and again is no code', async () => {
+  const schema = { name: 'cellar', columns: [column('name'), column('code')] };
+  const code = async (values, label = '#') => { const { code: sku } = (await suggestMapping({ schema, table: table(['Bottle', label], values.map((value, index) => [`Ale of the ${'abcdefghijklmnopqrstuvwxyz'[index]} street`, value])), provider: says(answer('name', 'c1'), answer('code', 'c2')) })).fields; return [sku.op, sku.status]; };
+  assert.deepEqual(await code(many(24, index => [1, 1, 2, 1, 3][index % 5])), ['skip', 'review']);
+  assert.equal((await code(many(24, index => 101 + index)))[0], 'text');
+  assert.equal((await code(many(24, index => [1, 1, 2, 1, 3][index % 5]), 'Code'))[0], 'text');
+});
+
+test('the only price is the regular price, and the only column that says what the item is is the name', async () => {
+  const prices = { name: 'shop', columns: [column('name'), column('price', 'number'), column('sale_price', 'number')] };
+  const read = async label => { const { price, sale_price: sale } = (await suggestMapping({ schema: prices, table: table(['Item', label], many(12, index => [`Chair ${index}`, 20.5 + index])), provider: says(answer('name', 'c1'), answer('price', null), answer('sale_price', 'c2', { op: 'number' })) })).fields; return [price.source ?? null, price.status, sale.source ?? null]; };
+  assert.deepEqual(await read('Unit price'), ['Unit price', 'review', null]);
+  assert.deepEqual(await read('Sale price'), [null, 'review', 'Sale price']);
+
+  const goods = { name: 'goods', columns: [column('sku'), column('name'), column('price', 'number')] };
+  const name = async (label, make = index => `Board ${'abcdefghijkl'[index]}-${index % 3}`) => { const { sku, name: found } = (await suggestMapping({ schema: goods, table: table([label, 'Price'], many(12, index => [make(index), 3.5 + index])), provider: says(answer('sku', 'c1'), answer('name', null), answer('price', 'c2', { op: 'number' })) })).fields; return [sku.source ?? null, found.source ?? null, found.status]; };
+  assert.deepEqual(await name('Materials'), [null, 'Materials', 'review']);
+  assert.deepEqual((await name('Item no.')).slice(0, 2), ['Item no.', null]);
+  assert.deepEqual((await name('Material', index => String(55344380 + index * 37))).slice(0, 2), ['Material', null]);
+});
+
+test('a masked mapping with many doubts says that real values give the model more to go on', async () => {
+  const schema = { name: 'items', columns: ['name', 'colour', 'maker', 'shelf'].map(name => column(name)) };
+  const source = table(['A1', 'B1', 'C1', 'D1'], many(12, index => [`Lamp ${index}`, `red ${index % 3}`, `Firm ${index % 4}`, `Shelf ${index % 5}`]));
+  const told = async (confidence, share) => Object.values((await suggestMapping({ schema, table: source, share, provider: says(...['name', 'colour', 'maker', 'shelf'].map((name, index) => answer(name, `c${index + 1}`, { confidence }))) })).fields).filter(({ why }) => /share: 'raw'/.test(why)).length;
+  assert.equal(await told(0.5, 'masked'), 1);
+  assert.equal(await told(0.5, 'raw'), 0);
+  assert.equal(await told(0.95, 'masked'), 0);
 });
 
 test('a name that many rows do not have goes to a person', async () => {
