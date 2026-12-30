@@ -3,10 +3,11 @@
 import { AdapterError } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse } from '../types.js';
-import { amountsIn, codeSpots, CURRENCIES, hasWords, isMisreadPage, isSummary, labelIn, pageOf, remembering, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
+import { amountsIn, codeSpots, CURRENCIES, hasWords, isMisreadPage, isSummary, labelIn, onSlip, pageOf, remembering, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
 import { distance, hasExtraLetter, hasOtherDigit, isMisreadOnce, looksSame, shape } from './lookalike.js';
 import { DOCUMENT_TITLE } from './parties.js';
 import { tableHeader } from './table-header.js';
+import { findPositions, positionOf } from './page-position.js';
 import type { Line, Page } from './pages.js';
 import type { RecordReview, ReviewReason } from './verify.js';
 
@@ -143,16 +144,6 @@ function misread(a: string, b: string): boolean {
   }
   return row.at(-1)! * 4 <= Math.max(a.length, b.length);
 }
-
-/** The page number of a line. OCR reads "2 of 3" as "20f 3", "2 0f 3", "20of3" or "lof3", and "1 of 3" as "l1of3". Without the word "page", nothing else can be there. */
-const positionIn = (text: string, image: boolean): { n: number; of: number | null } | null =>
-  pageOf(image ? text.replace(/(\b(?:page|sheet)\W{0,3}|^\W*)([lI|]?\d{1,3}|[lI|])[.,]?\s?[0oO]{1,2}\s?f\s?(\d{1,3})(?!\d)/i, (found, lead: string, n: string, of: string, at: number) => {
-    if (!/page|sheet/i.test(lead) && /[\p{L}\p{N}]/u.test(text.slice(at + found.length))) return found;
-    // "l1 of 13" can be page 1 or page 11.
-    if (/^\D\d/.test(n) && +`1${n.slice(1)}` <= +of) return found;
-    const page = /\d/.test(n) ? n.replace(/^\D/, '') : '1';
-    return `${lead}${+page > +of && page.endsWith('0') ? page.slice(0, -1) : page} of ${of}`;
-  }) : text);
 
 /** True if one number is the other one without its first or last letter. */
 function withoutLetter(a: string, b: string): boolean {
@@ -296,6 +287,7 @@ export async function splitPages(pages: Page[], { provider, concurrency, signal,
     }
     onDone(window.length);
   });
+  await findPositions(pages, signal);
   return { ...remembering(() => join(pages, answers, failed)), failed: failed.sort((a, b) => a.pages[0]! - b.pages[0]!), errors };
 }
 
@@ -344,15 +336,30 @@ function segmentsOf(page: Page, answer: Answer['pages'][number]): Segment[] {
     const read = page.images && claimed && own.length === 1 ? ownNumbers(lines).map(spot => spot.text) : [];
     const similar = read.some(text => looksSame(claimed!, text) || hasExtraLetter(claimed!, text.replace(/\s+/g, '')));
     const number = printed ?? (own.length === 1 && !similar ? own[0]! : null) ?? (page.images ? claimed : null) ?? null;
-    const position = lines.flatMap(line => line.segments).map(segment => positionIn(segment.text, Boolean(page.images))).find(Boolean) ?? null;
+    const position = positionOf(lines, Boolean(page.images)) ?? (list.length === 1 ? page.position : null) ?? null;
     return { page: page.page, lines, role: item.role, number, said: item.number, position, image: Boolean(page.images), sideBySide: item.side_by_side || repeatsOnLine(lines), unclear, doubtful: doubtful[index]! };
   });
+}
+
+/** True for a slip that belongs to the invoice above it on the page: the same number or none, and only amounts of this invoice. */
+function isSlipOf(before: Segment, segment: Segment): boolean {
+  if (before.unclear || (segment.number && segment.number !== before.number) || !onSlip([...before.lines, ...segment.lines], before.lines.length)) return false;
+  const digits = (text: string): string => text.replace(/\D/g, '');
+  const have = new Set(before.lines.flatMap(line => line.segments.flatMap(({ text }) => amountsIn(text).map(({ number }) => digits(number)))));
+  const own = moneySpots(segment.lines).map(({ text }) => digits(text)).filter(text => /[1-9]/.test(text));
+  return (own.length > 0 || segment.number !== null) && own.every(text => have.has(text));
 }
 
 function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, failed: FailedPart[]): { records: FoundRecord[]; pages: PageUse[] } {
   const uses: (Omit<PageUse, 'records'> & { segment?: Segment })[] = [];
   const records: FoundRecord[] = [];
   const segments = new Map(pages.flatMap(page => { const answer = answers.get(page.page); return answer ? [[page.page, segmentsOf(page, answer)] as const] : []; }));
+  // The slip for the payment at the end of an invoice repeats its number and its amount. The model can take it for another document.
+  for (const [page, list] of segments) segments.set(page, list.reduce<Segment[]>((parts, segment) => {
+    const before = parts.at(-1);
+    if (!before || !isSlipOf(before, segment)) return [...parts, segment];
+    return [...parts.slice(0, -1), { ...before, lines: [...before.lines, ...segment.lines], position: before.position ?? segment.position }];
+  }, []));
   // The number of one document can be "I316869" on one scanned page and "1316869" on the next one.
   const written = new Map<string, string>();
   for (const { image, number } of [...segments.values()].flat()) if (image && number && !/\p{L}/u.test(written.get(shape(number)) ?? '')) written.set(shape(number), number);
@@ -362,6 +369,13 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
   const marked = new Map([...forms].map(([key, own]) => [key, [...own].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)[0]![0]]));
   const oneForm = (number: string, image: boolean): string => (image && (marked.get(bare(number)) ?? written.get(shape(number)))) || number;
   for (const segment of [...segments.values()].flat()) if (segment.number) segment.number = oneForm(segment.number, segment.image);
+  // The model can repeat its answer for the page before. "Page 1 of 5" behind the last page of a document, without its number, is the first page of the next one.
+  const inOrder = [...segments.values()].flat();
+  inOrder.forEach((segment, at) => {
+    const [before, next] = [inOrder[at - 1], inOrder[at + 1]], [last, own, after] = [before, segment, next].map(item => item?.position);
+    if (!segment.image || !last?.of || last.n !== last.of || own?.n !== 1 || !own.of || after?.n !== 2 || after.of !== own.of) return;
+    if (segment.number && segment.number === before!.number && next!.number !== segment.number && !segment.lines.some(line => normal(line.text).includes(normal(segment.number!)))) Object.assign(segment, { number: null, said: null, role: 'start' });
+  });
   const failedPages = new Set(failed.flatMap(part => part.pages));
   const flag = (record: FoundRecord, reason: ReviewReason, message: string): void => { if (!record.flags.some(item => item.reason === reason)) record.flags.push({ path: null, reason, message }); };
   const textOf = (record: FoundRecord): Line[] => record.segments.flatMap(segment => segment.lines);

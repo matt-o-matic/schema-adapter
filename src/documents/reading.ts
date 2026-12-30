@@ -11,7 +11,7 @@ const STROKES = /^[~_|¬«»‹›]+$/u;
 const SPOT = 0.2;
 
 const middle = (values: number[]): number => [...values].sort((a, b) => a - b)[values.length >> 1] ?? 0;
-const heightOf = (words: Word[]): number => middle(words.map(word => word.y1 - word.y0)) || 10;
+export const heightOf = (words: Word[]): number => middle(words.map(word => word.y1 - word.y0)) || 10;
 
 /** How much a line of text climbs on a scan that is not straight. */
 function slopeOf(ocrLines: { words: Word[] }[]): number {
@@ -22,13 +22,14 @@ function slopeOf(ocrLines: { words: Word[] }[]): number {
 }
 
 /** Puts OCR words back on their printed lines. OCR splits a wide line, such as a label and its amount, into blocks. */
-export function rowsOf(ocrLines: { words: Word[] }[]): { rows: Row[]; slope: number } {
+export function rowsOf(ocrLines: { words: Word[] }[], known?: number): { rows: Row[]; slope: number } {
   const read = ocrLines.flatMap(line => line.words).filter(word => word.text.trim() && !STROKES.test(word.text));
-  const slope = slopeOf(ocrLines);
+  const slope = known ?? slopeOf(ocrLines);
   const height = heightOf(read);
   // OCR reads a spot of dirt as "i", ")" or "¢". A dot is part of a word, and a dash is wider.
   const words = read.filter(word => word.y1 - word.y0 >= height * SPOT || word.x1 - word.x0 >= height * SPOT);
-  const placed = words.map(word => ({ word, y: levelOf(word, slope) })).sort((a, b) => a.y - b.y);
+  const titles = levelsOfTitles(ocrLines, slope, height);
+  const placed = words.map(word => ({ word, y: titles.get(word) ?? levelOf(word, slope) })).sort((a, b) => a.y - b.y);
   const rows: Row[] = [];
   let sum = 0;
   for (const { word, y } of placed) {
@@ -36,6 +37,17 @@ export function rowsOf(ocrLines: { words: Word[] }[]): { rows: Row[]; slope: num
     if (!row || y - sum / row.length > height * 0.7) { rows.push([word]); sum = y; } else { row.push(word); sum += y; }
   }
   return { rows: rows.map(row => withoutInner(row.sort((a, b) => a.x0 - b.x0))), slope };
+}
+/** Large words that OCR read next to each other stay together: in "Northlight GmbH" the "g" makes one word lower, and a small line beside it can then divide the name. */
+function levelsOfTitles(ocrLines: { words: Word[] }[], slope: number, height: number): Map<Word, number> {
+  const levels = new Map<Word, number>();
+  for (const { words } of ocrLines) for (let from = 0, to = 1; from < words.length; from = to++) {
+    const isNext = (one: Word, two: Word): boolean => [one, two].every(word => word.y1 - word.y0 > height * 1.3) && two.x0 - one.x1 < height * 1.5 && Math.min(one.y1, two.y1) - Math.max(one.y0, two.y0) > Math.min(one.y1 - one.y0, two.y1 - two.y0) * 0.6;
+    while (to < words.length && isNext(words[to - 1]!, words[to]!)) to += 1;
+    const title = words.slice(from, to), level = title.reduce((sum, word) => sum + levelOf(word, slope), 0) / title.length;
+    if (title.length > 1) for (const word of title) levels.set(word, level);
+  }
+  return levels;
 }
 /** Leaves out a small word inside the box of a larger one. OCR reads the dot of a large "i" as a word of its own. */
 function withoutInner(row: Row): Row {
@@ -48,22 +60,33 @@ function withoutInner(row: Row): Row {
 }
 const levelOf = (word: Word, slope: number): number => (word.y0 + word.y1) / 2 - slope * (word.x0 + word.x1) / 2;
 
+/** An amount with groups of three digits, such as "€5,918.14". */
+const GROUPED = /(?:^|[\s\p{Sc}])\d{1,3}(?:([.,])\d{3})(?:\1\d{3})*(?!\1)[.,]\d{2}$/u;
+/** True for "€5,918." and "14", and for "$2" and "1,647.84": large digits stand far from each other, and OCR sees two words. A space between two numbers is wider. */
+const isSplit = (before: string, after: string, gap: number, height: number): boolean => gap < height * 0.45 && /^[\d.,]+$/.test(after) && /\d[.,]?$/.test(before) && !/(?:^|\s)\d{1,3}$/.test(before) && GROUPED.test(before + after);
+
 /** The words of a line, with a new segment at each wide gap. The words of a large title have wider gaps than the text below it. */
 export function segmentsOf(row: Row, height: number): Segment[] {
   const gap = Math.max(height, heightOf(row)) * 1.5;
   const segments: Segment[] = [];
-  for (const { text, x0, x1 } of row) {
+  for (const { text, x0, x1, y0, y1 } of row) {
     const last = segments.at(-1);
-    if (last && x0 - last.x1 < gap) { last.text += ` ${text}`; last.x1 = x1; } else segments.push({ text, x0, x1 });
+    if (last && x0 - last.x1 < gap) { last.text += `${isSplit(last.text, text, x0 - last.x1, y1 - y0) ? '' : ' '}${text}`; last.x1 = x1; } else segments.push({ text, x0, x1 });
   }
   for (const segment of segments) segment.text = mend(segment.text);
   return segments;
 }
 
+const SPACED = ['CREDIT NOTE', 'CREDIT MEMO', 'DEBIT NOTE', 'TAX INVOICE', 'PAYMENT ADVICE', 'REMITTANCE ADVICE', 'STATEMENT', 'RECEIPT', 'QUOTATION'];
 /** Corrects what can be nothing else: "Invoice TotalUSD 45.00", where a space is lost, and "Invoice 1D:". */
 const mend = (text: string): string => text
   .replace(/(\p{Ll})([A-Z]{3})(?=\s*\d)/gu, (found, last: string, code: string) => CURRENCIES.has(code) ? `${last} ${code}` : found)
   .replace(/(^|\p{L}\s)1D(?=\s*[:#])/gu, '$1ID')
+  // Large digits stand far from each other too: "€3 ,459 .38".
+  .replace(/(?<=(?:^|[^\d.,])\d{1,3})\s(?=[.,]\d{3}(?!\d))/gu, '').replace(/(?<=[.,]\d{3})\s(?=[.,]\d{2}(?!\d))/gu, '')
+  // Large letters far from each other: "C R E D IT N OTE", "I NVO I CE" and "NVO C E".
+  .replace(/^(?:\p{Lu}{1,4}\s+){3,}\p{Lu}{1,4}$/u, found => SPACED.find(title => title.replace(' ', '') === found.replace(/\s+/g, '')) ?? found)
+  .replace(/^\W*(?:[I1l|]\s*)?N\s*V\s*O\s*(?:[I1l|]\s*)?C\s*E\W*$/u, 'INVOICE')
   // The title can touch the name of the company: "Alder Partners LLPINVOICE".
   .replace(/(?<=\p{L}{2})INVOICE$/u, ' INVOICE');
 
@@ -141,4 +164,44 @@ function joinRows(one: Row, two: Row, wanted: (word: Word) => boolean): Row {
   }
   close();
   return out;
+}
+
+/** A part of a page, and the words that OCR read when the part stood alone. */
+export interface AloneReading { left: number; right: number; top: number; bottom: number; words: Word[] }
+const within = ({ left, right, top, bottom }: AloneReading, { x0, x1, y0, y1 }: Word): boolean => { const [x, y] = [(x0 + x1) / 2, (y0 + y1) / 2]; return x >= left && x <= right && y >= top && y <= bottom; };
+/** The letters of the words of a part in the order of reading. Two readings with the same letters agree. */
+export const lettersIn = (part: AloneReading, ocrLines: { words: Word[] }[]): string => ocrLines.map(line => line.words.filter(word => within(part, word)).map(word => word.text).join('')).join('').replace(/[^\p{L}\p{N}]/gu, '');
+
+/** True if the new words are all old words and more, such as the label above a number, and OCR is sure of one of them. */
+function isFuller(words: Word[], old: Word[]): boolean {
+  const [now, before] = [words, old].map(list => new Set(list.map(({ text }) => plain(text)))) as [Set<string>, Set<string>];
+  return old.every(({ text }) => now.has(plain(text)) || DIRT.test(text)) && words.some(({ text, confidence }) => (confidence ?? 0) >= SURE && plain(text).length > 2 && !before.has(plain(text)));
+}
+
+/**
+ * Puts the words of single parts of the page in the place of the first reading. A part changes if the new reading has more words that
+ * the model also read. With the same number of them it changes too, but not if OCR is less sure of it: OCR can be sure of "PO Numb umber".
+ */
+export function withParts(first: { words: Word[] }[], parts: AloneReading[], wanted: (word: Word) => boolean, order = first): JoinedLine[] {
+  const known = (words: Word[]): number => words.reduce((sum, word) => sum + (wanted(word) ? plain(word.text).length : 0), 0);
+  const sure = (words: Word[]): number => words.reduce((sum, word) => sum + (word.confidence ?? 0) * word.text.length, 0) / Math.max(1, words.reduce((sum, word) => sum + word.text.length, 0));
+  const old = rowsOf(order), base = first.map(line => ({ words: [...line.words] }));
+  // A word of dirt can reach over two parts.
+  const covers = (part: AloneReading, word: Word): boolean => within(part, word) || Math.max(0, Math.min(part.right, word.x1) - Math.max(part.left, word.x0)) * Math.max(0, Math.min(part.bottom, word.y1) - Math.max(part.top, word.y0)) > (word.x1 - word.x0) * (word.y1 - word.y0) / 4;
+  for (const part of parts) {
+    const have = base.flatMap(line => line.words.filter(word => covers(part, word)));
+    if (!part.words.length || known(part.words) < known(have) || (known(part.words) === known(have) && !isFuller(part.words, have) && sure(part.words) < sure(have) - 3)) continue;
+    for (const line of base) line.words = line.words.filter(word => !covers(part, word));
+    base.push({ words: part.words });
+  }
+  const rows = rowsOf(base, old.slope).rows, height = heightOf(rows.flat());
+  const level = (row: Row): number => row.reduce((sum, word) => sum + levelOf(word, old.slope), 0) / row.length;
+  const levels = old.rows.map(level);
+  // Each line belongs to the nearest line of the first reading.
+  let near = 0;
+  return rows.map(row => {
+    const at = level(row);
+    while (near + 1 < levels.length && Math.abs(levels[near + 1]! - at) <= Math.abs(levels[near]! - at)) near += 1;
+    return { from: near, segments: segmentsOf(row, height) };
+  });
 }

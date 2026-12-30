@@ -6,7 +6,7 @@ import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse, TableSchema } from '../types.js';
 import { conceptOf, readAmounts } from './labels.js';
 import { foldLine, type Line, type Page } from './pages.js';
-import { joinReadings, rowsOf, visualLines, wantedWords } from './reading.js';
+import { joinReadings, lettersIn, rowsOf, visualLines, wantedWords, withParts, type AloneReading, type JoinedLine } from './reading.js';
 import { partsOfImage } from './scan-image.js';
 import { looksSame, withLetters } from './lookalike.js';
 import { compact, formOf, repairLines, type Known } from './repair.js';
@@ -89,11 +89,34 @@ export async function lookAgain(schema: TableSchema, found: (Reading | null)[], 
     }
   };
   for (const item of open) {
+    changeOver(schema, item, assume);
     attempt(item, item.lines);
-    if (!item.checked.review.length) continue;
-    const lines = await readAgain(item, pages, signal);
-    if (lines) attempt(item, lines);
+    for (const way of ['page', 'parts', 'both'] as const) {
+      if (!item.checked.review.length) break;
+      const lines = await readAgain(item, pages, way, signal);
+      if (!lines) continue;
+      attempt(item, lines);
+      // A new reading can be better on one page and worse on another one, so each open page has its own turn.
+      const open = openPages(item), numbers = item.numbers.filter(number => !open || open.has(number));
+      if (item.numbers.length > 1) for (const number of numbers.slice(0, MOST_PAGES)) {
+        const own = lines.filter(line => line.page === number);
+        if (item.checked.review.length && own.length && own.some((line, at) => line.text !== item.lines.filter(other => other.page === number)[at]?.text)) attempt(item, item.lines.flatMap((line, at) => line.page !== number ? [line] : item.lines[at - 1]?.page === number ? [] : own));
+      }
+    }
   }
+}
+/** The number of pages of one document that are tried alone. */
+const MOST_PAGES = 24;
+
+/** The model can change the vendor and the customer over. If the labels of the document show this for both names, each name goes to its own field. */
+function changeOver(schema: TableSchema, item: Reading, assume: Assume): void {
+  const open = item.checked.review.filter(entry => entry.reason === 'label-mismatch').map(entry => entry.path);
+  const [vendor, customer] = ['vendor', 'customer'].map(role => partiesOf(schema).filter(column => open.includes(column.name) && conceptOf([column.name, ...(column.aliases ?? [])], 'party') === role));
+  if (vendor!.length !== 1 || customer!.length !== 1) return;
+  const [one, two] = [vendor![0]!.name, customer![0]!.name];
+  const raw = { ...item.raw, fields: { ...item.raw.fields, [one]: item.raw.fields[two] ?? [], [two]: item.raw.fields[one] ?? [] } };
+  const checked = item.check(assume, item.lines, raw, item.number);
+  if (!checked.review.some(({ path }) => path === one || path === two)) Object.assign(item, { raw, checked });
 }
 
 /** The model and OCR can both read the "I" of "I0016219" as "1". If the other numbers of the vendor have a letter there, a person must look. */
@@ -131,8 +154,11 @@ function openPages({ raw, checked }: Reading): Set<number> | null {
   return pages.includes(null) ? null : new Set(pages as number[]);
 }
 
-/** The lines of a record after a second OCR reading of the pages that need it. */
-async function readAgain(item: Reading, pages: Map<number, Page>, signal?: AbortSignal): Promise<Line[] | null> {
+/**
+ * The lines of a record after another OCR reading of the pages that need it: of the complete `page`, or of the `parts` that the first
+ * two readings did not read in the same way. The parts go into the first reading, or into the second one (`both`).
+ */
+async function readAgain(item: Reading, pages: Map<number, Page>, way: 'page' | 'parts' | 'both', signal?: AbortSignal): Promise<Line[] | null> {
   const { record, raw } = item;
   const wanted = wantedWords([...Object.values(raw.fields).flat().map(({ value }) => value), ...Object.values(raw.children).flat().flatMap(row => Object.values(row.cells))]);
   const own = new Set(record.segments.flatMap(segment => segment.lines.map(line => line.id)));
@@ -142,11 +168,13 @@ async function readAgain(item: Reading, pages: Map<number, Page>, signal?: Abort
   for (const number of item.numbers) {
     const page = pages.get(number)!;
     const second = (!open || open.has(number)) && page.words && page.reread ? await secondReading(page, signal) : null;
-    if (!second) { out.push(...item.lines.filter(line => line.page === number)); continue; }
+    const parts = second && way !== 'page' ? await readingOfParts(page, second, signal) : null;
+    if (!second || (way !== 'page' && !parts)) { out.push(...item.lines.filter(line => line.page === number)); continue; }
     changed = true;
     let offset = 0;
     for (const [image, first] of page.words!.entries()) {
-      for (const { from, segments } of joinReadings(first, second[image] ?? [], wanted)) {
+      const joined: JoinedLine[] = parts ? withParts(way === 'both' ? second[image] ?? [] : first, parts[image] ?? [], wanted, first) : joinReadings(first, second[image] ?? [], wanted);
+      for (const { from, segments } of joined) {
         const line = page.lines[offset + from];
         if (line && own.has(line.id)) out.push({ ...line, segments, text: segments.map(({ text }) => text).join('  ') });
       }
@@ -165,6 +193,23 @@ async function secondReading(page: Page, signal?: AbortSignal) {
     return readings.get(page)!;
   } catch (error) {
     // The first reading stays, and its values stay in the review.
+    if (!(error instanceof AdapterError) || error.code === 'ABORTED' || signal?.aborted) throw error;
+    return null;
+  }
+}
+
+const alone = new WeakMap<Page, AloneReading[][] | null>();
+/** Reads the parts of a page that two readings do not agree about, each part alone. Null if they agree about all of it. */
+async function readingOfParts(page: Page, second: Awaited<ReturnType<NonNullable<Page['reread']>>>, signal?: AbortSignal): Promise<AloneReading[][] | null> {
+  if (!page.readParts) return null;
+  try {
+    if (!alone.has(page)) {
+      const read: AloneReading[][] = [];
+      for (const [image, first] of page.words!.entries()) read.push(await page.readParts(image, part => { const one = lettersIn(part, first); return !one || one !== lettersIn(part, second[image] ?? []); }));
+      alone.set(page, read.some(parts => parts.length) ? read : null);
+    }
+    return alone.get(page)!;
+  } catch (error) {
     if (!(error instanceof AdapterError) || error.code === 'ABORTED' || signal?.aborted) throw error;
     return null;
   }

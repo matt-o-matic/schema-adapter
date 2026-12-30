@@ -7,8 +7,8 @@ import { AdapterError } from '../errors.js';
 import { eachPageImage } from '../page-images.js';
 import { runTask } from '../pool.js';
 import type { LoadedFile } from '../read.js';
-import { visualLines, type Word } from './reading.js';
-import { forOcr } from './scan-image.js';
+import { heightOf, visualLines, type AloneReading, type Word } from './reading.js';
+import { blocksOf, forOcr, withEvenLight } from './scan-image.js';
 import type { Limits } from '../types.js';
 
 export interface Segment { text: string; x0: number; x1: number }
@@ -33,6 +33,10 @@ export interface Page {
   words?: OcrLine[][];
   /** Reads the images one more time, in another way. */
   reread?: () => Promise<OcrLine[][]>;
+  /** The page number that a closer look found, such as "Page 2 of 3". */
+  position?: { n: number; of: number | null };
+  /** Reads the parts of an image that `open` names and the parts beside them, each part alone. `alone` leaves out the parts beside them. */
+  readParts?: (image: number, open: (part: AloneReading) => boolean, alone?: boolean) => Promise<AloneReading[]>;
 }
 export interface OcrLine { words: Word[] }
 export { visualLines };
@@ -90,7 +94,22 @@ export async function readPages(file: LoadedFile, limits: Limits, { pages: wante
       page.segments = [];
       if (!installed) { page.incomplete = true; return; }
       page.words = [];
-      page.reread = () => Promise.all(pngs.map(async png => (await recognize(png, { deadline: Date.now() + limits.timeoutMs, signal })).lines as OcrLine[]));
+      page.reread = () => Promise.all(pngs.map(async png => (await recognize(await withEvenLight(png), { deadline: Date.now() + limits.timeoutMs, signal })).lines as OcrLine[]));
+      page.readParts = async (at, open, alone = false) => {
+        const { blocks, stack } = await blocksOf(pngs[at]!, heightOf((page.words![at] ?? []).flatMap(line => line.words)));
+        const named = blocks.filter(block => open({ ...block, words: [] }));
+        // What confuses OCR on a line confuses it in all parts of the line, also where two readings agree.
+        const chosen = alone ? named : blocks.filter(block => named.some(({ top, bottom }) => block.top < bottom && top < block.bottom));
+        if (!chosen.length) return [];
+        const { image, placeOf } = await stack(chosen);
+        const parts = new Map(chosen.map(block => [block, { ...block, words: [] as Word[] }]));
+        const { lines } = await recognize(image, { deadline: Date.now() + limits.timeoutMs, signal, layout: 'block' }) as { lines: OcrLine[] };
+        for (const word of lines.flatMap(line => line.words)) {
+          const [from, to] = [placeOf(word.x0, word.y0), placeOf(word.x1, word.y1)];
+          if (from && to && from.block === to.block) parts.get(from.block)!.words.push({ ...word, x0: from.x, y0: from.y, x1: to.x, y1: to.y });
+        }
+        return [...parts.values()];
+      };
       for (const png of pngs) {
         try {
           const { image, scale } = await forOcr(png);

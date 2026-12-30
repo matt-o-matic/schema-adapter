@@ -3,8 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { extractPages } from '../dist/documents/extract.js';
-import { joinReadings, visualLines, wantedWords } from '../dist/documents/reading.js';
-import { partsOfImage, withoutDarkBands, withoutHoles, withoutRules, withoutShade } from '../dist/documents/scan-image.js';
+import { joinReadings, visualLines, wantedWords, withParts } from '../dist/documents/reading.js';
+import { blocksOf, partsOfImage, withoutDarkBands, withoutHoles, withoutRules, withoutShade, withoutShadow, withoutStreaks } from '../dist/documents/scan-image.js';
 import { askAgain, boxesOf } from '../dist/documents/second-look.js';
 import { labelIn } from '../dist/documents/labels.js';
 import { tableHeader } from '../dist/documents/table-header.js';
@@ -23,11 +23,12 @@ const MEANT = { Cartage: 'delivery charge', Haulage: 'delivery charge', Handling
 const meantBy = (input, means = label => MEANT[label.replace(/\W+$/, '')]) => ({ output: { answers: [...input.matchAll(/^(\d+)\. The label (".*") names/gm)].map(([, question, label]) => ({ question: +question, meaning: means(JSON.parse(label)) ?? 'something else' })) } });
 /** Extracts from scanned pages. `pages` has the OCR lines, `numbers` the number that the split call returns for each page, and `answers` one entry for each record.
  * `look` answers a question of the second look, and `requests` receives these requests. `readings` receives the instructions of the readings of a whole document. */
-async function scan(pages, answers, { numbers = [], roles = [], second, look, means, requests = [], readings = [], schema = invoice } = {}) {
+async function scan(pages, answers, { numbers = [], roles = [], slip, second, parts, look, means, requests = [], readings = [], schema = invoice } = {}) {
   let id = 0, next = 0;
   const list = pages.map((content, index) => ({
     page: index + 1, images: [new Uint8Array(1)], lines: content.trim().split('\n').map(line => lineOf(line, ++id, index + 1)),
     ...(second ? { words: [wordsOf(content)], reread: async () => [wordsOf(second[index])] } : {}),
+    ...(parts ? { readParts: async (image, open) => parts[index].filter(part => open(part)) } : {}),
     ...(look ? { images: [blanks[index] ?? blank], words: [wordsOf(content)] } : {})
   }));
   const provider = {
@@ -35,7 +36,7 @@ async function scan(pages, answers, { numbers = [], roles = [], second, look, me
     async complete({ task, input, instructions, images, responseSchema }) {
       if (task === 'look') { requests.push({ input, instructions, images }); return { output: { answers: input.split('\n').filter(line => /^\d+\. Image/.test(line)).map((line, index) => ({ question: index + 1, value: null, label: null, ...look?.(line) })) } }; }
       if (task === 'label') { requests.push({ input, instructions }); return meantBy(input, means); }
-      if (task === 'split') return { output: { pages: list.map(({ page }, index) => ({ page, segments: [start(null, { role: roles[index] ?? 'start', number: numbers[index] ?? null })] })) } };
+      if (task === 'split') return { output: { pages: list.map(({ page }, index) => ({ page, segments: [start(null, { role: roles[index] ?? 'start', number: numbers[index] ?? null }), ...(slip ? [slip] : [])] })) } };
       readings.push(instructions);
       const { rows = [], ...fields } = [answers].flat()[next++];
       return { output: Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type, items, properties }]) => [key, type === 'object' ? { value: fields[key] ?? null, ...(properties?.page ? { page: null } : {}) } : rows.map(row => ({ ...Object.fromEntries(Object.keys(items.properties).map(name => [name, null])), ...row }))])) };
@@ -1319,6 +1320,9 @@ test('a name that the answer cuts at the end of a line is complete, if all print
   }
   // Another second line is another item.
   assert.notEqual((await one(page('ft roll'), answer('Oak flooring, 22 sq'))).children.lines[1].description, 'Oak flooring, 22 sq ft box');
+  // A line of dirt below a name is not a part of it.
+  const spot = await one(`${head}\nQuantity | Description | Unit Price | Amount\n2 | Same day courier | 10.00 | 20.00\n | ’\nTotal | | | $20.00`, { ...facts, subtotal: null, tax: null, total: '$20.00', rows: [rowOf('2', 'Same day courier', '10.00', '20.00')] });
+  assert.deepEqual([spot.children.lines[0].description, spot.review], ['Same day courier', []]);
 });
 
 /** Three pages with a number on each, and a payment slip on the last one. */
@@ -1648,4 +1652,158 @@ test('a fee in the table of the items is an item, and a left-out one goes to a p
   assert.deepEqual([await read(), await read(0), await read(1), await read(2), await read(1, 2)], [false, true, true, true, true]);
   // A fee below the subtotal is a part of the total and no item.
   assert.deepEqual(opened(await one(`${head}\n${table.replace('Total | | | $38.50', 'Fuel surcharge | | | 2.00\nTotal | | | $40.50')}`, { ...facts, total: '$40.50' })), []);
+});
+
+test('on the slip for the payment, "To:" is the vendor and "From:" is the customer', async () => {
+  const slip = (title, to = 'To: Alder Electric', from = 'Customer | Marigold Events') => `${head}\nBill To: Marigold Events\n${table}\n${title} | | ${from}\n${to} | | Amount Due | $38.50`;
+  const read = async (page, answer) => { const record = await one(page, { ...facts, customer: 'Marigold Events', ...answer }); return [record.data.vendor, record.data.customer, opened(record)]; };
+  const good = ['Alder Electric', 'Marigold Events', []];
+  for (const title of ['PAYMENT ADVICE', 'PAYM ENT ADVICE', 'Remittance Slip', 'Please detach and return with your payment']) assert.deepEqual(await read(slip(title)), good, title);
+  assert.deepEqual(await read(slip('PAYMENT ADVICE', 'To: Alder Electric', 'From: Marigold Events')), good);
+  // Two names in the wrong order, and a slip that names another company.
+  assert.ok((await read(slip('PAYMENT ADVICE'), { customer: 'Alder Electric' }))[2].some(item => item.startsWith('customer')));
+  assert.ok((await read(slip('PAYMENT ADVICE', 'To: Birch Holdings')))[2].some(item => item.startsWith('vendor')));
+  // Without a slip, "To:" stays the label of the customer.
+  assert.deepEqual((await read(slip('Thank you')))[2], ['vendor label-mismatch']);
+});
+
+test('a slip for the payment that the model takes for another document belongs to the invoice above it', async () => {
+  const page = amount => `${head}\nBill To: Marigold Events\n${table}\nPAYMENT ADVICE | | Invoice No: A-1\nTo: Alder Electric | | Amount Due | ${amount}`;
+  const read = async amount => (await scan([page(amount)], [{ ...facts, customer: 'Marigold Events' }, { ...facts, rows: [] }], { numbers: ['A-1'], slip: { first_line: 11, first_text: null, role: 'start', number: 'A-1', side_by_side: false } })).map(opened);
+  assert.deepEqual(await read('$38.50'), [[]]);
+  // The slip has the amount of another invoice.
+  assert.ok((await read('$99.50')).flat().length > 0);
+});
+
+test('a lost space does not hide the currency that a line declares', async () => {
+  const page = text => `${head}\n${table}\n${text}`;
+  const read = async text => (await one(page(text), { ...facts })).data.currency;
+  assert.deepEqual([await read('All amounts in CAD'), await read('Allamounts in CAD'), await read('Allprices in AUD')], ['CAD', 'CAD', 'AUD']);
+});
+
+/** A page of one color with letters: each letter is a dark block of 4 by 10 pixels. */
+const pageOf = (width, height, light, letters) => { const page = Uint8Array.from({ length: width * height }, (_, at) => light(at % width, Math.floor(at / width))); for (const [left, top] of letters) for (let y = top; y < top + 10; y++) for (let x = left; x < left + 4; x++) page[y * width + x] = 40; return page; };
+
+test('a shadow over a half of the page becomes white, and a page with even light stays the same', () => {
+  const [width, height] = [800, 1000], letters = [[100, 100], [600, 120], [100, 900]];
+  const shadow = pageOf(width, height, (x, y) => Math.round(200 + 55 * y / height), letters), out = withoutShadow(shadow, width, height);
+  const at = (x, y) => out[y * width + x];
+  assert.ok([[50, 20], [400, 300], [790, 500], [300, 990]].every(([x, y]) => at(x, y) >= 245), 'paper');
+  assert.ok(letters.every(([x, y]) => at(x + 1, y + 5) < 60), 'letters');
+  const even = pageOf(width, height, x => 236 + x % 8, letters);
+  assert.equal(withoutShadow(even, width, height), even);
+});
+
+test('a thin line from the top to the end of a scan is taken out, and a short one and a letter stay', () => {
+  const [width, height] = [300, 400], page = pageOf(width, height, () => 245, [[118, 50], [200, 80]]);
+  for (let y = 0; y < height; y++) page[y * width + 120] = 180;
+  for (let y = 0; y < 100; y++) page[y * width + 250] = 180;
+  const out = withoutStreaks(page, width, height), at = (x, y) => out[y * width + x];
+  assert.deepEqual([at(120, 10), at(120, 55), at(119, 55), at(201, 85), at(250, 10)], [245, 40, 40, 40, 180]);
+  const plain = pageOf(width, height, () => 245, [[118, 50]]);
+  assert.equal(withoutStreaks(plain, width, height), plain);
+});
+
+test('blocks of text stand alone in the image for a closer look, and each point has its place on the page', async () => {
+  const [width, height] = [800, 1000], letters = [...[0, 8, 16, 24].flatMap(x => [[100 + x, 200], [100 + x, 216]]), ...[0, 8, 16].map(x => [600 + x, 206])];
+  const png = new Uint8Array(await sharp(pageOf(width, height, () => 255, letters), { raw: { width, height, channels: 1 } }).png().toBuffer());
+  const { blocks, stack } = await blocksOf(png, 10);
+  assert.deepEqual(blocks.map(({ left }) => Math.round(left / 100)).sort(), [1, 6]);
+  const { image, placeOf } = await stack(blocks), info = await sharp(image).metadata();
+  assert.ok(info.width < 200 && info.height < 200, `${info.width} x ${info.height}`);
+  const places = Array.from({ length: info.height }, (_, y) => placeOf(20, y)?.block).filter(Boolean);
+  assert.deepEqual([new Set(places).size, places[0]], [2, blocks[0]]);
+});
+
+test('labels that two readings lost are read from their part of the page', async () => {
+  const page = label => `${head}\n${label} | 2026-03-05\n${table}`;
+  const words = wordsOf(page('Due Date')).slice(3, 4).flatMap(({ words }) => words).map(word => ({ ...word, confidence: 95 }));
+  const part = { left: -5, right: 170, top: 58, bottom: 76, words };
+  const read = async (parts, options) => opened(await one(page('Oe Dafe'), { ...facts, due_date: '2026-03-05' }, { second: [page('Dne Uale')], parts: [parts], ...options }));
+  assert.deepEqual([await read([part]), await read([])], [[], ['due_date no-label']]);
+  // A part in which the model finds fewer of its words does not count, although OCR is sure of it.
+  const lost = withParts(wordsOf('Pump seal | 12.00'), [{ left: -5, right: 300, top: -5, bottom: 20, words: words.slice(0, 1) }], wantedWords(['Pump seal']));
+  assert.equal(lost[0].segments.map(({ text }) => text).join(' '), 'Pump seal 12.00');
+});
+
+test('a page number that OCR lost is read again, if a page beside it has one', async () => {
+  const page = (n, printed) => `Alder Electric | Invoice No | A-1\n${n === 1 ? 'Date: 2026-02-03\n' : ''}Quantity | Description | Unit Price | Amount\n${n} | Copper pipe ${n} | 10.00 | ${n}0.00${n === 3 ? '\nTotal | | | $60.00' : ''}\n${printed}`;
+  const pages = [page(1, 'Page 1 of 3'), page(2, '.'), page(3, 'Pog o')], answer = { ...facts, subtotal: null, tax: null, total: '$60.00', rows: [1, 2, 3].map(n => rowOf(`${n}`, `Copper pipe ${n}`, '10.00', `${n}0.00`)) };
+  const part = (n, text) => { const top = (pages[n - 1].split('\n').length - 1) * 20; return [{ left: 0, right: 90, top: top - 2, bottom: top + 12, words: text.split(' ').map((word, at) => ({ text: word, x0: at * 14, x1: at * 14 + 10, y0: top, y1: top + 10, confidence: 90 })) }]; };
+  const read = async (...texts) => (await scan(pages, [answer], { numbers: ['A-1', 'A-1', 'A-1'], roles: ['start', 'continues', 'continues'], second: pages, parts: [[], ...texts.map((text, at) => part(at + 2, text))] })).flatMap(opened);
+  assert.deepEqual(await read('Page 2 of 3', 'Page 3 of 3'), []);
+  // A page number that does not follow the one before it does not count.
+  assert.deepEqual(await read('Page 7 of 9', 'Page 5 of 7'), ['null page-missing']);
+});
+
+test('"Page50t5", "Paged4 of 5" and "Page 2 | 5" are places of a page', async () => {
+  const printed = { 1: 'Page 1 of 5', 2: 'Page 2 | 5', 3: 'Page3ol5', 4: 'Paged4 of 5', 5: 'Page50t5' };
+  assert.deepEqual(await longScan(5, n => printed[n]), [[5]]);
+});
+
+test('the first page of a document for which the model repeated the answer of the page before it', async () => {
+  const page = (number, n, of) => `Alder Electric${number ? ` | Invoice No | ${number}` : ''}\n${n === 1 ? 'Date: 2026-02-03\n' : ''}Quantity | Description | Unit Price | Amount\n${n} | Copper pipe ${n} | 10.00 | ${n}0.00\n${n === of ? `Total | | | $${of}0.00\n` : ''}Page ${n} of ${of}`;
+  const read = async (...pages) => (await scan(pages, [facts, facts, facts], { numbers: ['B-77', 'B-77', 'C-88'], roles: ['start', 'continues', 'start'] })).map(record => record.pages);
+  assert.deepEqual(await read(page('B-77', 1, 1), page(null, 1, 2), page('C-88', 2, 2)), [[1], [2, 3]]);
+  // The page has the number of the document before it, so a person must look.
+  assert.equal((await read(page('B-77', 1, 1), page('B-77', 1, 2), page('C-88', 2, 2))).length, 3);
+});
+
+test('"¥" and "£" on a few rows are a misread "€", if the row proves it', async () => {
+  const items = Array.from({ length: 9 }, (_, at) => [`${at + 1}`, `Copper pipe ${at + 1}`, '€10.00', `€${at + 1}0.00`]);
+  const page = change => `${head}\nQuantity | Description | Unit Price | Amount\n${items.map((cells, at) => cells.map((cell, column) => change[`${at}.${column}`] ?? cell).join(' | ')).join('\n')}\nTotal | | | €450.00`;
+  const read = async change => { const record = await one(page(change), { ...facts, subtotal: null, tax: null, total: '€450.00', currency: 'EUR', rows: items.map(cells => rowOf(...cells)) }); return [record.data.currency, opened(record)]; };
+  assert.deepEqual([await read({ 2.3: '¥30.00' }), await read({ 4.2: '£10.00' })], [['EUR', []], ['EUR', []]]);
+  assert.ok((await read({ '2.2': '¥11.00', 2.3: '¥35.00' }))[1].includes('currency conflict'), 'another amount');
+  // A sign alone is dirt only if the amount behind it has its own sign.
+  const total = async line => { const answer = { ...facts, subtotal: null, tax: null, total: '€450.00', currency: 'EUR', rows: items.map(cells => rowOf(...cells)) }; return opened(await one(page({}).replace('Total | | | €450.00', line), answer)); };
+  assert.deepEqual([await total('Total | | ¥ | €450.00'), (await total('Total | | ¥ | 450.00')).includes('currency conflict')], [[], true]);
+  assert.ok((await read({ 1.1: 'Copper pipe 2 (£17.00)' }))[1].includes('currency conflict'), 'an amount in a name');
+});
+
+test('large digits and letters that stand far from each other are one amount and one title', () => {
+  const cell = (...words) => { let x = 0; const row = words.map(text => { const word = { text, x0: x, x1: x + text.length * 18, y0: 0, y1: 28 }; x = word.x1 + 9; return word; }); return visualLines([{ words: row }])[0].map(({ text }) => text).join('|'); };
+  assert.deepEqual([cell('€5,918.', '14'), cell('$2', '1,647.84'), cell('€3', ',459', '.38')], ['€5,918.14', '$21,647.84', '€3,459.38']);
+  assert.deepEqual([cell('2', '1,647.84'), cell('Suite', '2', '1,647.84'), cell('$2', '647.84')], ['2 1,647.84', 'Suite 2 1,647.84', '$2 647.84']);
+  assert.deepEqual([cell('C', 'R', 'E', 'D', 'IT', 'N', 'OTE'), cell('NVO', 'C', 'E'), cell('I', 'NVO', 'I', 'CE'), cell('A', 'B', 'C', 'D')], ['CREDIT NOTE', 'INVOICE', 'INVOICE', 'A B C D']);
+});
+
+test('a spot beside a number, a date without its spaces, and the number of the document above the amounts', async () => {
+  const page = far => `${head.replace('Invoice No: A-1', `Invoice No: | A-1501 |${far} 3`)}\nDue Date: | Mar 15,2026\n${table}`;
+  const read = async far => opened(await one(page(far), { ...facts, invoice_number: 'A-1501', due_date: 'Mar 15, 2026' }));
+  assert.deepEqual([await read(' | | | | | | | | | |'), await read('')], [[], ['invoice_number partial-text']]);
+  const row = (n, name, amount) => `Quantity | Description | Unit Price | Amount\n${n} | ${name} | 10.00 | ${amount}`;
+  const pages = [`Alder Electric | Invoice No | 0000222\nDate: 2026-02-03\n${row(2, 'Copper pipe', '20.00')}\nPage 1 of 2`, `Alder Electric | | | 0000222\n${row(3, 'Pump seal kit', '30.00')}\nTotal | | | $50.00\nPage 2 of 2`];
+  const answer = { ...facts, invoice_number: '0000222', subtotal: null, tax: null, total: '$50.00', rows: [rowOf('2', 'Copper pipe', '10.00', '20.00'), rowOf('3', 'Pump seal kit', '10.00', '30.00')] };
+  assert.deepEqual((await scan(pages, [answer], { numbers: ['0000222', '0000222'], roles: ['start', 'continues'] })).flatMap(opened), []);
+});
+
+test('a vendor and a customer that the model changed over get their places from the labels', async () => {
+  const read = async (...lines) => { const record = await one(`INVOICE | Invoice No | A-1\n${lines.join('\n')}\nDate: 2026-02-03\n${table}`, { ...facts, vendor: 'Marigold Events', customer: 'Alder Electric' }); return [record.data.vendor, record.data.customer, opened(record).length > 0]; };
+  assert.deepEqual(await read('From: Alder Electric', 'Bill To: Marigold Events'), ['Alder Electric', 'Marigold Events', false]);
+  // Without a label for the vendor, nothing shows that the names are changed over.
+  assert.equal((await read('Alder Electric', 'Bill To: Marigold Events'))[2], true);
+});
+
+test('on a credit note with its own number, "Invoice No" is the invoice that it corrects', async () => {
+  const page = top => `Alder Electric\nCREDIT NOTE\n${top}\nDate: 2026-02-03\nQuantity | Description | Unit Price | Amount\n2 | Copper pipe | -10.00 | -20.00\nTotal | | | -$20.00`;
+  const read = async (top, number = 'CN-INV-0375') => { const record = await one(page(top), { ...facts, invoice_number: number, subtotal: null, tax: null, total: '-$20.00', rows: [rowOf('2', 'Copper pipe', '-10.00', '-20.00')] }, { numbers: [number] }); return [record.data.invoice_number, opened(record)]; };
+  for (const top of ['Main St 1 | # CN-INV-0375\nInvoice#: | INV-0372', 'Credit Note No: CN-INV-0375\nInvoice No: INV-0372', 'Credit Note No | Invoice No\nCN-INV-0375 | INV-0372']) assert.deepEqual(await read(top), ['CN-INV-0375', []], top);
+  // The number of the credited invoice is not the number of the credit note.
+  assert.equal((await read('Credit Note No: CN-INV-0375\nInvoice No: INV-0372', 'INV-0372'))[0], null);
+  // With no other number, or with the title of an invoice between them, "Invoice No" is the number of a document.
+  assert.deepEqual(await read('Invoice No: INV-0372', 'INV-0372'), ['INV-0372', []]);
+  assert.ok((await read('# CN-INV-0375\nINVOICE\nInvoice No: INV-0372'))[1].length > 0);
+});
+
+test('a large name stays on one line, and a label that only the closer look shows is added', () => {
+  const at = (text, x0, y0, height, width = text.length * height * 0.5) => ({ text, x0, x1: x0 + width, y0, y1: y0 + height, confidence: 90 });
+  const small = Array.from({ length: 6 }, (_, row) => ({ words: [at('Copper', 100, 200 + row * 30, 16)] }));
+  const lines = visualLines([{ words: [at('500', 900, 88, 16), at('Folsom', 940, 88, 16)] }, { words: [at('Northlight', 100, 100, 40), at('GmbH', 310, 97, 30)] }, ...small]).map(segments => segments.map(({ text }) => text).join('|'));
+  assert.deepEqual(lines.slice(0, 2).sort(), ['500 Folsom', 'Northlight GmbH']);
+  const [label, dim, number] = [{ ...at('Invoice', 100, 100, 16), confidence: 96 }, { ...at('Number', 170, 100, 16), confidence: 20 }, { ...at('0000584', 100, 130, 16), confidence: 96 }];
+  const joined = (part, first = [number]) => withParts([{ words: first }, ...small], [{ left: 90, right: 300, top: 95, bottom: 150, words: part }], wantedWords(['0000584'])).slice(0, 2).map(({ segments }) => segments.map(({ text }) => text).join('|'));
+  assert.deepEqual(joined([label, dim, number]), ['Invoice Number', '0000584']);
+  // A word that OCR is not sure of is no reason to change the reading.
+  assert.deepEqual(joined([{ ...label, confidence: 40 }, dim, number])[0], '0000584');
 });

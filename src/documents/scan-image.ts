@@ -76,6 +76,73 @@ export function withoutHoles(pixels: Uint8Array, width: number, height: number):
   return out;
 }
 
+/**
+ * Takes out the streaks of a scanner: thin vertical lines from the top of the page to its end, where dust was on the glass. A streak
+ * through an "8" makes a "3" for OCR and for the model, so nothing would show the mistake.
+ */
+export function withoutStreaks(pixels: Uint8Array, width: number, height: number): Uint8Array {
+  const [side, most] = [3, 4];
+  const isStreak = (x: number): boolean => {
+    let [darker, seen] = [0, 0];
+    for (let y = 1; y < height; y += 4) { const at = y * width + x; seen += 1; if (pixels[at]! + 8 < Math.min(pixels[at - side]!, pixels[at + side]!)) darker += 1; }
+    return darker > seen * 0.6;
+  };
+  let out: Uint8Array | null = null;
+  for (let x = side; x < width - side; x++) {
+    if (!isStreak(x)) continue;
+    let last = x;
+    while (last + 1 < width - side && isStreak(last + 1)) last += 1;
+    if (last - x < most) {
+      out ??= Uint8Array.from(pixels);
+      // A letter goes on behind the streak if it is dark on one of the sides.
+      for (let y = 0; y < height; y++) { const row = y * width, value = Math.min(pixels[row + x - 1]!, pixels[row + last + 1]!); for (let at = x; at <= last; at++) out[row + at] = value; }
+    }
+    x = last;
+  }
+  return out ?? pixels;
+}
+
+/** The side of a tile in pixels, for the light on the page. */
+const TILE = 96;
+/**
+ * Gives the paper the same light everywhere. A shadow over a half of the page makes OCR take that half for black, and it loses the
+ * lines there. A page with even light stays as it is.
+ */
+export function withoutShadow(pixels: Uint8Array, width: number, height: number): Uint8Array {
+  const [across, down] = [Math.ceil(width / TILE), Math.ceil(height / TILE)];
+  // Most pixels of a tile are paper, also between lines of text.
+  const levels = Array.from({ length: across * down }, (_, at) => {
+    const [left, top] = [(at % across) * TILE, Math.floor(at / across) * TILE], counts = new Uint32Array(256);
+    let seen = 0;
+    for (let y = top; y < Math.min(height, top + TILE); y += 4) for (let x = left; x < Math.min(width, left + TILE); x += 4) { counts[pixels[y * width + x]!]!++; seen += 1; }
+    let value = 255;
+    for (let above = 0; value > 0 && (above += counts[value]!) < seen * 0.3;) value -= 1;
+    return value;
+  });
+  const paper = Math.max(...levels), sorted = [...levels].filter(level => level > paper * 0.5).sort((a, b) => a - b);
+  if (paper < 100 || sorted[Math.floor(sorted.length * 0.05)]! > paper * 0.88) return pixels;
+  // A tile in a dark band or in a picture has no paper. It gets the light of the tiles around it.
+  const light = levels.map((level, at) => {
+    for (let reach = 0; level <= paper * 0.5 && reach < Math.max(across, down); reach++) {
+      const near = levels.filter((other, index) => other > paper * 0.5 && Math.max(Math.abs(index % across - at % across), Math.abs(Math.floor(index / across) - Math.floor(at / across))) === reach);
+      if (near.length) return near.reduce((sum, other) => sum + other, 0) / near.length;
+    }
+    return level;
+  });
+  const out = new Uint8Array(pixels.length);
+  const step = (place: number, count: number): [number, number, number] => { const at = Math.max(0, Math.min(count - 1, (place + 0.5) / TILE - 0.5)), from = Math.floor(at); return [from, Math.min(count - 1, from + 1), at - from]; };
+  const columns = Array.from({ length: width }, (_, x) => step(x, across));
+  for (let y = 0; y < height; y++) {
+    const [upper, lower, share] = step(y, down);
+    const row = Array.from({ length: across }, (_, x) => light[upper * across + x]! * (1 - share) + light[lower * across + x]! * share);
+    for (let x = 0; x < width; x++) {
+      const [left, right, part] = columns[x]!;
+      out[y * width + x] = Math.min(255, Math.round(pixels[y * width + x]! * paper / (row[left]! * (1 - part) + row[right]! * part)));
+    }
+  }
+  return out;
+}
+
 /** The side of a cell in pixels, for the search of shaded bands. */
 const CELL = 4;
 /** A letter is thinner than this number of cells, and a band is higher. */
@@ -230,7 +297,93 @@ export async function partsOfImage(png: Uint8Array, parts: { left: number; right
 export async function forOcr(png: Uint8Array): Promise<{ image: Uint8Array; scale: number }> {
   const { data, info: { width, height } } = await sharp(png).grayscale().raw().toBuffer({ resolveWithObject: true });
   const scale = Math.max(1, Math.min(MAX_SCALE, GOOD_SIDE / Math.max(width, height)));
-  const clean = sharp(withoutRules(withoutHoles(withoutShade(withoutDarkBands(data, width, height), width, height), width, height), width, height), { raw: { width, height, channels: 1 } });
+  const clean = sharp(withoutRules(withoutHoles(withoutShade(withoutDarkBands(withoutShadow(withoutStreaks(data, width, height), width, height), width, height), width, height), width, height), width, height), { raw: { width, height, channels: 1 } });
   const image = await (scale > 1 ? clean.resize({ width: Math.round(width * scale), kernel: 'cubic' }) : clean).toColourspace('b-w').png({ compressionLevel: 1 }).toBuffer();
   return { image, scale };
+}
+
+/** The smallest value near each cell, up to `across` cells to the side and `down` cells up and down. */
+function nearestDark(from: Uint8Array, w: number, h: number, across: number, down: number): Uint8Array {
+  const [rows, out] = [new Uint8Array(from.length), new Uint8Array(from.length)];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let best = 255; for (let near = Math.max(0, x - across); near <= Math.min(w - 1, x + across); near++) best = Math.min(best, from[y * w + near]!); rows[y * w + x] = best; }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let best = 255; for (let near = Math.max(0, y - down); near <= Math.min(h - 1, y + down); near++) best = Math.min(best, rows[near * w + x]!); out[y * w + x] = best; }
+  return out;
+}
+
+/** The image with even light and without streaks, or the same image if it has no shadow and no streak. */
+export async function withEvenLight(png: Uint8Array): Promise<Uint8Array> {
+  const { data, info: { width, height } } = await sharp(png).grayscale().raw().toBuffer({ resolveWithObject: true });
+  const even = withoutShadow(withoutStreaks(data, width, height), width, height);
+  return even === (data as Uint8Array) ? png : await sharp(even, { raw: { width, height, channels: 1 } }).toColourspace('b-w').png({ compressionLevel: 1 }).toBuffer();
+}
+
+/** A part of a page image that holds text without a wide gap, in pixels of the page image. */
+export interface Block { left: number; right: number; top: number; bottom: number }
+/** The blocks of text of a page. `stack` puts some of them one below the other on an empty image. */
+export interface Blocks { blocks: Block[]; stack: (chosen: Block[]) => Promise<{ image: Uint8Array; /** The place on the page of a point in the image. */ placeOf: (x: number, y: number) => { block: Block; x: number; y: number } | null }> }
+/** The largest height of a stack in pixels. */
+const STACK = 9000;
+/**
+ * Finds the blocks of text in the image for OCR. Lines of small text beside a large amount confuse OCR, and it reads two lines as
+ * one. A block that stands alone has no such neighbor. `size` is the height of the text on the page.
+ */
+export async function blocksOf(png: Uint8Array, size: number): Promise<Blocks> {
+  const { image, scale } = await forOcr(png);
+  const { data, info: { width, height } } = await sharp(image).grayscale().raw().toBuffer({ resolveWithObject: true });
+  const [w, h] = [Math.ceil(width / CELL), Math.ceil(height / CELL)];
+  const paper = commonest(data, null), most = paper * 0.88, counts = new Uint8Array(w * h);
+  for (let y = 0; y < height; y++) for (let x = 0, row = Math.floor(y / CELL) * w; x < width; x++) if (data[y * width + x]! < most) counts[row + Math.floor(x / CELL)]!++;
+  // Text in one line and lines close to each other are joined.
+  const filled = new Uint8Array(w * h);
+  const fill = (length: number, count: number, along: number, across: number, gap: number): void => {
+    for (let row = 0; row < count; row++) for (let at = 0, last = -Infinity; at < length; at++) {
+      if (counts[row * across + at * along]! < 2) continue;
+      for (let between = at - last <= gap ? last : at; between <= at; between++) filled[row * across + between * along] = 1;
+      last = at;
+    }
+  };
+  fill(w, h, 1, w, Math.max(2, Math.round(size * scale * 1.2 / CELL)));
+  fill(h, w, w, 1, Math.max(2, Math.round(size * scale * 0.8 / CELL)));
+  const part = new Int32Array(w * h), found: { id: number; x0: number; x1: number; y0: number; y1: number }[] = [];
+  for (let start = 0; start < filled.length; start++) if (filled[start] && !part[start]) {
+    const id = found.length + 1, cells = [start], box = { id, x0: w, x1: 0, y0: h, y1: 0 };
+    part[start] = id;
+    for (let next = 0; next < cells.length; next++) {
+      const at = cells[next]!, x = at % w, y = Math.floor(at / w);
+      box.x0 = Math.min(box.x0, x); box.x1 = Math.max(box.x1, x); box.y0 = Math.min(box.y0, y); box.y1 = Math.max(box.y1, y);
+      for (const [other, inside] of [[at - 1, x > 0], [at + 1, x < w - 1], [at - w, y > 0], [at + w, y < h - 1]] as const) if (inside && filled[other] && !part[other]) { part[other] = id; cells.push(other); }
+    }
+    found.push(box);
+  }
+  // Pale labels above black values: OCR loses them. Each line of text becomes as dark as the darkest one.
+  const deepest = new Uint8Array(w * h).fill(255);
+  for (let y = 0; y < height; y++) for (let x = 0, row = Math.floor(y / CELL) * w; x < width; x++) { const at = row + Math.floor(x / CELL); if (counts[at]! > 1 && data[y * width + x]! < deepest[at]!) deepest[at] = data[y * width + x]!; }
+  const around = nearestDark(deepest, w, h, Math.max(1, Math.round(size * scale * 2 / CELL)), Math.max(1, Math.round(size * scale * 0.3 / CELL)));
+  const inked = (value: number, at: number): number => { const depth = paper - around[at]!; return depth < paper * 0.12 || value >= paper ? value : Math.max(0, Math.round(paper - (paper - value) * paper / depth)); };
+  const least = size * scale / CELL / 2;
+  const placed = new Map<Block, (typeof found)[number]>(found.filter(box => box.y1 - box.y0 + 1 >= least && box.x1 - box.x0 + 1 >= least)
+    .map(box => [{ left: box.x0 * CELL / scale, right: (box.x1 + 1) * CELL / scale, top: box.y0 * CELL / scale, bottom: (box.y1 + 1) * CELL / scale }, box]));
+  return {
+    blocks: [...placed.keys()],
+    async stack(chosen) {
+      const gap = Math.round(size * scale * 1.5), rows: { block: Block; box: (typeof found)[number]; at: number }[] = [];
+      let end = gap;
+      for (const block of chosen) {
+        const box = placed.get(block)!, tall = (box.y1 - box.y0 + 1) * CELL;
+        if (end + tall + gap > STACK) break;
+        rows.push({ block, box, at: end });
+        end += tall + gap;
+      }
+      const wide = Math.max(...rows.map(({ box }) => (box.x1 - box.x0 + 1) * CELL), 1) + 2 * gap, out = new Uint8Array(wide * end).fill(255);
+      for (const { box, at } of rows) for (let y = box.y0 * CELL; y < Math.min(height, (box.y1 + 1) * CELL); y++) for (let x = box.x0 * CELL; x < Math.min(width, (box.x1 + 1) * CELL); x++) {
+        // Text of another block that stands in the same box is left out.
+        const owner = part[Math.floor(y / CELL) * w + Math.floor(x / CELL)]!;
+        if (!owner || owner === box.id) out[(at + y - box.y0 * CELL) * wide + gap + x - box.x0 * CELL] = inked(data[y * width + x]!, Math.floor(y / CELL) * w + Math.floor(x / CELL));
+      }
+      return {
+        image: await sharp(out, { raw: { width: wide, height: end, channels: 1 } }).toColourspace('b-w').png({ compressionLevel: 1 }).toBuffer(),
+        placeOf: (x, y) => { const row = rows.find(({ box, at }) => y >= at - gap / 2 && y < at + (box.y1 - box.y0 + 1) * CELL + gap / 2); return row ? { block: row.block, x: (x - gap + row.box.x0 * CELL) / scale, y: (y - row.at + row.box.y0 * CELL) / scale } : null; }
+      };
+    }
+  };
 }

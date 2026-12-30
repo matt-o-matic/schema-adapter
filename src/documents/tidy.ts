@@ -86,13 +86,30 @@ function withUnitsApart(lines: Line[]): Line[] {
 }
 
 const bare = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-/** OCR reads a few of many "€" signs as "¢". */
+const plainAmount = (text: string): number | null => { const value = /^\W*\d[\d.,' ]*\W*$/.test(text) ? text.replace(/[^\d.,]/g, '') : ''; return value ? Number(/[.,]\d{2}$/.test(value) ? `${value.slice(0, -3).replace(/[.,]/g, '')}.${value.slice(-2)}` : value.replace(/[.,]/g, '')) : null; };
+/**
+ * OCR reads a few of many "€" signs as "¢", "¥" or "£". "¢" is always dirt there. The two others are signs of a currency, so the row must
+ * prove that the amount is in the usual one: 2 x €165.00 is 330.00, and not "¥330.00".
+ */
 function withOneSign(lines: Line[]): Line[] {
-  let [euros, cents] = [0, 0];
-  for (const { text, fromImage } of lines) if (fromImage) for (const sign of text) if (sign === '€') euros += 1; else if (sign === '¢') cents += 1;
-  if (!cents || euros < 3 || cents * 3 > euros) return lines;
-  const euro = (text: string): string => text.replaceAll('¢', '€');
-  return lines.map(line => line.fromImage && line.text.includes('¢') ? { ...line, segments: line.segments.map(segment => ({ ...segment, text: euro(segment.text) })), text: euro(line.text) } : line);
+  const counts = new Map<string, number>();
+  for (const { text, fromImage } of lines) if (fromImage) for (const sign of text) if ('€£¥¢'.includes(sign)) counts.set(sign, (counts.get(sign) ?? 0) + 1);
+  const [[main = '', most = 0] = [], ...others] = [...counts].sort((a, b) => b[1] - a[1]);
+  if (!others.length || main === '¢' || most < 3) return lines;
+  const few = others.filter(([sign, count]) => sign === '¢' && main === '€' ? count * 3 <= most : sign !== '¢' && count * 8 <= most).map(([sign]) => sign);
+  const near = (a: number, b: number): boolean => Math.abs(a - b) < 0.006;
+  return !few.length ? lines : lines.map(line => {
+    if (!line.fromImage || !few.some(sign => line.text.includes(sign))) return line;
+    const values = line.segments.map(({ text }) => plainAmount(text));
+    const proven = (at: number): boolean => values.some((x, one) => one !== at && x !== null && line.segments[one]!.text.includes(main) && values.some((y, two) => two !== at && two !== one && y !== null && (near(x * y, values[at]!) || near(values[at]! * y, x))));
+    const segments = line.segments.map((segment, at) => {
+      const signs = few.filter(sign => segment.text.includes(sign) && (sign === '¢' || (values[at] !== null && proven(at))));
+      return signs.length ? { ...segment, text: signs.reduce((text, sign) => text.replaceAll(sign, main), segment.text) } : segment;
+    });
+    // A sign alone in front of an amount with the usual sign is dirt.
+    const clean = segments.filter(({ text }, at) => !(few.includes(text.trim()) && segments[at + 1]?.text.startsWith(main) && plainAmount(segments[at + 1]!.text) !== null));
+    return { ...line, segments: clean, text: clean.map(({ text }) => text).join('  ') };
+  });
 }
 
 /** How many lines a name in a narrow column can have. */
@@ -148,6 +165,8 @@ export function withPrintedNames(schema: TableSchema, raw: RawRecord, lines: Lin
       for (const below of lines.slice(index + 1, index + NAME_LINES)) {
         const next = below.page === line.page ? below.segments.find(({ x0 }) => Math.abs(x0 - segment.x0) < 15) : undefined;
         if (!next) break;
+        // A line with signs only is dirt.
+        if (!bare(next.text)) continue;
         text += ` ${next.text}`;
         show(text);
         if (given.has(bare(text))) complete = text;

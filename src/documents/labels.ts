@@ -71,7 +71,7 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
   // Column headers of line items.
   cell: [
     ['price', /(?:unit|each|per)\s*(?:price|cost|rate|amount)|price\s+(?:each|per\s+unit)|(?:unit\s+)?price|rate|cost|each/],
-    ['quantity', /qty|quantity|units?|hours?|hrs|count|pieces|pcs|shipped|ordered/],
+    ['quantity', /qty|qy|quantity|units?|hours?|hrs|count|pieces|pcs|shipped|ordered/],
     ['tax', /tax|vat|gst/],
     ['discount', /disc(?:ount)?/],
     ['code', /sku|(?:part|item|product|catalog)\s*(?:number|no|#|code|id)|part|code|model/],
@@ -160,7 +160,7 @@ export function conceptOf(names: string[], kind: Kind): string | null {
 }
 
 // OCR can put a space behind the decimal mark. "6, 76" that stands alone is one amount.
-const NUMBER = String.raw`(?<=^\W*)\d{1,6}[.,] \d{2}(?=[\s)]*\p{Sc}?\s*$)|\d{1,3}(?:[ '’\u00a0]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)*|(?<=(?:^|RM|[-−–﹣－\p{Sc}])\s*)[.,]\d{2}(?=\s*$)`;
+const NUMBER = String.raw`(?<=^\W*)\d{1,6}[.,] \d{2}(?=[\s)]*\p{Sc}?\s*$)|\d{1,3}(?:[ '’´\u0060\u00a0]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)*|(?<=(?:^|RM|[-−–﹣－\p{Sc}])\s*)[.,]\d{2}(?=\s*$)`;
 // Every currency sign of Unicode, and "R$" and "zł", so that a sign in front of them is found.
 // "RM 45.00" is an amount in ringgit, and "RM 204" can be a room. "DH-3301" and "DH3301" are the codes of an item or an invoice. "Euro 5" is a class of engines. "R15.00" and "P15.00" are rand and pesos. "Rs" is the rupee of several countries.
 const SYMBOL = String.raw`(?<![A-Z])[A-Z]{1,3}\$|\p{Sc}|zł|Kč|(?:RM|Eur(?:os?)?|EUROS?)(?!\p{L}|\s*\d+(?![\d.,]))|R[sp](?!\p{L})\.?|R[Pp]\.?(?=\s?\d{1,3}[.,]\d{3})|đ(?!\p{L})|(?<![\p{L}\p{N}])[RPKQLN](?=\d[\d.,]*[.,]\d{2}(?!\d))|(?<=\d\s?)[円원元]|(?<!\p{L})(?:(?:P[Hh][Pp]|K[Ss][Hh]s?)(?!\p{L}|[-–]\d+(?![\d.,]))|(?:D[Hh]s?|T[Kk])(?!\p{L}|[-–]?\d+(?![\d.,])))\.?|(?<=\d[.,\s]\d{3}\s?)Ft(?!\p{L})|(?<![\p{L}\p{N}])(?:L\.?E\.?|R\.?[Oo]\.?|SR|QR|TL|[KBJ]D|EGP|QAR|TRY|KWD|BHD|OMR|JOD|LKR|PKR|KES|NGN|GHS|MAD|TND|COP|PEN|ARS|RSD|BGN|ISK)(?=\s?\d[\d.,]*[.,]\d{2,3}(?!\d))|(?<=\d[.,]\d{2}\s?)(?:L\.?E\.?|SR|QR|TL|EGP|QAR|TRY|LKR|PKR|KES|NGN|GHS|MAD|COP|PEN|ARS|RSD|BGN)(?!\p{L})|(?:USD|CAD|AUD|NZD|EUR|GBP|CHF|JPY|CNY|INR|MXN|SEK|NOK|DKK|PLN|SGD|HKD|TWD|KRW|THB|MYR|IDR|PHP|VND|ILS|AED|SAR|CZK|HUF|RON|BRL|ZAR|CLP)(?:(?![\p{L}\d_])|(?=\d[\d.,]*[.,]\d{2}(?!\d)))`;
@@ -320,7 +320,8 @@ const NAMED: [RegExp, string][] = [
 /** "Euro" is EUR. "Pesos" stays as it is, because several countries have them. */
 const codeOfName = (name: string): string => NAMED.find(([pattern]) => pattern.test(name.toLowerCase()))?.[1] ?? name.toUpperCase();
 const CURRENCY_HEADER = /^\W*(?:currency|curr?|ccy)(?:\s+code)?\W*$/i;
-const AMOUNT_WORD = String.raw`\b(?:amounts?|payable|payments?|prices?|priced|totals?|invoiced|billed|quoted|charged|values?|figures|currency)\b`;
+/** OCR can lose the space in "All amounts". */
+const AMOUNT_WORD = String.raw`\b(?:all|the)?(?:amounts?|payable|payments?|prices?|priced|totals?|invoiced|billed|quoted|charged|values?|figures|currency)\b`;
 
 /** Every currency that a line declares, such as "Currency: eur (Euro)", "Prices in CHF" or "Total (EUR) 45.00". */
 export function declaredCurrencies(lines: Line[], index: number): string[] {
@@ -521,7 +522,7 @@ export const isWhole = ({ number, symbol }: Amount): boolean => symbol !== null 
 
 /** The number as JavaScript writes it, or null if the marks can have two meanings. */
 export function plainNumber(number: string, mark: '.' | ',' | 'mixed' | null): string | null {
-  const text = number.replace(/[ '’\u00a0]/g, '').replace(/^(?=[.,])/, '0'); // ".05"
+  const text = number.replace(/[ '’´`\u00a0]/g, '').replace(/^(?=[.,])/, '0'); // ".05"
   if (/^\d+$/.test(text)) return text;
   if (whole && WHOLE.test(text)) return text.replace(/[.,]/g, '');
   if (lakhs && /^\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?$/.test(text)) return text.replace(/,/g, '');
@@ -583,11 +584,28 @@ const LEADS = /^\W*(?:ref|link(?:ed)?|vendor(?:['’]?s)?|supplier(?:['’]?s)?|
 const REFERENCE_ABOVE = /^\W*(?:replac\w*|supersed\w*|cancels|corrects|correction|amends|amendment|adjusts|adjustment|reverses|reversal|refund|applies|credit|voids|see|last|next|previous|prior|related|payment\s+for|paid\s+against)(?:\s+(?:of|to|for|by|against))?\W*$/i;
 /** Words that can stand in front of "Invoice #". After any other word, as in "Linked Invoice #", it is the number of another document. */
 const PLAIN_LEAD = /(?<!\p{L})(?:tax|vat|gst|hst|sales?|cash|commercial|official|proforma|pro|forma|final|simplified|service|rental|our|your|this|the|e|new|current|duplicate|copy|customer|store|shop|and|date|total|no|nr|number)(?!\p{L})/giu;
+const CREDIT_TITLE = /^\W*(?:(?:tax|vat|gst|sales)\s+)?credit\s*(?:note|memo(?:randum)?)\W*$/i;
+const CREDIT_NUMBER = /^\W*(?:(?:tax|vat|gst|sales)\s+)?credit\s*(?:note|memo(?:randum)?)\s*(?:#|(?:no|nr|num|number|id)(?!\p{L}))/iu;
+const INVOICE_LABEL = /^\W*(?:(?:tax|vat|gst|sales)\s+)?(?:inv|bill)/i, INVOICE_TITLE = /^\W*(?:(?:tax|vat|gst|sales)\s+)?invoice\W*$/i, PLAIN_NUMBER = /^\W*(?:#|(?:no|nr|number)(?!\p{L}))[\s.:#]*[\p{L}\p{N}][\p{L}\p{N}./-]*$/iu;
+/** True on a credit note that has its own number: "Credit Note No: CN-12", or "# CN-12" below the title. "Invoice No: 1001" is then the invoice that it corrects. */
+function isCredited(lines: Line[], index: number): boolean {
+  const { page } = lines[index]!;
+  let title = -1, numbered = false, invoice = false;
+  for (let at = Math.max(0, index - 40); at < lines.length && at <= index + 15; at++) if (lines[at]!.page === page) for (const { text } of lines[at]!.segments) {
+    if (CREDIT_TITLE.test(text)) title = at;
+    // Another document can start below a credit note.
+    else if (title >= 0 && at > title && at < index && lines[at]!.segments.length === 1 && INVOICE_TITLE.test(text)) return false;
+    if (CREDIT_NUMBER.test(text) || (title >= 0 && at - title <= 4 && /\d/.test(text) && PLAIN_NUMBER.test(text))) numbered = true;
+    if (INVOICE_TITLE.test(text)) invoice = true;
+  }
+  return numbered && (title >= 0 || !invoice);
+}
 /** True if the words in front of a document label, in its cell, beside it or above it, refer to another document. */
 function isReference(lines: Line[], index: number, segment: number, start: number, valueLine = index): boolean {
   const { segments, page } = lines[index]!;
   const own = segments[segment]!;
   const front = own.text.slice(0, start);
+  if (INVOICE_LABEL.test(own.text.slice(start)) && isCredited(lines, index)) return true;
   // "Vendor Invoice # 77", but not "Table 5 Invoice # 77" or "Cashier: Anna  Invoice # 77".
   if (/[\p{L}\p{N}]/u.test(front)) return REFERENCE.test(front) || LEADS.test(front.split(/[\d:|,;/()]|\s{2,}/).at(-1)!.replace(PLAIN_LEAD, ' ').trim());
   const beside = segments[segment - 1]?.text ?? '';
@@ -612,6 +630,15 @@ export interface LabelAt {
   lead: string;
   rest: string;
 }
+/** The title of the slip that the customer sends back with the payment. OCR can put a space in a word: "PAYM ENT ADVICE". */
+const SLIP = /^(?:your)?(?:payment|remittance|remit)(?:advice|slip|stub|coupon|voucher|form|section|portion)|^remittance$|(?:detach|tearoff|cut(?:here|along)|return(?:this|the)?(?:bottom|lower|slip|stub|coupon|portion|section)|(?:include|send|enclose|return)this(?:slip|stub|coupon|portion|section|part)?with)/;
+/** True for a line on such a slip. There "To:" stands before the vendor, and "From:" before the customer. */
+export function onSlip(lines: Line[], index: number): boolean {
+  for (let up = index; up >= 0 && up >= index - 12 && lines[up]!.page === lines[index]!.page; up--) if (lines[up]!.segments.some(({ text }) => text.length < 120 && SLIP.test(text.toLowerCase().replace(/[^\p{L}]/gu, '')))) return true;
+  return false;
+}
+const SENDER: Record<string, string> = { to: 'vendor', from: 'customer' };
+
 const DISCOUNT_DATE = /\d\s*%|\bdiscounts?\b|\bsave\b|\boff\b/i;
 
 /** Finds the meaning of a value from the words before it, beside it, or above it. With `nameOnly`, a party label must stand directly at the value. */
@@ -622,6 +649,7 @@ export function labelAt(lines: Line[], index: number, segment: number, start: nu
   const before = kind === 'date' ? withoutWeekday(own.text.slice(0, start)) : own.text.slice(0, start);
   const found = (at: number, cell: number, text: string, label: Label, between: string): LabelAt => {
     let concept = label.concept;
+    if (kind === 'party') { const turned = SENDER[text.slice(label.start, label.end).replace(/[^\p{L}]/gu, '').toLowerCase()]; if (turned && onSlip(lines, at)) concept = turned; }
     if (kind === 'code' && ['invoice', 'document', 'quote', 'receipt'].includes(concept) && isReference(lines, at, cell, label.start, index)) concept = 'original';
     if (kind === 'date') {
       concept = dateLabel(`${text} ${between}`, label);

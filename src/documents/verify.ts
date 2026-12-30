@@ -4,7 +4,7 @@ import { amountFlow, isBefore, near } from './flow.js';
 import { coerce, ConversionError, parseDate } from '../ops.js';
 import { normalizeName, similarity } from '../names.js';
 import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, TableSchema, TotalCheck } from '../types.js';
-import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, isWhole, joinMarks, joinedDate, labelAt, labelFor, labelIn, namedDate, notSale, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
+import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, isWhole, joinMarks, joinedDate, labelAt, labelFor, labelIn, namedDate, notSale, onSlip, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
 import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isFilledField, isIntro, isRegistration, isRivalName, isScrap, letters, notName, sameBrand, withoutIntro } from './parties.js';
 import { isMisreadOnce } from './lookalike.js';
@@ -146,7 +146,7 @@ export function dayOf(printed: string, assume: Assume, order = assume.dateOrder)
 const bareCode = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 const DOLLARS = /^(?:USD|CAD|AUD|NZD|SGD|HKD|TWD)$/;
 /** The words of a line such as "All amounts are in Australian dollars (AUD)" or "Amount due (CAD)". */
-const DECLARES = /\b(?:a[li1]+|the|our|your|this|on|of|invoices?|invoiced|billed|amounts?|prices?|priced|values?|figures|(?:sub-?\s?)?totals?|charges?|rates?|sums?|are|is|in|as|shown|stated|quoted|given|expressed|listed|calculated|currency|code|unless|otherwise|noted|due|payable|net|gross|grand|unit|line|ext(?:ended)?|balance|to|pay|excl?(?:uding)?|incl?(?:uding)?|tax(?:es)?|gst|hst|pst|qst|vat|(?:us|u\.s\.|american|canadian|australian|new\s+zealand|singapore|hong\s+kong|taiwan)|dollars?|funds)\b/gi;
+const DECLARES = /\b(?:(?:a[li1]+|the)(?:amounts?|prices?|values?|figures|totals?|charges?|rates?|sums?)|a[li1]+|the|our|your|this|on|of|invoices?|invoiced|billed|amounts?|prices?|priced|values?|figures|(?:sub-?\s?)?totals?|charges?|rates?|sums?|are|is|in|as|shown|stated|quoted|given|expressed|listed|calculated|currency|code|unless|otherwise|noted|due|payable|net|gross|grand|unit|line|ext(?:ended)?|balance|to|pay|excl?(?:uding)?|incl?(?:uding)?|tax(?:es)?|gst|hst|pst|qst|vat|(?:us|u\.s\.|american|canadian|australian|new\s+zealand|singapore|hong\s+kong|taiwan)|dollars?|funds)\b/gi;
 /**
  * The dollar that the document names for "$", such as AUD in "All amounts in AUD". Null if it names none or two, if the words speak
  * of something else ("Canadian customers: prices in CAD on request"), or if this dollar has amounts of its own, as in "CAD 61.20".
@@ -337,7 +337,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
           if (!target && kind === 'date') target = { start: 0, end: wanted.length, text: wanted };
           if (!target || others.length) return;
           for (const item of kind === 'money' ? amountsIn(text) : datesIn(text)) {
-            const same = kind === 'date' ? squash(item.text).toLowerCase() === squash(target.text).toLowerCase()
+            // OCR loses the space in "Jan 15, 2025".
+            const same = kind === 'date' ? item.text.toLowerCase().replace(/\s+/g, '') === target.text.toLowerCase().replace(/\s+/g, '')
               : tight((item as Amount).number) === tight((target as Amount).number) && (item as Amount).negative === (target as Amount).negative;
             if (same) places.push({ index, segment, start: item.start, end: item.end });
           }
@@ -527,12 +528,14 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     const inTables = new Set<number>();
     let last = -1;
     for (const table of tables) for (let index = Math.max(table, last + 1); index < lines.length && !(isTotal(index) && lines[index]!.segments.some(({ text }) => amountsIn(text).some(amount => amount.money))); index++) inTables.add(last = index);
+    // The number of the document at the top of a page stands above the column of the amounts.
+    const isOwnNumber = (text: string): boolean => number !== null && bareCode(text) === bareCode(number);
     let missed = 0;
     for (const index of [...all.slice(top, bottom), ...[...inTables].filter(index => index < top || index >= bottom)]) {
       if (usedLines.has(index) || headers.has(index) || isTotal(index)) continue;
       const line = lines[index]!;
       const header = headerAbove(index);
-      const whole = header?.some(cell => cell.concept === 'amount') && line.segments.length > 1 && line.segments.some(({ text }, segment) => amountsIn(text).length === 1 && !/\p{L}/u.test(text) && columnAt({ index, segment }, header) === 'amount');
+      const whole = header?.some(cell => cell.concept === 'amount') && line.segments.length > 1 && line.segments.some(({ text }, segment) => amountsIn(text).length === 1 && !/\p{L}/u.test(text) && !isOwnNumber(text) && columnAt({ index, segment }, header) === 'amount');
       const amount = whole || line.segments.some(({ text }) => amountsIn(text).some(item => item.money));
       if (!amount) continue;
       const label = labelIn(line.text, 'money')?.concept;
@@ -1233,8 +1236,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   function otherVendor(value: string): string | undefined {
     const labels: string[] = [], phrases: string[] = [];
     for (const [index, line] of lines.entries()) for (const [segment, { text, x0, x1 }] of line.segments.entries()) {
-      const label = /^\W*(?:vendor|seller|supplier|merchant|sold\s+by|issued\s+by|bill(?:ed)?\s+from|from)(?:\s+name)?\s*(:?)\s*(.*)$/i.exec(text);
-      const phrase = /\b(?:invoiced?\s+(?:from|by)|(?:sold|issued|billed)\s+(?:from|by)|payee|remittance|(?:remit(?:tance)?(?:\s+(?:all\s+)?(?:payments?|checks?|cheques?))?|send\s+(?:all\s+|your\s+)?(?:payments?|checks?|cheques?|remittances?))\s+to|payable\s+to|pay\s+to(?:\s+the\s+order\s+of)?|thank\s+you\s+for\s+(?:choosing|visiting|shopping\s+(?:at|with)))\s*:?\s*(.*)$/i.exec(text);
+      const slip = /^\W*(?:to|from)\s*(?::|$)/i.test(text) && onSlip(lines, index);
+      const label = slip ? null : /^\W*(?:vendor|seller|supplier|merchant|sold\s+by|issued\s+by|bill(?:ed)?\s+from|from)(?:\s+name)?\s*(:?)\s*(.*)$/i.exec(text);
+      const phrase = slip ? /^\W*to\s*:?\s*(.*)$/i.exec(text) : /\b(?:invoiced?\s+(?:from|by)|(?:sold|issued|billed)\s+(?:from|by)|payee|remittance|(?:remit(?:tance)?(?:\s+(?:all\s+)?(?:payments?|checks?|cheques?))?|send\s+(?:all\s+|your\s+)?(?:payments?|checks?|cheques?|remittances?))\s+to|payable\s+to|pay\s+to(?:\s+the\s+order\s+of)?|thank\s+you\s+for\s+(?:choosing|visiting|shopping\s+(?:at|with)))\s*:?\s*(.*)$/i.exec(text);
       if (!phrase && (!label || (!label[1] && label[2]))) continue;
       const below = lines[index + 1]?.page === line.page ? lines[index + 1]!.segments.find(item => item.x0 < x1 && item.x1 > x0)?.text : undefined;
       // "Remit to: | Amount Due $45.00" has the name in the next line.
@@ -1329,7 +1333,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     if (kind === 'code' && !/[\p{L}\p{N}]/u.test(after) && /^(?:\W*\p{L}{1,2}\W*|[-/]\s*[\p{L}\p{N}]+)$/u.test(segments[segment + 1]?.text ?? '') && !labelIn(segments[segment + 1]!.text, 'code')) return false;
     // "Invoice # | 2026 | 0781" is one number in two columns.
     const beside = /\p{L}|#/u.test(before) || (!/[\p{L}\p{N}]/u.test(before) && labelIn(prefix, 'code'));
-    if (kind === 'code' && beside && !/[\p{L}\p{N}]/u.test(after) && /^\W*\d[\d\s-]*$/.test(segments[segment + 1]?.text ?? '') && !datesIn(segments[segment + 1]!.text).length) return false;
+    // OCR reads a spot as one digit. Far from the number it is not a part of it.
+    const own = segments[segment]!, next = segments[segment + 1], spot = next !== undefined && lines[index]!.fromImage && /^\W*\d\W*$/.test(next.text) && next.x0 - own.x1 > 12 * (own.x1 - own.x0) / Math.max(1, own.text.length);
+    if (kind === 'code' && beside && !spot && !/[\p{L}\p{N}]/u.test(after) && /^\W*\d[\d\s-]*$/.test(next?.text ?? '') && !datesIn(next!.text).length) return false;
     // "1001 - B" and "2026- 1001" are one number too, and so is "INV | 1001" under the label "Invoice #".
     if (kind === 'code' && (/^\s+[-/]\s*[\p{L}\p{N}]{1,3}\W*$/u.test(after) || /\p{N}[-/]\s+$/u.test(before))) return false;
     if (kind === 'code' && !before.trim() && !labelIn(outer, 'code') && /^\W*\p{L}{1,5}\W*$/u.test(prefix) && !headed && over(segment - 1).some(hasOwnLabel)) return false;
