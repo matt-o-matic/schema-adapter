@@ -151,6 +151,23 @@ export function isRivalName(text: string, name: string): boolean {
 /** "(894996-D)" and "Company reg. no. 1118258": the number of a company in a public register. A tax number is not here, because it can be the number of the customer. */
 export const isRegistration = (text: string): boolean => /^\W*(?:[Nn][Oo]\.?\s*)?\d{5,}\s*-?\s*[A-Z]?\W*$/.test(text) || /^\W*\([A-Z]{1,3}\d{5,}\s*-?\s*[A-Z]?\)\W*$/.test(text) || /^\W*(?:co(?:mpany)?|business|roc|ssm|reg(?:istration|istered)?)\b[\s.]*(?:(?:reg|registration|rfg|no|number|nr|id)\b[\s.]*)*[:#]?\s*\(?\d{4,}/i.test(text);
 
+/** "Alder Ltd 12 Main Street Dayton, OH 45402" on a scan: OCR lost the points between the parts, or read them as other signs. */
+export const isAddressBehind = (text: string): boolean => {
+  const words = text.trim().split(/\s+/);
+  // "Unit 7, Mill Lane Cairns QLD 4870": the town stands at the end.
+  if (AT_STREET.test(text) && [2, 3, 4, 5].some(count => words.length > count + 1 && isPlace(words.slice(-count).join(' ')))) return true;
+  const [first = '', ...rest] = text.split(/\s*[·•|+*«».]\s+|\s[–-]\s|(?<=\d)\s+(?=\p{Lu}\p{Ll}+,?\s)/u).map(part => part.replace(/^[^\p{L}\p{N}]+/u, '')).filter(Boolean);
+  return AT_STREET.test(first) && [first, ...rest].some(isPlace);
+};
+/** The first words of an address: "12", "Unit 7", "P.O. Box 881". */
+const AT_STREET = /^\W*(?:\d|(?:unit|suite|ste|level|floor|shop|flat|apt|building|bldg|p\.?\s?[o0]\.?\s?box)\b\.?\s*[\dA-Z])/i;
+/** True for the sender in one line, "Alder Ltd · 12 Main Street · Dayton, OH 45402", also if OCR reads the points as "+" or ":". */
+export const isSenderLine = (text: string): boolean => {
+  const [, mark] = /^[^\d:+*«».|·•]{4,60}?(\s*[·•|+*«».:]\s+|\s[–-]\s)/u.exec(text) ?? []; if (mark !== undefined && isAddressBehind(text.slice(text.indexOf(mark) + mark.length).replaceAll(mark, ' · '))) return true;
+  // OCR lost all of the points: "Alder Tool Hire Limited Unit 7, Mill Lane 8001 Zürich".
+  const at = text.search(/\s(?:\d|(?:unit|suite|level|floor|shop|p\.?\s?[o0]\.?\s?box)\s)/i);
+  return at > 5 && /\p{L}{3}/u.test(text.slice(0, at)) && !isAddress(text.slice(0, at)) && isAddressBehind(text.slice(at));
+};
 /** "Alder Ltd - 12 Main Street - Dayton, OH 45402": the sender in one line, often above the window of an envelope. */
 export function isReturnAddress(text: string): boolean {
   const [name, ...rest] = text.split(/\s*[·•|]\s*|\s[–-]\s|,\s|\s{2,}/);

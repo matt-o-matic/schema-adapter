@@ -1,13 +1,13 @@
 // Checks each value that a model returned against the lines of the document, and then
 // converts it. A value that fails is null in the data, and the review entry holds the candidate.
-import { amountFlow, isBefore, near } from './flow.js';
+import { amountFlow, isBefore, near, type Step } from './flow.js';
 import { coerce, ConversionError, parseDate } from '../ops.js';
 import { normalizeName, similarity } from '../names.js';
 import type { ChildSchema, DateOrder, OutputRow, OutputValue, SchemaColumn, TableSchema, TotalCheck } from '../types.js';
 import { CURRENCIES, amountsIn, cellsAt, codeSpots, conceptOf, creditWord, dateLabel, datesIn, decimalMark, declaredCurrencies, hasWords, isSummary, isWhole, headsBlock, isSlipTitle, joinMarks, joinedDate, labelAt, labelFor, labelIn, namedDate, notSale, onSlip, otherAmount, plainNumber, possibleDate, qualifier, readAmounts, sameDay, spots, strangeDate, unknownWord, withoutCurrency, wordsBehind, type Amount, type Header, type Kind, type Spot } from './labels.js';
 import type { Line, Page } from './pages.js';
-import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isFilledField, isIntro, isRegistration, isPlace, isReturnAddress, isStreet, isRivalName, isScrap, isSlogan, letters, notName, sameBrand, withoutIntro } from './parties.js';
-import { isMisreadOnce } from './lookalike.js';
+import { COMPANY_SUFFIX, DOCUMENT_TITLE, ENDS_AS_COMPANY, OWNER, VENDOR_INTRO, greeted, hasOwnLabel, isAddress, isExtra, isFilledField, isIntro, isRegistration, isPlace, isAddressBehind, isReturnAddress, isSenderLine, isStreet, isRivalName, isScrap, isSlogan, letters, notName, sameBrand, withoutIntro } from './parties.js';
+import { distance, hasExtraLetter, hasThinSlash, isMisreadOnce, looksSame } from './lookalike.js';
 import { tableHeader } from './table-header.js';
 import { CONTACT } from './tidy.js';
 import { conceptOfName } from './label-names.js';
@@ -100,6 +100,15 @@ const accepts = (concept: string): string[] => ACCEPTS[concept] ?? [concept];
 /** Other labels that show that a missing field is printed. */
 /** "Ltd", "Pty Ltd" and "Co., Inc." alone on a line. */
 const ONLY_SUFFIX = new RegExp(`^(?:${COMPANY_SUFFIX.source.slice(1)}\\.?)+\\W*$`, 'i');
+const MISREAD_SUFFIX = ['ltd', 'inc', 'llc', 'llp', 'plc', 'corp', 'gmbh', 'sarl', 'limited', 'pty ltd'].map(letters);
+/** A note that an order system prints between the items. */
+const NOTE = /(?:^|\s)\*{2,}[^*]+\*+|(?:^|\s)(?:(?:attn|attention)\b\W|(?:deliver (?:to|by|before|after)|call (?:before|on|upon|when|ahead)|ring (?:before|on)|hold for|do not|no substitut\w*|ship complete|please)\b)[^*]*$/i;
+/** "Sales Rep", "Prepared by": the label of a person, who is no party of the invoice. */
+const PERSON = /\b(?:rep|representative|sales\s*(?:person|man|woman)|agent|clerk|cashier|engineer|technician|manager|driver|contact|attn|attention|by)\W*$/i;
+/** Words of payment terms. */
+const TERMS = /%|\b(?:net\w*|days?|tage|jours|d[ií]as|giorni|dagen|weeks?|months?|eom|mfi|c\.?o\.?d|cwo|cia|cash|due|upon|receipt|immediate\w*|prepa\w+|advance|card|cards|credit|cheque|check|transfer|pay\w*|paid|invoice|delivery|deposit|discount|terms?|comptant|contado|vista|sofort\w*)\b/i;
+/** The header of the quantity that the customer pays for, beside the quantity that was ordered. */
+const BILLED = /\b(?:ship\w*|shpd?|deliver\w*|supplied|dispatched|billed|invoiced)\b/i;
 /** The header of the sum of the items in a row of sums. */
 const NET_HEADER = /^\W*(?:total\s+)?(?:nett?|taxable|goods)(?:\s+(?:amount|value|total|sum))?\W*$/i;
 const MISSED: Record<string, string[]> = { tax: ['tax-included'], total: ['due'], subtotal: [], shipping: [], discount: [], tip: [] };
@@ -131,6 +140,10 @@ const plainQuantity = (number: string): string | null => /^\d{1,4}[.,]\d{1,2}$/.
 /** True if a value stands in the column that the proven rows show for this concept. */
 type Shown = (place: Place, concept: 'quantity' | 'price') => boolean;
 const NUMERIC_CELLS = ['quantity', 'price', 'amount'];
+/** The words of a label for the order number of the customer. "Order No" alone can be the number of the vendor. */
+const PURCHASE = /(?<!\p{L})(?:p\s?[./]?\s?o(?!\p{L})|purchase|customer|client|your|buyer)/iu;
+/** A cell, or the part of it that holds the value. */
+interface CellPart { index: number; segment: number; start?: number; end?: number }
 interface Place { index: number; segment: number; start: number; end: number; /** A name over several lines. */ joined?: { text: string; cells: Array<{ index: number; segment: number }> } }
 
 /** The day of a printed date, as 2026-03-31. It fails if the date can have two meanings. */
@@ -178,8 +191,33 @@ export function checkRecord(schema: TableSchema, raw: RawRecord, printedLines: L
   return readAmounts(printedLines, () => checkLines(schema, raw, printedLines, pages, assume, number));
 }
 
-function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], pages: Page[], assume: Assume, number: string | null): CheckedRecord {
-  const lines = printedLines.map(joinMarks);
+/**
+ * "1,110.00 | 91.58 | $1,201.58" below "Net sales | Freight | Tax | Total": the model does not see that the box "Freight" is empty, so it can
+ * give the tax as the freight. The box of a value shows its field. A value in the box of another field is moved to it, or left out.
+ */
+function byBoxes(schema: TableSchema, raw: RawRecord, lines: Line[]): RawRecord {
+  const rows = lines.flatMap((line, index) => line.empty ? [{ line, index }] : []);
+  if (!rows.length) return raw;
+  const fields = { ...raw.fields };
+  const key = (text: string, kind: Kind): string => kind === 'money' ? (amountsIn(text)[0]?.number ?? '').replace(/\D/g, '') : squash(text).toLowerCase().replace(/^#\s*/, '');
+  const same = (a: string, b: string, kind: Kind): boolean => key(a, kind) !== '' && key(a, kind) === key(b, kind);
+  const all = schema.columns.flatMap(({ name, aliases, type }) => { const names = [name, ...(aliases ?? [])]; return (type === 'number' || type === 'integer' ? ['money' as const] : type === 'date' ? ['date' as const] : ['code' as const]).flatMap(kind => { const concept = conceptOf(names, kind); return concept ? [{ name, kind, concept }] : []; }); });
+  for (const { line, index } of rows) for (const { name, kind, concept } of all) {
+    const own = line.empty!.some(at => labelIn(line.segments[at]!.text, kind)?.concept === concept);
+    const value = (fields[name] ?? []).find(item => item.value)?.value;
+    if (!own || !value) continue;
+    const at = lines[index + 1]!.segments.findIndex(({ text }) => same(text, value, kind));
+    const other = at < 0 ? null : labelFor(lines, index + 1, at, 0, kind);
+    if (!other || other === concept || lines.some((item, spot) => spot !== index + 1 && item.segments.some(({ text }, segment) => same(text, value, kind) && labelFor(lines, spot, segment, 0, kind) === concept))) continue;
+    const target = all.find(item => item.kind === kind && item.concept === other);
+    if (target && !(fields[target.name] ?? []).some(item => item.value)) fields[target.name] = fields[name]!;
+    fields[name] = [];
+  }
+  return { ...raw, fields };
+}
+
+function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[], pages: Page[], assume: Assume, number: string | null): CheckedRecord {
+  const lines = printedLines.map(joinMarks), raw = byBoxes(schema, answers, lines);
   const review: RecordReview[] = [];
   const data: OutputRow = {};
   const children: CheckedRecord['children'] = {};
@@ -197,6 +235,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   const rowAmounts = new Map<number, number>();
   const usedAmounts = new Set<string>();
   const concepts = new Map<SchemaColumn, string | null>(); // what each column of the items is for
+  const emptyBoxes = new Set<RecordReview>(); // the review entries for labels of boxes without an amount
   const unusedAmounts = new Map<RecordReview, number>(); // the review entries for amounts below the items, with their lines
 
   const headers = new Map<number, Header[]>();
@@ -339,7 +378,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   }
 
   /** OCR does not see each narrow space, so "1 248.00" is "1248.00" on a scan. */
-  const tight = (number: string): string => fromImage ? number.replace(/\s/g, '') : number;
+  // The model writes "1'722.34" for the printed "1’722.34".
+  const tight = (number: string): string => (fromImage ? number.replace(/\s/g, '') : number).replace(/[’‘`´]/g, "'");
   /** Every place where the value is printed as a complete token. */
   function find(value: string, kind: Kind, within: number[]): Place[] {
     const wanted = squash(value);
@@ -379,7 +419,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     if (name.length < 5) return places;
     for (const index of within) lines[index]!.segments.forEach((cell, segment) => {
       const cells = [{ index, segment }];
-      const label = labelIn(cell.text, 'party'), start = label && !/\p{L}/u.test(cell.text.slice(0, label.start)) && /^\s*:/.test(cell.text.slice(label.end)) ? cell.text.length - cell.text.slice(label.end).replace(/^[\s:]+/, '').length : 0;
+      const label = labelIn(cell.text, 'party'), start = label && !/\p{L}/u.test(cell.text.slice(0, label.start)) && /^\s*:/.test(cell.text.slice(label.end)) ? cell.text.length - cell.text.slice(label.end).replace(/^[\s:]+/, '').length : /^\W*to\s*:\s*/i.exec(cell.text)?.[0].length ?? 0;
       let rest = name, last = cell, text = cell.text.slice(start);
       for (;;) {
         const key = letters(text);
@@ -406,7 +446,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     if ((!joined && /[\p{L}\p{N}]/u.test(own.text.slice(end))) || next?.page !== lines[last.index]!.page) return undefined;
     const below = next.segments.filter(({ x0, x1 }) => x0 < own.x1 && x1 > own.x0), text = below[0]?.text.trim() ?? '';
     if (below.length !== 1 || !/\p{L}{2}/u.test(text) || /\d|[:@]|www\./.test(text) || isAddress(text)) return undefined;
-    if (ONLY_SUFFIX.test(text)) return text;
+    // "Lud" is "Ltd" on a scan. "Cork" below the name of a shop is a town.
+    if (ONLY_SUFFIX.test(text) || (loose && next.fromImage && MISREAD_SUFFIX.some(suffix => letters(text).length === suffix.length && distance(letters(text), suffix, 1) <= 1))) return text;
     // "Quill & Co" above "Solicitors"
     if (ENDS_AS_COMPANY.test(value) && !/&\s*co\.?$/i.test(value)) return undefined;
     if (/^(?:&|and\s|of\s|for\s)/.test(text) || /(?:&|\s(?:and|of|for|the))$/i.test(value)) return text;
@@ -430,7 +471,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   /** Adds the signs of the lines, without the sentences about fees if other lines have amounts with a sign. */
   const addSymbols = (sentences: boolean): void => lines.forEach((line, index) => {
     if (isFeeSentence(line) !== sentences) return;
-    for (const { text } of line.segments) for (const { symbol } of amountsIn(text)) if (symbol && symbol !== '¢') symbols.add(symbol.toUpperCase());
+    // "£80819 | Oil filter | 17.68 | 212.16" on a scan is the item "E80819", because the amounts of the row have no sign.
+    const isCode = (text: string): boolean => Boolean(line.fromImage) && /^\W*\p{Sc}\d{4,}\W*$/u.test(text) && line.segments.some(cell => cell.text !== text && !/\p{Sc}/u.test(cell.text) && amountsIn(cell.text).some(({ money }) => money));
+    for (const { text } of line.segments) if (!isCode(text)) for (const { symbol } of amountsIn(text)) if (symbol && symbol !== '¢') symbols.add(symbol.toUpperCase());
     for (const code of declaredCurrencies(lines, index)) symbols.add(code);
   });
   addSymbols(false);
@@ -495,6 +538,37 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     const disordered = spans.map((span, index) => Boolean(span) && spans.slice(0, index).some(other => other && other.start > span!.start));
 
     const proofs = rows.map((row, position) => { const span = spans[position]; return span ? provenByMath(child, row, all.slice(span.start, span.end + 1)) : 'none'; });
+    // "Ordered 8 | Shipped 7 | 83.80 | 586.60": the quantity of the invoice is the one that gives the amount.
+    const counted = child.columns.find(item => isNumeric(item) && cellConcept(item) === 'quantity');
+    if (counted) rows = rows.map((row, position) => {
+      const span = proofs[position] === 'differs' ? spans[position] : null;
+      if (!span) return row;
+      // "Quantity | Quantity shipped | Back ordered | Price": not each of these names is known, so the line is not always read as a header.
+      const isHeader = ({ segments }: Line): boolean => segments.some(({ text }) => BILLED.test(text)) && segments.some(({ text }) => /\b(?:price|amount|extension|total)\b/i.test(text)) && !segments.some(({ text }) => /\d/.test(text));
+      let at = span.start - 1;
+      while (at >= 0 && span.start - at < 80 && lines[at]!.page === lines[span.start]!.page && !headers.has(at) && !isHeader(lines[at]!)) at -= 1;
+      if (at < 0 || !isHeader(lines[at]!)) at = above[span.start] ?? -1;
+      if (at < 0) return row;
+      const titles = lines[at]!.segments.map(({ text, x0, x1 }) => ({ concept: text, x0, x1 }));
+      const billed = lines[span.start]!.segments.filter(({ text }, segment) => /^\W*\d[\d.,]*\W*$/.test(text) && BILLED.test(columnAt({ index: span.start, segment }, titles)));
+      const fixed = [...new Set(billed.map(({ text }) => text.trim()))].map(text => ({ ...row, cells: { ...row.cells, [counted.name]: text } })).filter(item => provenByMath(child, item, all.slice(span.start, span.end + 1)) === 'proven');
+      if (fixed.length !== 1) return row;
+      proofs[position] = 'proven';
+      return fixed[0]!;
+    });
+    // "*** SPECIAL ORDER - NOT RETURNABLE ***" or "Attn: Receiving" on a line of its own is a note, and not the name of the item above it.
+    if (described) rows = rows.map((row, position) => {
+      const span = spans[position], text = squash(row.cells[described.name] ?? ''), found = NOTE.exec(text)?.[0].trim();
+      if (!span || !found) return row;
+      const alone = lines.slice(Math.max(0, span.start - 2), span.end + 2).flatMap(({ segments, fromImage }) => { const cells = segments.filter(item => item.text.replace(/[^\p{L}\p{N}]/gu, '').length > (fromImage ? 1 : 0)); return cells.length === 1 ? [{ text: squash(cells[0]!.text), fromImage }] : []; });
+      const same = (line: typeof alone[number]): boolean => { const [a, b] = [letters(line.text), letters(found)]; return a === b || (Boolean(line.fromImage) && distance(a, b) * 5 <= b.length); };
+      // The note can stand above the item too: "ATTN: RECEIVING Grease in a tube".
+      const note = alone.some(same) ? found : alone.find(line => NOTE.exec(line.text)?.[0].length === line.text.length && text.toLowerCase().startsWith(`${line.text.toLowerCase()} `))?.text;
+      if (note === undefined) return row;
+      const name = squash(note === found ? text.replace(note, ' ') : text.slice(note.length));
+      if (!name) add(`${child.name}[${position}].${described.name}`, 'label-mismatch', 'This is a note between the items and not a name.', text);
+      return { ...row, cells: { ...row.cells, [described.name]: name || null } };
+    });
     const provenRows = rows.flatMap((row, position) => proofs[position] === 'proven' ? [{ row, within: all.slice(spans[position]!.start, spans[position]!.end + 1) }] : []);
     const pageOfRow = ({ within }: { within: number[] }): number => lines[within[0]!]!.page;
     const columns = new Map([...new Set(provenRows.map(pageOfRow))].map(page => [page, columnsOf(child, provenRows.filter(item => pageOfRow(item) === page))]));
@@ -579,11 +653,14 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       if (usedLines.has(index) || headers.has(index) || isTotal(index)) continue;
       const line = lines[index]!;
       const header = headerAbove(index);
-      const whole = header?.some(cell => cell.concept === 'amount') && line.segments.length > 1 && line.segments.some(({ text }, segment) => amountsIn(text).length === 1 && !/\p{L}/u.test(text) && !isOwnNumber(text) && columnAt({ index, segment }, header) === 'amount');
+      const whole = header?.some(cell => cell.concept === 'amount') && line.segments.length > 1 && line.segments.some(({ text }, segment) => amountsIn(text).length === 1 && !/\p{L}/u.test(text) && !isOwnNumber(text) && columnAt({ index, segment }, header) === 'amount' && labelAt(lines, index, segment, 0, 'code')?.index !== index - 1);
       const amount = whole || line.segments.some(({ text }) => amountsIn(text).some(item => item.money));
       if (!amount) continue;
       const label = labelIn(line.text, 'money')?.concept;
       if (label && label !== 'fee') continue; // a discount or another labeled amount, which the fields cover
+      // "Net" has several meanings. Below the items, with their sum, it is the subtotal.
+      const sums = line.segments.filter(({ text }, at) => amountsIn(text).length || amountsIn(line.segments[at + 1]?.text ?? '').length).map(({ text }) => text).join('  ');
+      if (/^\W*net\W*(?:\p{Sc}|[A-Z]{3})?[\s\d.,'’]+(?:\p{Sc}|[A-Z]{3})?\s*$/iu.test(sums) && index > Math.max(...rowAmounts.keys())) { const own = amountsIn(line.text).map(({ number }) => Number(plainNumber(number, mark))); if (own.length === 1 && Math.abs(own[0]! - [...rowAmounts.values()].reduce((sum, value) => sum + value, 0)) < 0.006) continue; }
       if (++missed <= 5) add(child.name, 'uncited-amount', `Line ${line.id} on page ${line.page} has an amount that no line item uses.`, squash(line.text));
       if (missed <= 5) unusedAmounts.set(review.at(-1)!, index);
     }
@@ -602,11 +679,21 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   }
 
   /** The header that is nearest to the value. */
-  function columnAt(item: { index: number; segment: number }, header: Header[]): string { return cellAt(item, header).concept; }
-  function cellAt(item: { index: number; segment: number }, header: Header[]): Header {
-    const own = lines[item.index]!.segments[item.segment]!;
+  function columnAt(item: CellPart, header: Header[]): string { return cellAt(item, header).concept; }
+  function cellAt(item: CellPart, header: Header[]): Header {
+    const own = partAt(item, header);
     const distance = (cell: { x0: number; x1: number }): number => Math.max(0, cell.x0 - own.x1, own.x0 - cell.x1) + Math.abs(cell.x0 + cell.x1 - own.x0 - own.x1) / 1000;
     return [...header].sort((a, b) => distance(a) - distance(b))[0]!;
+  }
+
+  /** Where the value stands. The middle of "12 Galvanised scaffold tube" is below the name of the next column. A number between the words, as in "44mm", is a part of them. */
+  function partAt({ index, segment, start, end }: CellPart, header: Header[]): { x0: number; x1: number } {
+    const own = lines[index]!.segments[segment]!, { text, x0, x1 } = own;
+    if (start === undefined || end === undefined) return own;
+    const sides = [text.slice(0, start), text.slice(end)], isWord = (side: string): boolean => /\p{L}{2}/u.test(side);
+    if (!sides.some(isWord) || sides.every(side => /[\p{L}\p{N}]/u.test(side)) || (/\S$/.test(text.slice(0, end)) && /^\p{L}/u.test(sides[1]!))) return own;
+    const wide = (x1 - x0) / text.length, part = { x0: x0 + wide * start, x1: x0 + wide * end };
+    return header.some(cell => cell.x0 < part.x1 && cell.x1 > part.x0) ? part : own;
   }
 
   /** On a page that was scanned at an angle, the numbers do not stand below their headers. If each column has one number, their order shows the column. */
@@ -888,7 +975,10 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const amounts = lines[index]!.segments.flatMap(({ text }, segment) => amountsIn(text).map(item => ({ ...item, segment })));
       // "Net | VAT | Total" above "100.00 | 20.00 | 120.00"
       const above = amounts.length > 1 && lines[index]!.segments.length > 1 && lines[index - 1]?.page === lines[index]!.page && !lines[index - 1]!.segments.some(({ text }) => amountsIn(text).some(({ money }) => money));
-      const headed = above ? amounts.filter(({ segment }) => { const titles = cellsAt(lines, index - 1, lines[index]!.segments[segment]!, lines[index]!.page); return titles.length === 1 && NET_HEADER.test(titles[0]!) && !taken.has(`${index}:${segment}`); }) : [];
+      const under = (isTitle: (title: string) => boolean) => above ? amounts.filter(({ segment }) => { const titles = cellsAt(lines, index - 1, lines[index]!.segments[segment]!, lines[index]!.page); return titles.length === 1 && isTitle(titles[0]!) && !taken.has(`${index}:${segment}`); }) : [];
+      let headed = under(title => NET_HEADER.test(title));
+      // "NET SALES | FREIGHT | TAX | TOTAL": this package does not know the first name, and the items add up to the amount below it.
+      if (!headed.length && !same) headed = under(title => /\p{L}{3}/u.test(title) && !/\d/.test(title) && labelIn(title, 'money') === null).filter(({ number, money }) => money && near(Number(plainNumber(number, mark) ?? NaN), Math.abs(items)));
       if (headed.length === 1) amounts.splice(0, amounts.length, headed[0]!);
       if (amounts.length !== 1 || taken.has(`${index}:${amounts[0]!.segment}`) || (!headed.length && !hasWords(lines[index]!.segments[0]!.text)) || (same && !headed.length && !ITEMS_ONLY.test(lines[index]!.text))) continue;
       const number = plainNumber(amounts[0]!.number, mark), plain = number !== null && amounts[0]!.negative ? `-${number}` : number;
@@ -977,7 +1067,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     if (!answers.length) {
       if (agreed) return;
       // OCR can lose the amount and keep its label, such as "Tax".
-      const bare = kind !== 'money' || !concept || own.length ? undefined : outside.find(line => (line.fromImage && MISSED[concept] !== undefined && !line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)) && line.segments.some(({ text }) => labelIn(withoutNames(text), 'money')?.concept === concept && !NO_AMOUNT.test(text) && normalizeName(text).split(' ').length <= 4)));
+      const bare = kind !== 'money' || !concept || own.length ? undefined : outside.findLast(line => (line.fromImage && MISSED[concept] !== undefined && !line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)) && line.segments.some(({ text }) => labelIn(withoutNames(text), 'money')?.concept === concept && !NO_AMOUNT.test(text) && !NOTE.test(text) && normalizeName(text).split(' ').length <= 4)));
       own.push(...(MISSED[concept ?? ''] ?? []).flatMap(other => spotsOf(kind, other)));
       // "Taxable amount 100.00" is the subtotal if the items add up to it.
       const sum = cents([...rowAmounts.values()].reduce((all, amount) => all + amount, 0));
@@ -986,7 +1076,15 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       if (concept === 'tax') { const all = schema.columns.filter(item => isNumeric(item) && conceptOf([item.name, ...(item.aliases ?? [])], 'money') === 'total').flatMap(({ name }) => raw.fields[name] ?? []); own.splice(0, own.length, ...own.filter(spot => !all.some(({ value }) => value && sameValue(spot.text, value, 'money')))); }
       const until = concept === 'due' && !own.length ? payUntil() : undefined;
       if (until) add(path, 'maybe-missed', 'The document says until when to pay, but the model did not return the date.', until);
-      else if (bare) add(path, 'maybe-missed', 'The document has this label, but its amount could not be read.', squash(bare.text));
+      else if (bare) {
+        add(path, 'maybe-missed', 'The document has this label, but its amount could not be read.', squash(bare.text));
+        // Without the lines of a box, the amounts below the other labels show that the place below this label is empty. A tax inside the total changes no sum, so it needs this.
+        const at = bare.segments.findIndex(({ text }) => labelIn(withoutNames(text), 'money')?.concept === concept), cell = bare.segments[at]!, beside = bare.segments[at + 1], under = lines[outside.indexOf(bare) + 1]?.segments ?? [];
+        const isBelow = (a: Line['segments'][number], b: Line['segments'][number]): boolean => a.x0 < b.x1 && a.x1 > b.x0;
+        const isUnread = [...beside && !labelIn(beside.text, 'money') ? [beside] : [], ...bare.segments.length > 1 ? under.filter(item => isBelow(item, cell) && !labelIn(item.text, 'money')) : []].some(({ text }) => /[\p{L}\p{N}]/u.test(text));
+        const isRow = under.length > 1 && under.every(value => amountsIn(value.text).some(amount => amount.money) && bare.segments.some(other => other !== cell && isBelow(value, other)));
+        if ((!isUnread && (concept !== 'tax' || isRow)) || bare.empty?.some(at => labelIn(bare.segments[at]!.text, 'money')?.concept === concept)) emptyBoxes.add(review.at(-1)!);
+      }
       else if (own.length) add(path, 'maybe-missed', 'The document has a value with this label, but the model did not return it.', own[0]!.text);
       else if (kind === 'party' && concept === 'customer' && namedCustomer()) add(path, 'maybe-missed', 'The document names a customer that the model did not return.', namedCustomer());
       else if (column.required) add(path, 'missing', `The document shows no ${column.name}.`);
@@ -1062,7 +1160,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       if (bad && !good) return refuse('label-mismatch', `The document labels this name as ${bad.label === 'ship-to' ? 'the delivery address' : `the ${bad.label}`}.`);
       if (bad && good && bad.label !== 'ship-to') return refuse('label-mismatch', 'The document uses this name for both parties.');
       // "Alder Ltd - 12 Main Street - Dayton, OH 45402" above the window of an envelope is the sender.
-      const isSender = (item: Place): boolean => { const { text } = lines[item.index]!.segments[item.segment]!; return item.start === 0 && item.end < text.length && depthAt(item) < 5 && !isAddress(value) && isReturnAddress(text); };
+      const isSender = (item: Place): boolean => { const { text } = lines[item.index]!.segments[item.segment]!; return item.start === 0 && item.end < text.length && depthAt(item) < 5 && !isAddress(value) && (isReturnAddress(text) || (Boolean(lines[item.index]!.fromImage) && isAddressBehind(text.slice(item.end)))); };
       const sender = concept === 'vendor' && !good && !lines.slice(0, 12).some((line, index) => line.segments.some(({ text }, segment) => isReturnAddress(text) && !places.some(item => item.index === index && item.segment === segment))) ? places.find(isSender) : undefined;
       if (letter) place = letter;
       else if (sender) place = sender;
@@ -1085,7 +1183,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
         if (front) return refuse('no-label', `The words "${squash(front).slice(0, 60)}" are in front of this name.`);
         place = first;
       } else place = good.place;
-      const rest = restOfName(place, value, concept === 'customer' || good !== undefined || lines.some(line => line.segments.some(({ text }) => isCustomerLabel(text))));
+      // An invoice with a customer is no receipt of a shop.
+      const rest = restOfName(place, value, concept === 'customer' || good !== undefined || schema.columns.some(item => conceptOf([item.name, ...(item.aliases ?? [])], 'party') === 'customer' && raw.fields[item.name]?.some(({ value }) => value?.trim())) || lines.some(line => line.segments.some(({ text }) => isCustomerLabel(text))));
       if (rest) return refuse('partial-text', `The line below, "${rest.slice(0, 60)}", can be a part of this name.`);
       const conflict = concept === 'vendor' ? otherVendor(value) : undefined;
       if (conflict) return refuse('conflict', `The document names "${conflict.slice(0, 100)}" as the vendor.`);
@@ -1144,8 +1243,15 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const isSameCode = ({ text, line }: Spot): boolean => text.replace(/\s+/g, '').toLowerCase() === value.replace(/\s+/g, '').toLowerCase()
         // "2640713" on one page and "26-40713" on the others: OCR lost the mark.
         || (/[-/.]/.test(value) && bareCode(text) === bareCode(value) && text.replace(/\s+/g, '').length < value.length && spotsOf(kind, label!).some(item => item.line.page !== line.page && squash(item.text) === value))
+        // "S165101" at the top and "SI65101" on the payment slip, and both answers of the model have the letter.
+        || (number !== null && (looksSame(value, text) || hasExtraLetter(value, text.replace(/\s+/g, ''))) && bareCode(number) === bareCode(value) && spotsOf(kind, label!).some(item => squash(item.text) === value))
         || isMisreadOnce(value, text, spotsOf(kind, label!).map(item => ({ text: item.text, page: item.line.page })));
-      const rival = label ? spotsOf(kind, label).find(spot => !sameValue(spot.text, value, kind) && !(kind === 'money' && isConverted(spot.text)) && (kind !== 'date' || possibleDate(spot.text)) && !(target && cents && /^\d+$/.test(spot.text)) && !isPart(spot) && !(label === 'subtotal' && FROM_OTHER_PAGES.test(spot.line.text)) && !(kind === 'code' && spot.line.fromImage && isSameCode(spot))) : undefined;
+      /** "P.O. Number 86801" beside "Order No. 326818": the second one is the number of the vendor for the work. */
+      const isPurchase = (at: Pick<Place, 'index' | 'segment' | 'start'>): boolean => PURCHASE.test(labelAt(outside, at.index, at.segment, at.start, 'code')?.text ?? '');
+      const isOwnOrder = (spot: Spot): boolean => label === 'order' && isPurchase(place) && !isPurchase(spot);
+      const blankOrder = label === 'order' && !isPurchase(place) ? lines.flatMap(line => line.segments).find(({ text }) => /^[^\d:]{2,30}[:#]?\s*$/.test(text) && labelIn(text, 'code')?.concept === 'order' && PURCHASE.test(text)) : undefined;
+      if (blankOrder) return refuse('conflict', `The document has the label "${blankOrder.text}" without a number, and this number has another label.`);
+      const rival = label ? spotsOf(kind, label).find(spot => !sameValue(spot.text, value, kind) && !isOwnOrder(spot) && !(kind === 'money' && isConverted(spot.text)) && (kind !== 'date' || possibleDate(spot.text)) && !(target && cents && /^\d+$/.test(spot.text)) && !isPart(spot) && !(label === 'subtotal' && FROM_OTHER_PAGES.test(spot.line.text)) && !(kind === 'code' && spot.line.fromImage && isSameCode(spot))) : undefined;
       // "Total 84.50, Total includes GST of 7.68": a small amount with the same label is a part of the total.
       const explained = rival && proof && best && (pointsAt(flow.valueAt(rival)) < (proven ? best.points - 8 : -98) || proven && (best.change || best.misread.includes(flow.valueAt(rival) ?? 0) || (flow.valueAt(rival) ?? 0) <= best.value) || (best.larger === 0 && (flow.valueAt(rival) ?? best.value) < best.value / 4));
       if (rival && !explained) return refuse('conflict', `The document also has "${rival.text}" with the same label, on page ${rival.line.page}.`);
@@ -1185,6 +1291,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       if (adjusted && !(proven && best!.larger === 0 && (best!.items || best!.sum || best!.change)) && (label === 'due' || (label === 'total' && /\b(?:due|owing|owed|payable|pay)\b/i.test(`${labelAt(outside, place.index, place.segment, place.start, 'money')?.text ?? ''} ${lines[place.index]!.segments[place.segment]!.text.slice(place.end)}`)))) return refuse('ambiguous', `The amount due comes after "${adjusted.text}", so it can differ from the total.`);
       if (kind === 'code' && !complete(place, kind)) return refuse('partial-text', 'The value is only a part of the printed number.');
       if (kind === 'code' && (/[x*#•]{4}/i.test(value) || datesIn(value).some(date => date.text === value))) return refuse('label-mismatch', datesIn(value).length ? 'This is a date and not a number.' : 'This is a hidden number of a card or an account.');
+      // Below an empty box stands the header of the table: "Customer PO" above "Item code".
+      if (kind === 'code' && !/\d/.test(value) && headers.has(place.index)) return refuse('label-mismatch', 'This is the name of a column and not a number.');
       // "#1421" that stands alone can be a store, a table or a cashier.
       if (kind === 'code' && label === 'document' && concept !== 'document' && !titled(place)) return refuse('no-label', 'Only a number sign stands in front of this number.');
     } else {
@@ -1200,6 +1308,15 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const whole = places.find(item => complete(item, kind) || labeled(item));
       if (!whole) return refuse('partial-text', 'The value is only a part of the printed text.');
       place = whole;
+      // Below an empty box "Terms" stands the next row: "R/896" of "Our Ref", or the header of the table.
+      if (label.has('terms') && !TERMS.test(value)) {
+        const isOther = ({ index, segment, start }: Place): boolean => {
+          const cells = lines[index]!.segments, own = cells[segment]!, over = lines[index - 1]?.page === lines[index]!.page ? lines[index - 1]!.segments.filter(({ x0, x1 }) => x0 < own.x1 && x1 > own.x0) : [];
+          const near = [own.text.slice(0, start), cells[segment - 1]?.text ?? '', ...over.map(({ text }) => text)].filter(text => /\p{L}/u.test(text));
+          return headers.has(index) || (near.length > 0 && !near.some(text => /\b(?:terms?|conditions?|payments?)\b/i.test(text)));
+        };
+        if (places.filter(item => complete(item, kind)).every(isOther)) return refuse('no-label', 'Nothing in the document shows that these are payment terms.');
+      }
     }
 
     let text = value;
@@ -1222,7 +1339,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     data[column.name] = result.value;
     sources[path] = sourceOf(place);
     cite(place, path);
-    if (kind === 'code' && number && ['invoice', 'quote', 'receipt', 'document'].includes(concept ?? '') && number.replace(/^#|\s+/g, '').toUpperCase() !== text.replace(/\s+/g, '').toUpperCase()) add(path, 'number-differs', `The page was assigned by the number "${number}".`, value);
+    if (kind === 'code' && number && ['invoice', 'quote', 'receipt', 'document'].includes(concept ?? '') && number.replace(/^#|\s+/g, '').toUpperCase() !== text.replace(/\s+/g, '').toUpperCase() && !(lines[place.index]!.fromImage && hasThinSlash(text.replace(/\s+/g, ''), number.replace(/^#|\s+/g, '')))) add(path, 'number-differs', `The page was assigned by the number "${number}".`, value);
   }
 
   /**
@@ -1236,16 +1353,22 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const label = labelAt(outside, index, segment, start, 'money');
       if (label?.concept !== 'tax' || unclearWords({ index, segment, start, end }, 'tax', negative)) return [];
       // OCR loses the point of "210.37", and the total shows where it was.
-      const plain = clear ? plainNumber(number, mark) : line.fromImage && /^\W*\d{3,9}\W*$/.test(text) ? String(Number(number) / 100) : null;
+      // "$1.365.74" is "$1,365.74".
+      const plain = (clear ? plainNumber(number, mark) : null) ?? (line.fromImage && (clear ? /\d[.,]\d{2}$/.test(number) : /^\W*\d{3,9}\W*$/.test(text)) ? String(Number(number.replace(/\D/g, '')) / 100) : null);
       return plain === null || !Number(plain) ? [] : [{ index, segment, start, end, clear, name: normalizeName(label.text), value: Number(plain) * (negative ? -1 : 1) }];
     })));
     if (parts.length < 2 || parts.length > 12) return null;
     const others = review.filter(entry => entry.path !== column.name);
-    const proves = (tax: number): boolean => checkTotals(schema, { ...data, [column.name]: tax }, children, others.filter(entry => !unusedAmounts.has(entry)), lines, extras()).some(({ equals, sum, ok }) => ok && sum.includes(column.name) && conceptOf([equals], 'money') === 'total');
+    const proves = (tax: number): boolean => checkTotals(schema, { ...data, [column.name]: tax }, children, others.filter(entry => !unusedAmounts.has(entry) && !emptyBoxes.has(entry)), lines, extras()).some(({ equals, sum, ok }) => ok && sum.includes(column.name) && conceptOf([equals], 'money') === 'total');
     if (typeof data[column.name] === 'number' && proves(data[column.name] as number)) return column.name;
     const said = (raw.fields[column.name] ?? []).flatMap(({ value }) => amountsIn((value ?? '').replace(/[;+&]|,\s/g, '  ')).map(({ number }) => Number(plainNumber(number, mark) ?? (/^\d+\.\d{2}$/.test(number) ? number : NaN))));
     // One tax can stand in the summary and in a table too.
-    for (const list of [parts.filter(part => part.clear), parts, parts.filter((part, at) => parts.findIndex(other => other.name === part.name && other.value === part.value) === at), parts.filter((part, at) => parts.findIndex(other => other.value === part.value) === at)]) {
+    const lists = [parts.filter(part => part.clear), parts, parts.filter((part, at) => parts.findIndex(other => other.name === part.name && other.value === part.value) === at), parts.filter((part, at) => parts.findIndex(other => other.value === part.value) === at)];
+    // On a credit note each tax has a minus, and OCR loses one of them.
+    if (parts.some(({ value }) => value < 0) && lines.some(({ fromImage }) => fromImage)) lists.push(parts.map(part => ({ ...part, value: -Math.abs(part.value) })));
+    // OCR reads "₹" as a digit: "12,850.36" for "₹2,850.36". The sum of the taxes and the total both prove it.
+    if (symbols.has('₹')) for (const list of [...lists]) lists.push(list.map(part => { const digits = String(Math.abs(part.value).toFixed(2)); return digits.length > 5 && digits[1] !== '0' ? { ...part, value: Math.sign(part.value) * Number(digits.slice(1)) } : part; }));
+    for (const list of lists) {
       const sum = cents(list.reduce((all, { value }) => all + value, 0));
       if (list.length < 2 || !said.every(value => near(value, Math.abs(sum)) || list.some(part => near(value, Math.abs(part.value)))) || !proves(sum)) continue;
       const result = convert(column, String(sum), column.name, String(sum));
@@ -1274,14 +1397,18 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   /** What the document adds to the total, and no column has: a fee, and the rounding, which is often printed without its sign. */
   function extras(): { name: string; value: number }[] {
     const has = (concept: string): boolean => schema.columns.some(item => isNumeric(item) && conceptOf([item.name, ...(item.aliases ?? [])], 'money') === concept);
-    const fees = has('fee') ? [] : flow.steps.filter(item => item.concept === 'fee' && item.labelIndex === item.index && !/\b(?:ship|deliver|freight|carriage|courier|post|handling|haul|transport|cart)/i.test(lines[item.index]!.text) && !isFeeSentence(lines[item.index]!) && !isFeeItem(item.index));
+    /** The label in a row of boxes with the sums: "Net sales | Fuel surcharge | Total" above "904.24 | 5.00 | 909.24". */
+    const boxOf = ({ index, segment, labelIndex }: Step): string | undefined => { const cell = lines[index]!.segments[segment]!, row = lines[labelIndex]!; return labelIndex === index - 1 && !headers.has(labelIndex) && row.segments.some(({ text }) => ['total', 'due'].includes(labelIn(text, 'money')?.concept ?? '')) ? row.segments.find(({ x0, x1 }) => x0 < cell.x1 && x1 > cell.x0)?.text : undefined; };
+    const feeLabel = (item: Step): string | undefined => item.labelIndex === item.index ? lines[item.index]!.text : boxOf(item);
+    const fees = has('fee') ? [] : flow.steps.filter(item => item.concept === 'fee' && feeLabel(item) !== undefined && !/\b(?:ship|deliver|freight|carriage|courier|post|handling|haul|transport|cart)/i.test(feeLabel(item)!) && !isFeeSentence(lines[item.index]!) && !isFeeItem(item.index));
     const fee = cents(fees.slice(0, 6).reduce((sum, { value }) => sum + value, 0)), round = has('rounding') ? 0 : flow.steps.findLast(item => item.concept === 'rounding' && Math.abs(item.value) < 1)?.value ?? 0;
     return [...(fee ? [{ name: 'fee', value: fee }] : []), ...(round ? [fee, 0].slice(fee ? 0 : 1).flatMap(more => [round, -round].map(value => ({ name: more ? 'fee + rounding' : 'rounding', value: cents(more + value) }))) : [])];
   }
 
   /** A payment or an earlier balance with any number behind it or below it, such as "Paid by card 30". Dates, terms and account numbers do not count. */
   function adjustment(settles: (index: number, paid: number | null) => boolean): { text: string } | undefined {
-    const PAYMENT = /\b(?:paid|(?<!\b(?:terms|conditions?|methods?|modes?|means|types?|forms?)\s+of\s+|\bwith\s+your\s+|\bfor\s+)payments?(?!\s+(?:terms?|methods?|due|within|upon|on\s+receipt|is|must|should|required|requested|net|days|instructions?|details|options?|ref\w*|address|information|questions?|portal|to(?!\s+date))\b)|pre-?paid|pre-?payments?|deposits?|down\s?payment|advances?|retainer|(?<!\b(?:goods|items?|units?|qty|quantity|orders?|materials?|parts?)\s)received|(?:previous|prior|opening|last|old|past)\s+(?:balance|due)|balance\s+(?:forward|brought\s+forward)|(?:balance|amount)\s+from|(?:carried|brought)\s+(?:forward|over)|amounts?\s+applied|gift\s+(?:cards?|certificates?)|vouchers?|credits?(?!\s*(?:(?:cards?|limits?|terms?|notes?|memos?|checks?|no|nr|number|ref\w*)\b|#))|less(?!\s+than|\W{1,4}(?:(?!early|prompt|cash|payment|settlement)[\w.]{1,20}%?\s{1,3})?(?:discounts?|rebates?|allowances?)\b))\b/i;
+    // "All goods remain our property until paid in full."
+    const PAYMENT = /\b(?:(?<!\b(?:until|unless|when|once|if|be)\s+)paid|(?<!\b(?:terms|conditions?|methods?|modes?|means|types?|forms?)\s+of\s+|\bwith\s+your\s+|\bfor\s+)payments?(?!\s+(?:terms?|methods?|due|within|upon|on\s+receipt|is|must|should|required|requested|net|days|instructions?|details|options?|ref\w*|address|information|questions?|portal|to(?!\s+date))\b)|pre-?paid|pre-?payments?|deposits?|down\s?payment|advances?|retainer|(?<!\b(?:goods|items?|units?|qty|quantity|orders?|materials?|parts?)\s)received(?!\s+by\s*(?:[:_]|$))|(?:previous|prior|opening|last|old|past)\s+(?:balance|due)|balance\s+(?:forward|brought\s+forward)|(?:balance|amount)\s+from|(?:carried|brought)\s+(?:forward|over)|amounts?\s+applied|gift\s+(?:cards?|certificates?)|vouchers?|credits?(?!\s*(?:(?:cards?|limits?|terms?|notes?|memos?|checks?|no|nr|number|ref\w*)\b|#))|less(?!\s+than|\W{1,4}(?:(?!early|prompt|cash|payment|settlement)[\w.]{1,20}%?\s{1,3})?(?:discounts?|rebates?|allowances?)\b))\b/i;
     const amountOf = (text: string): Amount | undefined => amountsIn(text).find(({ start, end, number, money }) => /[1-9]/.test(number)
       && (money || !(/^\d{4}$/.test(number) && /\b(?:visa|master\s?card|amex|american\s+express|discover|debit|credit|card)[\s.:#*x•]*$/i.test(text.slice(0, start)) || /^\s*(?:days?|months?|weeks?|hours?|hrs?|st|nd|rd|th)\b/i.test(text.slice(end)) || /(?:\bnet|#|\*|[x•]{2,}|\b(?:no|nr|number|ending|in|account|acct|iban|routing|phone|ref|reference|check|cheque|invoice|page|po))[\s.:#]*$|\b(?:account|acct|iban|routing|sort\s+code|bsb)\b[\s.:#\d-]{1,40}$/i.test(text.slice(0, start)))));
     // "Brought forward 1,250.00" between two items is the sum of the items above it, and not an earlier balance.
@@ -1341,14 +1468,16 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   function blocksWithAddress(): { index: number; segment: number; end: number; contacts: number }[] {
     const page = lines[0]?.page, found: { index: number; segment: number; end: number; contacts: number }[] = [];
     // The names stand above the items. A name with an address below them is the foot of the page.
-    for (let index = 0; index < Math.min(lines.length, 60, ...usedLines) && lines[index]!.page === page; index++) lines[index]!.segments.forEach(({ text, x0 }, segment) => {
+    for (let index = 0; index < Math.min(lines.length, 60, ...usedLines) && lines[index]!.page === page; index++) if (!tableHeader(lines[index]!)) lines[index]!.segments.forEach(({ text, x0 }, segment) => {
       const cell = (at: number): string => (lines[at]?.page === page ? lines[at]!.segments.find(item => Math.abs(item.x0 - x0) < 15)?.text : undefined) ?? '';
       // "Your Ref:" above a name or beside it says that it is a value.
       const over = cell(index - 1);
       const beside = lines[index]!.segments[segment - 1]?.text ?? '';
-      if (beside && !labelIn(beside, 'party') && (/:\W*$/.test(beside) || (['code', 'date', 'money'] as const).some(kind => labelIn(beside, kind)))) return;
-      if (!isBlockName(text) || isBlockName(over) || (!DOCUMENT_TITLE.test(over) && (/:\W*$/.test(over) || (['code', 'date', 'money'] as const).some(kind => conceptOfName(over, kind))) && !labelIn(over, 'party'))) return;
-      const place = [1, 2, 3].find(step => isPlace(cell(index + step)));
+      if (beside && !labelIn(beside, 'party') && (/:\W*$/.test(beside) || PERSON.test(beside) || (['code', 'date', 'money'] as const).some(kind => labelIn(beside, kind)))) return;
+      if (!isBlockName(text) || (isBlockName(over) && !isSenderLine(over)) || (!DOCUMENT_TITLE.test(over) && (/:\W*$/.test(over) || (['code', 'date', 'money'] as const).some(kind => conceptOfName(over, kind))) && !labelIn(over, 'party'))) return;
+      // OCR can misread the street: "480 Commerce Bivd" above "3011 Bern".
+      const isMisread = (at: number): boolean => Boolean(lines[at]?.fromImage) && /^\W*\d{1,5}\s+\p{Lu}/u.test(cell(at)) && isPlace(cell(at + 1));
+      const place = [1, 2, 3].find(step => isPlace(cell(index + step)) || isMisread(index + step));
       if (!place || lines.slice(index + 1, index + place).some((_, step) => /:\W*$/.test(cell(index + 1 + step)) || ['ship-to', 'vendor', 'customer'].includes(labelIn(cell(index + 1 + step), 'party')?.concept ?? ''))) return;
       let end = index;
       while (cell(end + 1) && end < index + 12 && !(end > index + 1 && isPlace(cell(end)) && isBlockName(cell(end + 1)))) end++;
@@ -1372,8 +1501,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     const [own] = free;
     if (!own || !from.length || free.length > 1 || onSlip(lines, own.index)) return undefined;
     // "Attn: Dana Wells" below the name is a part of the block.
-    const inside = (index: number): boolean => index > own.index && index <= own.end;
-    if (lines.some((line, index) => !inside(index) && line.segments.some(({ text }) => isCustomerLabel(text)))) return undefined;
+    const left = lines[own.index]!.segments[own.segment]!.x0, inside = (index: number, x0: number): boolean => index > own.index && index <= own.end && Math.abs(x0 - left) < 15;
+    if (lines.some((line, index) => line.segments.some(({ text, x0 }) => !inside(index, x0) && isCustomerLabel(text)))) return undefined;
     // The vendor stands above the customer or has a label, or it is the one with the telephone number and the tax number.
     return from.some(item => item.index < own.index || labelFor(lines, item.index, item.segment, item.start, 'party') === 'vendor') || (seller && seller.contacts > 0 && !own.contacts) ? own : undefined;
   }
@@ -1390,9 +1519,12 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     return own && squash(lines[own.index]!.segments[own.segment]!.text);
   }
 
-  /** True for a name behind "Attn:" if the document shows the customer at another place: with a label, or above this line in the same block. */
+  /** True for a name behind "Attn:" if the document shows the customer at another place: with a label, above its address, or above this line in the same block. */
   function isContact({ index, segment }: Place): boolean {
-    const { page, segments } = lines[index]!, { x0 } = segments[segment]!;
+    const { page, segments } = lines[index]!, { x0, x1 } = segments[segment]!, own = addressee();
+    if (own && (own.index !== index || own.segment !== segment)) return true;
+    // "Accounts Payable" beside the name of a delivery is the department of another block.
+    if (lines[index - 1]?.page === page && lines[index - 1]!.segments.some(cell => cell.x0 < x1 && cell.x1 > x0 && labelIn(cell.text, 'party')?.concept === 'ship-to')) return true;
     if (lines.some((line, at) => line.segments.some(({ text }, cell) => (at !== index || cell !== segment) && isCustomerLabel(text)))) return true;
     return [index - 1, index + 1].some(at => lines[at]?.page === page && lines[at]!.segments.some(({ text, x0: left }) => Math.abs(left - x0) < 15 && isBlockName(text)));
   }
@@ -1412,7 +1544,9 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       const beside = line.segments[segment + 1]?.text;
       const alone = !(phrase ? phrase[1] : label![2])?.trim();
       const name = squash((phrase ? phrase[1] : label![2]) || (beside && !isFilledField(beside) && !labelIn(beside, 'party') && !(alone && headsBlock(lines, index, segment)) ? beside : below) || '');
-      if ((name.match(/\p{L}/gu)?.length ?? 0) < 3 || datesIn(name).length || labelIn(name, 'code')) continue;
+      // "Dock" in "Birch Supply, 12 Dock Street" is no label.
+      const code = labelIn(name, 'code');
+      if ((name.match(/\p{L}/gu)?.length ?? 0) < 3 || datesIn(name).length || (code && (code.concept !== 'place' || code.start < 3))) continue;
       // "Remit to: PO Box 12" and "payable to us" have no name.
       if (phrase && (/^\W*(?:\d|p\.?\s?o\.?\s+box|\p{Ll})/u.test(name) || /^\W*p\.?\s?o\.?\s+box/i.test(name) || /\b(?:address|above|below|following|accounts?|bank|us|our|lock\s?box|billing|accounting|finance|treasury|collections|department|dept|office)\b|@|www\.|https?:/i.test(name))) continue;
       // "Thank you for choosing Alder" is said by Alder Electric.
@@ -1427,6 +1561,8 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
       if (!name.toLowerCase().startsWith(squash(value).toLowerCase())) return false;
       const rest = name.slice(squash(value).length);
       const company = COMPANY_SUFFIX.exec(rest)?.[0];
+      // OCR lost the comma: "Remit to: Alder Electric, Inc. 12 Main St, Dayton, OH 45402".
+      if (/^\s\d/.test(rest) && isAddressBehind(rest)) return true;
       if (company && ENDS_AS_COMPANY.test(value)) return false;
       return /^\s*(?:$|[;(|,]|[-–]\s|[.!?](?:\s|$))|^\s(?!(?:and|of|de|du|et|und|y)\b)\p{Ll}/u.test(company ? rest.slice(company.length).replace(/^\./, '') : rest);
     };
@@ -1512,6 +1648,7 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     const startsClean = !/[\p{L}\p{N}&]/u.test(lead) || /[:|]\s*$/.test(before) || (kind === 'party' && /^\W*#\d+\s+$/.test(lead));
     // "Alder Ltd - 12 Main Street - Dayton, OH 45402" is a name with its address.
     if (kind === 'party' && startsClean && /^\s*[·•|–-]\s/.test(after) && isReturnAddress(text.slice(start))) return true;
+    if (kind === 'party' && startsClean && index < 5 && lines[index]!.fromImage && isAddressBehind(after)) return true;
     if (kind === 'party' && startsClean && (DOCUMENT_TITLE.test(after) || /^\W+\d{5,}\W*$/.test(after) || (ENDS_AS_COMPANY.test(text.slice(start, end)) && isRegistration(after.replace(/\([A-Z]{2,5}\)\W*$/, ''))))) return true;
     return startsClean && (!/[\p{L}\p{N}&]/u.test(after) || /^\s*[,;|(]/.test(after));
   }
@@ -1525,12 +1662,33 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
   /** The number of different currencies beside the amounts. */
   function currencies(): number { return new Set([...symbols].map(currencyCode).filter(Boolean)).size; }
 
+  /** The currencies of the signs in the amounts that the model copied. */
+  function copiedCurrencies(): Set<string> {
+    const values = [...schema.columns.filter(isNumeric).flatMap(({ name }) => (raw.fields[name] ?? []).map(({ value }) => value)), ...(schema.children ?? []).flatMap(child => (raw.children[child.name] ?? []).flatMap(({ cells }) => child.columns.filter(isNumeric).map(({ name }) => cells[name] ?? null)))];
+    return new Set(values.flatMap(value => { const symbol = value ? amountsIn(value)[0]?.symbol?.toUpperCase() : undefined, code = symbol ? currencyCode(symbol) : null; return code ? [code] : []; }));
+  }
+
+  /** True for "3 | £784,64 | €2 353,92": the quantity times the price is the amount, and the two have different signs. */
+  function isOneCurrency({ segments }: Line): boolean {
+    const amounts = segments.flatMap(({ text }) => amountsIn(text).map(({ number, symbol }) => ({ symbol, value: Number(plainNumber(number, mark) ?? NaN) })));
+    return amounts.some((price, at) => price.symbol && amounts.slice(at + 1).some(amount => amount.symbol && amount.symbol !== price.symbol && amounts.slice(0, at).some(count => !count.symbol && Number.isInteger(count.value) && count.value > 0 && near(count.value * price.value, amount.value))));
+  }
+
   function currencyField(column: SchemaColumn): void {
+    // A lone "$" at the top of the column of prices, and "CAD" beside each amount.
+    const named = [...symbols].filter(symbol => symbol !== '$');
+    if (symbols.has('$') && named.length === 1 && DOLLARS.test(currencyCode(named[0]!) ?? '') && !lines.some(({ segments }) => segments.some(({ text }) => amountsIn(text).some(({ symbol }) => symbol === '$')))) symbols.delete('$');
+    // OCR takes "€" for "£" in worn print. "3 x £784,64 = €2 353,92" in the row of an item shows that the two signs are one currency, and the model saw which one.
+    const seen = (raw.fields[column.name] ?? []).map(({ value }) => value && currencyCode(value.trim().toUpperCase())).find(Boolean), both = [...symbols].filter(symbol => symbol === '€' || symbol === '£');
+    if (both.length === 2 && [...usedLines].some(index => lines[index]!.fromImage && isOneCurrency(lines[index]!)) && copiedCurrencies().size < 2) for (const symbol of both) if (['EUR', 'GBP'].includes(seen ?? '') && currencyCode(symbol) !== seen) symbols.delete(symbol);
     const codes = new Set([...symbols].map(currencyCode));
     // "$" is the dollar that the document names, if it names one only.
     const dollars = [...codes].filter(code => code && DOLLARS.test(code));
     if (!assume.dollar && dollars.length === 1 && [...symbols].every(symbol => symbol === '$' || currencyCode(symbol) !== null)) codes.delete(null);
     const answer = raw.fields[column.name]?.find(item => item.value)?.value ?? null;
+    // India's two taxes of one state are in rupees, and OCR and some fonts lose the sign "₹".
+    const isIndian = /^\W*(?:INR|₹|Rs\.?)\W*$/i.test(answer ?? '') && lines.some(({ segments }) => segments.some(({ text }) => /\b(?:CGST|SGST|UTGST)\b/.test(text) && labelIn(text, 'money')?.concept === 'tax'));
+    if (!symbols.size && isIndian) { const result = convert(column, 'INR', column.name, 'INR'); if (result) data[column.name] = result.value; return; }
     if (!symbols.size) {
       if (answer) add(column.name, 'not-found', 'The document shows no currency next to its amounts.', answer);
       else if (column.required) add(column.name, 'missing', 'The document shows no currency.');
@@ -1538,6 +1696,12 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     }
     const only = [...codes].find(Boolean);
     if (codes.size > 1 || !only) return add(column.name, codes.size > 1 ? 'conflict' : 'ambiguous', codes.size > 1 ? `The document shows several currencies: ${[...symbols].join(', ')}.` : `"${[...symbols][0]}" does not show which currency it is.${symbols.has('$') ? ' Set assume.dollar.' : ''}`, [...symbols].join(', '));
+    // OCR reads "AUD" as "XUD", and the model read "USD".
+    const said = answer ? currencyCode(answer.trim().toUpperCase()) : null;
+    if (said && said !== only && [...symbols].every(symbol => symbol === only) && !lines.some(({ text }) => text.toUpperCase().includes(only))) return add(column.name, 'conflict', `The document can show ${only}, and the model read ${said}.`, said);
+    // The model sees "₹38.50" in the picture, and OCR reads "$38.50".
+    const copied = fromImage && symbols.size === 1 && answer ? copiedCurrencies() : new Set<string>(), other = [...copied].find(code => code !== only);
+    if (other && !copied.has(only) && said === other) return add(column.name, 'conflict', `The document shows ${[...symbols][0]}, and the model read ${other}.`, other);
     const result = convert(column, only, column.name, only);
     if (result) data[column.name] = result.value;
   }
@@ -1607,6 +1771,12 @@ function checkLines(schema: TableSchema, raw: RawRecord, printedLines: Line[], p
     const others = review.filter(entry => !unusedAmounts.has(entry));
     const sums = checkTotals(schema, data, children, others, lines, extras());
     if (sums.every(({ ok }) => ok) && sums.some(({ sum }) => sum.some(name => name.includes('.')))) review.splice(0, review.length, ...others);
+  }
+  // A box without an amount is empty, and not misread, if the printed subtotal or the items, and the other parts, give the printed total without it.
+  if (emptyBoxes.size) {
+    const others = review.filter(entry => !emptyBoxes.has(entry));
+    const isPrinted = (name: string): boolean => typeof data[name] === 'number' && !others.some(entry => entry.path === name);
+    if (checkTotals(schema, data, children, others, lines, extras()).some(({ equals, sum, ok }) => ok && isPrinted(equals) && conceptOf([equals], 'money') === 'total' && sum.some(name => (conceptOf([name], 'money') === 'subtotal' && isPrinted(name)) || (name.includes('.') && !others.some(({ path }) => path?.startsWith(name.split('.')[0]!)))))) review.splice(0, review.length, ...others);
   }
   const checks = checkTotals(schema, data, children, review, lines, extras(), flow.steps.find(({ concept }) => concept === 'previous')?.value ?? null);
   for (const check of checks) if (check.ok === false) {

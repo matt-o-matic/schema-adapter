@@ -29,7 +29,7 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
     ['shipping', /shipping(?:\s*(?:&|and)\s*handling)?|freight|delivery|postage|carriage|versand/],
     ['previous', /(?:previous|prior|opening|last)\s+balance|balance\s+(?:forward|brought\s+forward)/],
     ['carry', /(?:carried|brought)\s+(?:forward|over)|page\s+(?:sub)?total|continued/],
-    ['paid', /(?:(?:amount|total|already)\s+)?paid|payments?(?:\s+(?:received|made))?|deposit(?:\s+(?:paid|received))?|prepaid|total\s+(?:pago|pagado|pagato|pay[ée]|bezahlt|betaald)/u],
+    ['paid', /(?:(?:amount|total|already)\s+)?(?<!\b(?:until|unless|be)\s+(?:fully\s+)?)paid|payments?(?:\s+(?:received|made))?|deposit(?:\s+(?:paid|received))?|prepaid|total\s+(?:pago|pagado|pagato|pay[ée]|bezahlt|betaald)/u],
     ['balance', /balance(?:\s+(?:due|owing|remaining|outstanding))?|remaining(?:\s+balance)?/],
     ['due', /(?:total|amount|amt\.?|net|payment)\s*(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:please|you)\s+pay|(?:(?:total|amount|amt)\s+)?to\s*(?:be\s+)?pa(?:y|id)|payable|zu\s*zahlen|te\s+betalen|(?:net\s+)?[aà]\s+payer|da\s+pagare|a\s+pagar/],
     ['tip', /tips?|gratuity|service\s+charge/],
@@ -51,10 +51,10 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
   ],
   code: [
     // The number that the vendor gave to the work. The purchase order of the customer has another number.
-    ['job', /(?:sales\s+order|work\s+order|job)(?:\s*(?:number|num|no|nbr|#|id|ref))?/],
+    ['job', /(?:sales\s+order|work\s+order|(?<!\p{L})our\s+order|job)(?:\s*(?:number|num|no|nbr|#|id|ref))?/u],
     ['order', /(?:purchase\s+order|p\s?[./]?\s?o(?:\.|\b)|order)(?:\s*(?:number|num|no|nbr|#|id|ref))?/],
     ['customer', /(?:customer|client|account|acct|cust|member)(?:\s*(?:number|num|no|nbr|#|id))?/],
-    ['tax-id', /(?:tax|vat|gst|sst|btw|ust|tva|iva|tin|ein|abn|acn|uen|federal|company|co|business|br|crn)[\s.-]*(?:(?:id|reg\w*|number|num|no|nr|#)[\s./:-]*(?:(?:id|no|nr|number|gst|vat|tax)(?!\p{L}))?)+|ein\b|abn(?=\d)|siret|siren/u],
+    ['tax-id', /(?:tax|vat|gst|sst|btw|ust|tva|iva|tin|ein|abn|acn|uen|federal|company|co|business|br|crn)[\s.-]*(?:(?:id|reg\w*|number|num|no|nr|#)[\s./:-]*(?:(?:id|no|nr|number|gst|vat|tax)(?!\p{L}))?)+|ein\b|abn(?=\d)|siret|siren|regist(?:ered|ration)\s+(?:in|at)\s+[\p{L}\s&]{3,40}[\s,;:(-]+(?:company\s+|reg\w*\.?\s+)?(?:number|num|no|nr|#)/u],
     ['phone', /phone|tel\b|fax|mobile/],
     ['terminal', /(?:reg(?:ister)?|terminal|table|store|cashier|server|auth\w*|approval|card|visa|check)(?:\s*(?:number|no|#|id))?/],
     ['original', /(?:original|related|applies\s+to|against|for|(?:correction|amendment|adjustment|revision|cancell?ation|reversal|refund|replacement|credit|return|payment|reminder|response|addendum|supplement)\s+(?:of|to|on|against|from)|amends|adjusts|reverses|refunds|ref(?:erence)?(?:\s+to)?|credited|previous|prior|last|next|old|parent|master|see|replac(?:es|ed|ing)|supersed\w*|cancel\w*|corrects|correcting|void\w*)\s+(?:tax\s+)?invoice(?:\s*(?:number|num|no|#))?/],
@@ -250,6 +250,7 @@ export const withoutCurrency = (text: string): string => text.replace(new RegExp
 export const hasWords = (text: string): boolean => /\p{L}{2,}/u.test(withoutCurrency(text));
 
 const ONLY_SYMBOL = new RegExp(`^(?:${SYMBOL})$`, 'u');
+const USUAL_CODES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'NZD', 'CHF', 'INR', 'JPY', 'CNY', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'ZAR', 'SGD', 'HKD', 'MXN', 'BRL', 'AED', 'SAR', 'ILS', 'TRY', 'THB', 'MYR', 'PHP', 'IDR', 'KRW', 'NGN', 'KES'];
 /** True for a common currency that stands alone, such as "$" or "USD". */
 export const isCurrency = (text: string | undefined): boolean => ONLY_SYMBOL.test(text?.trim() ?? '');
 /** A percent sign or a currency in its own segment belongs to the number next to it. */
@@ -364,6 +365,7 @@ export function declaredCurrencies(lines: Line[], index: number): string[] {
     if (good) found.add(upper);
     return good;
   };
+  const known = (text: string): boolean => isCurrency(text) || CURRENCIES.has(text.trim().toUpperCase()) || CURRENCY_NAME.test(text) || ONLY_SYMBOL.test(text);
   segments.forEach((segment, at) => {
     for (const match of segment.text.matchAll(/\bcurrency\b(?:\s+code)?\s*[:=]?\s*/gi)) {
       let value = segment.text.slice(match.index + match[0].length).trim();
@@ -371,11 +373,16 @@ export function declaredCurrencies(lines: Line[], index: number): string[] {
         // The currency is in the next cell, or below the header "Currency".
         const next = segments[at + 1]?.text ?? '';
         // "Currency | Department" above "USD | Facilities".
-        const known = (text: string): boolean => isCurrency(text) || CURRENCIES.has(text.trim().toUpperCase()) || CURRENCY_NAME.test(text) || ONLY_SYMBOL.test(text), under = cellsAt(lines, index + 1, segment, line.page)[0] ?? '';
+        const under = cellsAt(lines, index + 1, segment, line.page)[0] ?? '';
         const header = next && ((['money', 'date', 'code', 'party', 'cell'] as const).some(kind => labelIn(next, kind)) || (!known(next) && known(under)));
         value = next && !header ? next : under;
         if (value.split(/\s+/).length > 6 || (value && !header && !next && !code(value, true) && !CURRENCY_NAME.test(value) && !ONLY_SYMBOL.test(value))) continue;
       } else if (!/[:=]\s*$/.test(match[0]) && !code(value, true) && !CURRENCY_NAME.test(value)) continue;
+      // OCR reads "USD" as "usb". One usual currency has two of the three letters in their places.
+      const misread = line.fromImage && /^\W*\p{L}{3}\W*$/u.test(value) && !known(value) ? USUAL_CODES.filter(item => [...item].filter((letter, place) => letter === value.replace(/\P{L}/gu, '').toUpperCase()[place]).length === 2) : [];
+      // "uUsD" has one letter two times.
+      const once = line.fromImage && /^\W*\p{L}{4}\W*$/u.test(value) ? value.replace(/\P{L}/gu, '').toUpperCase().replace(/(.)\1/, '$1') : '';
+      if (misread.length === 1) value = misread[0]!; else if (USUAL_CODES.includes(once)) value = once;
       const name = code(value, true) ? null : CURRENCY_NAME.exec(value)?.[0];
       if (name) found.add(codeOfName(name));
       // "Currency: Peruvian soles" is a currency too, but nobody can convert it without a person.
@@ -790,6 +797,9 @@ const EXPLICIT = /[#]|\b(?:number|num|no|nbr|nr|id|nummer)$/i;
 /** OCR reads "No" as "N0". */
 const CODE = /^[\s:#.\-]*(?:(?:number|num|n[o0]|nbr|nr|id)\b[\s:#.]*)?([\p{L}\p{N}][\p{L}\p{N}\-/._]*)/iu;
 
+/** True for "Total this invoice". "Tax Invoice No" names a number. */
+const namesAmount = (text: string): boolean => labelIn(text.replace(/\b(?:tax|vat|gst)\s+(?=inv|receipt|bill)/gi, ''), 'money') !== null;
+
 /** Labeled document numbers: "Invoice No: 1001", or the label above or beside the number. */
 export function codeSpots(lines: Line[], concepts: string[]): Spot[] {
   const found: Spot[] = [];
@@ -821,12 +831,14 @@ export function codeSpots(lines: Line[], concepts: string[]): Spot[] {
         const explicit = EXPLICIT.test(match[0]) || /^\s*[:#]/.test(own.text.slice(from)) || (concept === 'order' && conceptOfName(own.text, 'code') === concept);
         // In "Total for this invoice 45.00" the number is an amount.
         if (value && !explicit && /^\d[\d.,]*[.,]\d{2}$/.test(value[1]!)) continue;
+        // "Total this invoice: 36,168.53"
+        if (value && namesAmount(own.text.slice(0, from)) && amountsIn(own.text).some(amount => amount.money && amount.start === from + value[0].length - value[1]!.length)) continue;
         // "Tota1" is a word.
         if (value && line.fromImage && labelWithDigits(value[1]!)) continue;
         if (value && /\d/.test(value[1]!) && !datesIn(value[1]!).length) {
           const more = moreDigits(own.text.slice(from + value[0].length));
           found.push({ line, index, segment, start: from + value[0].length - value[1]!.length, concept, text: value[1]!.replace(/[._/-]+$/, '') + more });
-        } else if (explicit && !/[\p{L}\p{N}]/u.test(own.text.slice(from))) {
+        } else if (explicit && !namesAmount(own.text.slice(0, from)) && !/[\p{L}\p{N}]/u.test(own.text.slice(from))) {
           const below = lines[index + 1]?.page === line.page ? lines[index + 1]!.segments.filter(item => item.x0 < own.x1 && item.x1 > own.x0) : [];
           for (const [other, item] of [[segment + 1, line.segments[segment + 1]], [-1, below[0]]] as const) {
             const next = item && /^#?\s*([\p{L}\p{N}][\p{L}\p{N}\-/._]*)$/u.exec(item.text);

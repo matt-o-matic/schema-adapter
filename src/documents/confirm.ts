@@ -1,7 +1,7 @@
 // Asks the model a second time about the values that did not pass the checks, and compares the answers. The second question does
 // not show the first answer. Two equal answers show what an unknown label means, or which word OCR misread. The lines get the
 // known label or the correct word, and then all checks run again: the other amounts, the columns and the sums must still agree.
-import { distance, hasSameForm, looksSame, withLetters } from './lookalike.js';
+import { distance, fitsSeries, hasOtherDigits, hasSameForm, looksSame, shape, withLetters } from './lookalike.js';
 import { amountsIn, codeSpots, conceptOf, datesIn, labelIn, remembering, withoutWeekday, type Kind } from './labels.js';
 import { throwIfAborted } from '../errors.js';
 import { normalizeName } from '../names.js';
@@ -9,8 +9,8 @@ import type { ModelProvider, ModelResponse, SchemaColumn, TableSchema } from '..
 import { LabelMeanings, type PrintedLabel } from './label-meaning.js';
 import type { Line, Page } from './pages.js';
 import { rowsOf } from './reading.js';
-import { askAgain, boxesOf, formsOfVendors, markDoubt, type Box, type Look, type Question, type Reading } from './second-look.js';
-import { formOf } from './repair.js';
+import { askAgain, boxesOf, formsOfVendors, markDoubt, numbersOfVendors, type Box, type Look, type Question, type Reading } from './second-look.js';
+import { compact, formOf } from './repair.js';
 import { pool } from './split.js';
 import { tableHeader } from './table-header.js';
 import type { Assume, CheckedRecord, RawRecord, RecordReview, ReviewReason } from './verify.js';
@@ -51,6 +51,8 @@ const ACCEPTED: Record<string, string[]> = { order: ['order', 'reference'], invo
 const DAY_ORDER = /day and month/;
 /** Below this confidence, two equal answers of the model count more than the reading of OCR. */
 const UNSURE = 90;
+/** Below this confidence, OCR hardly read the word. */
+const HARDLY_READ = 60;
 const MOST_CELLS = 40;
 /** Unknown columns are the same in all rows, so a few rows show what they hold. */
 const ROWS_FOR_COLUMNS = 2;
@@ -160,9 +162,9 @@ function relabel(lines: Line[], spot: Spot, label: string, kind: Kind, concept: 
   // "Funds wanted" is the amount to pay. It is the total only if nothing was paid before, and the checks look at this for "Amount due".
   const known = LABELS[kind][concept === 'total' && meanings.includes('due') ? 'due' : concept ?? ''] ?? normalizeName(name);
   const { fromImage } = lines[spot.index]!;
-  // "Balance due" is an accepted label of the total, and it names the balance too, so it stays.
+  // "Balance due" is an accepted label of the total, and it names the balance too, so it stays. "VAT included" says that the total has the tax.
   const shared = labelIn(label, kind)?.concept;
-  const stays = kind === 'money' && (shared === 'balance' || (shared === 'due' && !/\bnet\b/i.test(label))) && shared !== concept && (ACCEPTED[concept ?? ''] ?? []).includes(shared);
+  const stays = kind === 'money' && (shared === 'balance' || shared === 'tax-included' || (shared === 'due' && !/\bnet\b/i.test(label))) && shared !== concept && (ACCEPTED[concept ?? ''] ?? []).includes(shared);
   // "Date" is not the label in "Ship Date".
   const longer = (text: string): boolean => signs(text) !== signs(label) && labelIn(text, kind) !== null && isOther(text, kind, concept, lines, meanings);
   const names = (text: string): boolean => isLabel(text, label, Boolean(fromImage)) && !(stays && signs(text) === signs(label)) && !longer(text);
@@ -246,9 +248,11 @@ function nearestSpot(value: string, lines: Line[], within: number[], most: numbe
   let best: { spot: Spot; far: number } | null = null;
   for (const index of within) for (const [segment, { text }] of lines[index]!.segments.entries()) {
     const words = [...text.matchAll(/\S+/g)];
-    for (let count = Math.max(1, size - 1); count <= size + 1; count++) for (let from = 0; from + count <= words.length; from++) {
+    for (let count = Math.max(1, size - 1); count <= size + 2; count++) for (let from = 0; from + count <= words.length; from++) {
       const [start, end] = [words[from]!.index, words[from + count - 1]!.index + words[from + count - 1]![0].length];
       const part = text.slice(start, end);
+      // "50549986 . 001" is one number.
+      if (count > size + 1 && !/\s[.\/-]\s/.test(part)) continue;
       const far = signs(part) ? distance(goal, signs(part)) : Infinity;
       if (far <= goal.length * most && (!best || far < best.far) && isFree(part, lines[index]!, far)) best = { spot: { index, segment, start, end }, far };
     }
@@ -282,11 +286,31 @@ function withName(lines: Line[], within: number[], name: string): Line[] | null 
   }
   return null;
 }
+/** True if the longer text has all signs of the shorter one, in the same order, and one or two more. */
+function isInside(less: string, more: string): boolean {
+  let at = 0;
+  for (const sign of more) if (sign === less[at]) at += 1;
+  return at === less.length && more.length > less.length && more.length <= less.length + 2;
+}
+/** True if no digit of the one text stands against another digit of the other one: "I" for "1", "$" for "S" and a lost letter are no other digit. */
+function digitsAgree(value: string, part: string): boolean {
+  const own = signs(value), [a, b] = [own, signs(part.replace(/[$§](?=[\p{L}\d])/gu, 'S'))].map(shape) as [string, string];
+  const agree = (text: string): boolean => text.length === b.length && [...text].every((sign, at) => sign === b[at] || !(/\d/.test(sign) && /\d/.test(b[at]!)));
+  // The border of a box beside the number is one more "1".
+  if (agree(a) || `1${a}` === b || `${a}1` === b || digits(own) === digits(signs(part)) || digits(a) === digits(b)) return true;
+  return a.length === b.length + 1 && [...own].some((sign, at) => /\p{L}/u.test(sign) && agree(a.slice(0, at) + a.slice(at + 1)));
+}
 /** The word that OCR misread, if both answers of the model agree on the value. */
-function misreadSpot(kind: ValueKind, { value, label }: { value: string; label: string | null }, lines: Line[], within: number[], pages: Map<number, Page>): Spot | null {
-  const unsure = (part: string, line: Line): boolean => confidenceOf(pages.get(line.page), line, part) < UNSURE;
+function misreadSpot(kind: ValueKind, { value, label }: { value: string; label: string | null }, lines: Line[], within: number[], pages: Map<number, Page>, inSeries: (part: string) => boolean): Spot | null {
+  // The model can make the same error two times. Another digit in the reading of OCR is a reason to ask a person, also if OCR is not sure.
+  // A digit that OCR lost or read two times counts less if OCR says that it hardly read the word.
+  const unsure = (part: string, line: Line): boolean => {
+    const confidence = confidenceOf(pages.get(line.page), line, part);
+    return confidence < UNSURE && (kind !== 'code' && kind !== 'date' || digitsAgree(value, part) || (confidence > 0 && confidence < HARDLY_READ && (isInside(digits(value), digits(part)) || isInside(digits(part), digits(value)))));
+  };
   const found = nearestSpot(value, lines, within, 1 / 3, (part, line) => looksSame(value, part) || (kind === 'text' || kind === 'party' || kind === 'money' ? digits(part) === digits(value) : false) || (kind !== 'text' && kind !== 'party' && unsure(part, line)));
-  if (found || kind !== 'code' || !label) return found;
+  const own = found ?? (kind === 'code' ? nearestSpot(value, lines, within, 1 / 3, inSeries) : null);
+  if (own || kind !== 'code' || !label) return own;
   // A number that OCR read worse must stand behind the label that the model returned, or below it.
   return nearestSpot(value, lines, within, 1 / 2, (part, line) => part.replace(/\W/g, '').length === value.replace(/\W/g, '').length && unsure(part, line) && besideLabel(line, part));
 
@@ -432,22 +456,25 @@ function joined(boxes: Box[]): Box | null {
 
 /** `number` is the number of the document, if the pages were assigned with a misread one. */
 interface Change { raw: RawRecord; lines: Line[]; number?: string; /** Sums with these fields must prove the change. */ proofs?: string[] }
+/** The other numbers of the vendor in the file, and their forms. `cells` counts the cells of the file with the same text. */
+interface Series { forms: Set<string>; numbers: string[]; cells: Map<string, number> }
+const cellKey = (text: string): string => shape(text.replace(/\s+/g, ' ').trim().toUpperCase());
 /** A second answer, and the concepts that its label can stand for if this package does not know the label. */
 interface Answered { target: Target; look: Look; meanings: string[] }
 /** The record with what the two answers prove. Null if they prove nothing. */
-function settle({ target, look: answer, meanings }: Answered, item: Reading, pages: Map<number, Page>, { raw: values, lines }: Change, forms: Set<string>): Change[] {
+function settle({ target, look: answer, meanings }: Answered, item: Reading, pages: Map<number, Page>, { raw: values, lines }: Change, series: Series): Change[] {
   const { kind, concept, column, child, row } = target;
   if (!answer.value) return [];
   // "W0133631" and "WO133631": the other numbers of the vendor show which one is right.
   const read = firstAnswer(values, target);
-  const known = kind === 'code' && NUMBERS.has(concept ?? '') && read && read !== answer.value && looksSame(read, answer.value) ? [read, answer.value].filter(value => forms.has(formOf(value))) : [];
+  const known = kind === 'code' && NUMBERS.has(concept ?? '') && read && read !== answer.value && looksSame(read, answer.value) ? [read, answer.value].filter(value => series.forms.has(formOf(value))) : [];
   const look = { value: known.length === 1 ? known[0]! : answer.value, label: answer.label };
   const raw = known.length === 1 ? withAnswer(values, target, look.value, null) : values;
   const first = firstAnswer(raw, target);
   const equal = first !== null && keyOf(kind, first) === keyOf(kind, look.value);
   // The answer that assigned the pages can have a misread sign too.
   const assigned = item.number ?? item.record.number;
-  const number: { number?: string } = kind === 'code' && assigned && NUMBERS.has(concept ?? '') && equal && looksSame(assigned, first) ? { number: first } : {};
+  const number: { number?: string } = kind === 'code' && assigned && NUMBERS.has(concept ?? '') && equal && (looksSame(assigned, first) || fitsSeries(compact(first), compact(assigned), series.numbers)) ? { number: first } : {};
   const within = child ? rowLines(item, child, row!) : lines.map((_, index) => index);
   /** "15.00" is printed as "15.00", and "within 15 days" is another number, if both are there. */
   const placesOf = (text: Line[]): Spot[] => {
@@ -472,19 +499,28 @@ function settle({ target, look: answer, meanings }: Answered, item: Reading, pag
     // The name of the customer can be right in the address of the delivery only.
     const other = kind === 'party' ? nearestSpot(look.value, lines, within, 1 / 5, (part, line) => !line.segments.some(({ text }) => text.includes(part) && signs(text).includes(signs(look.value)))) : null;
     const corrected = other ? withText(lines, other, first!) : null;
-    return [{ raw, lines, ...number }, ...spots.filter(spot => signs(textAt(lines, spot)) === signs(first!)).map(spot => ({ raw, lines: withText(lines, spot, first!), ...number })), ...labeled(raw, true), ...(corrected ? [{ raw, lines: corrected }, ...labeled(raw, true, corrected)] : []), ...misreadAmount()];
+    // "120,71-" for "120.71-", below a label that this package does not know.
+    const exact = spots.filter(spot => signs(textAt(lines, spot)) === signs(first!) && (kind !== 'money' || !/\p{Sc}/u.test(textAt(lines, spot))) && textAt(lines, spot) !== first).map(spot => withText(lines, spot, first!));
+    return [{ raw, lines, ...number }, ...exact.map(changed => ({ raw, lines: changed, ...number })), ...labeled(raw, true), ...exact.flatMap(changed => labeled(raw, true, changed)), ...(corrected ? [{ raw, lines: corrected }, ...labeled(raw, true, corrected)] : []), ...misreadAmount()];
   }
   // OCR misread the value.
   if (!lines.some(line => line.fromImage)) return [];
   if (kind === 'text' && child) { const printed = withName(lines, within, first!); if (printed) return [{ raw, lines: printed }]; }
-  const spot = misreadSpot(kind, look, lines, within, pages);
+  // Both answers say "012905-00", OCR says "912905-00", and all other numbers of the vendor start with "012".
+  const inSeries = (part: string): boolean => NUMBERS.has(concept ?? '') && series.numbers.every(number => number !== compact(part)) && fitsSeries(compact(look.value), compact(part), series.numbers);
+  // Both answers say "WIRE 500FT", OCR says "WIRE 560FT", and OCR reads "WIRE 500FT" in at least three other rows of the file.
+  const usual = (text: string): number => series.cells.get(cellKey(text)) ?? 0;
+  const isKnownName = (part: string): boolean => usual(first!) >= 3 && usual(part) * 3 <= usual(first!) && hasOtherDigits(first!, part);
+  const spot = misreadSpot(kind, look, lines, within, pages, inSeries) ?? (kind === 'text' && child ? nearestSpot(first!, lines, within, 1 / 5, isKnownName) : null);
   if (!spot) return misreadAmount();
   const { start, end } = spot;
   // The pages can be assigned by the same misread word.
   if (kind === 'code' && assigned && NUMBERS.has(concept ?? '') && looksSame(assigned, lines[spot.index]!.segments[spot.segment]!.text.slice(start, end))) number.number = first!;
   const corrected = withText(lines, spot, first!);
+  // Another digit in an amount needs a sum that proves it: the model can make the same error two times.
+  const proofs = (kind === 'money' || kind === 'number') && !digitsAgree(look.value, textAt(lines, spot)) ? [target.path] : null;
   // The label of the value, or the title beside the name, can be damaged too.
-  return [{ raw, lines: corrected, ...number }, ...labeled(raw, true, corrected), ...misreadAmount()];
+  return [...[{ raw, lines: corrected, ...number }, ...labeled(raw, true, corrected)].map(change => proofs ? { ...change, proofs } : change), ...misreadAmount()];
 
   /** OCR is sure of "366,72" for "355,72", or of "156.00" for "15.00". The subtotal, the tax and the total show which one is right. */
   function misreadAmount(): Change[] {
@@ -520,30 +556,100 @@ export interface ConfirmOptions { provider: ModelProvider; concurrency: number; 
 
 /** In many fonts "I539913" and "1539913" look the same on a complete page, for OCR and for the model. */
 const LEADING_ONE = /^1\d{3,}$/;
-/** Looks closer at the numbers of documents that start with "1". If the enlarged line shows a letter there, a person must look. */
-async function lookForLetters(schema: TableSchema, item: Reading, pages: Map<number, Page>, assume: Assume, { provider, signal, onUsage }: ConfirmOptions): Promise<void> {
+/** "PO91015" and "P091015" too. "PO" is the usual start of the number of a purchase order. */
+const LEADING_PO = /^P0\d{3,}$/;
+/** Looks closer at the numbers of documents that start with "1", and at the order numbers that start with "P0". If the enlarged line shows a letter there, a person must look. */
+async function lookForLetters(schema: TableSchema, item: Reading, pages: Map<number, Page>, assume: Assume, orders: ReadonlyMap<string, number>, { provider, signal, onUsage }: ConfirmOptions): Promise<void> {
   const asked = schema.columns.flatMap(column => {
     const value = item.checked.data[column.name];
     const concept = kindOf(column) === 'code' ? conceptOf([column.name, ...(column.aliases ?? [])], 'code') : null;
-    if (typeof value !== 'string' || !LEADING_ONE.test(value) || !NUMBERS.has(concept ?? '')) return [];
-    const question = questionFor({ path: column.name, column, kind: 'code', concept, reasons: new Set(['not-found']), candidate: value }, item, pages, false);
-    return question?.place ? [{ value, name: column.name, question }] : [];
+    if (typeof value !== 'string' || !(concept === 'order' ? LEADING_PO : LEADING_ONE).test(value) || !(concept === 'order' || NUMBERS.has(concept ?? ''))) return [];
+    const target: Target = { path: column.name, column, kind: 'code', concept, reasons: new Set(['not-found']), candidate: value };
+    const question = questionFor(target, item, pages, false);
+    return question?.place ? [{ value, name: column.name, target, question }] : [];
   });
   if (!asked.length) return;
   const looks = await askAgain(provider, asked.map(({ question }) => question), { signal, onUsage });
-  for (const [at, { value, name }] of asked.entries()) {
-    const other = looks[at]?.value ? withLetters(value, formOf(looks[at]!.value!)) : null;
-    if (other) markDoubt(item, [name], text => text === value ? other : null, letter => `A closer look at this number shows "${letter}".`, assume);
+  for (const [at, { value, name, target }] of asked.entries()) {
+    const seen = looks[at]?.value;
+    if (target.concept === 'order') lookForPO(item, target, value, seen ? compact(seen) : null, orders, assume);
+    else {
+      const other = seen ? withLetters(value, formOf(seen)) : null;
+      if (other) markDoubt(item, [name], text => text === value ? other : null, letter => `A closer look at this number shows "${letter}".`, assume);
+    }
   }
 }
 
+/** Signs of currencies that OCR does not know, so it leaves them out or reads a digit or a bracket. */
+const UNKNOWN_SIGN = /^[₹₱₦₫₺₴₪₽฿]$/u;
+/** OCR saw no sign of a currency, and the model copied "₹" with its amounts. A closer look at the total alone must show the same sign. */
+async function lookForSign(schema: TableSchema, item: Reading, pages: Map<number, Page>, assume: Assume, { provider, signal, onUsage }: ConfirmOptions): Promise<void> {
+  const currency = schema.columns.find(({ name }) => /\bcurrency\b/.test(normalizeName(name)));
+  if (!currency || !item.lines.every(line => line.fromImage) || !item.checked.review.some(({ path, reason }) => path === currency.name && reason === 'not-found')) return;
+  const signs = new Set([...Object.values(item.raw.fields).flat(), ...Object.values(item.raw.children).flat().flatMap(({ cells }) => Object.values(cells).map(value => ({ value })))].flatMap(({ value }) => amountsIn(value ?? '').flatMap(({ symbol, money }) => symbol && money ? [symbol] : [])));
+  const [sign] = signs, column = schema.columns.find(item => isNumeric(item) && conceptOf([item.name, ...(item.aliases ?? [])], 'money') === 'total');
+  if (signs.size !== 1 || !UNKNOWN_SIGN.test(sign!) || !column) return;
+  const source = item.checked.sources[column.name], value = firstAnswer(item.raw, { column, path: column.name, kind: 'money', concept: 'total', reasons: new Set(), candidate: null });
+  const number = amountsIn(value ?? '')[0]?.number, at = source ? item.lines.findIndex(({ id }) => id === source.line) : -1;
+  if (!number || at < 0 || typeof item.checked.data[column.name] !== 'number') return;
+  const question = questionFor({ path: column.name, column, kind: 'money', concept: 'total', reasons: new Set(['not-found']), candidate: value }, item, pages, false);
+  if (!question?.place) return;
+  const [look] = await askAgain(provider, [{ ...question, what: `${question.what}. Copy the sign or the code of its currency too, if one is printed` }], { signal, onUsage });
+  const [seen, ...others] = amountsIn(look?.value ?? '');
+  if (seen?.symbol !== sign || others.length || digits(seen!.number) !== digits(number)) return;
+  const withSign = (text: string): string => { const place = text.lastIndexOf(number); return place < 0 ? text : `${text.slice(0, place)}${sign}${text.slice(place)}`; };
+  const lines = item.lines.map((line, index) => { if (index !== at) return line; const segments = line.segments.map(segment => ({ ...segment, text: withSign(segment.text) })); return { ...line, segments, text: segments.map(({ text }) => text).join('  ') }; });
+  const checked = item.check(assume, lines, item.raw, item.number);
+  if (checked.review.length < item.checked.review.length && checked.data[column.name] === item.checked.data[column.name]) Object.assign(item, { lines, checked });
+}
+
+/** The closer look also reads "PO" as "P0" in some fonts. Then the other order numbers of the file show the letter, or a person must look. */
+function lookForPO(item: Reading, target: Target, value: string, seen: string | null, orders: ReadonlyMap<string, number>, assume: Assume): void {
+  const name = target.column.name, right = `PO${value.slice(2)}`;
+  // "P0012345" can be a number with zeros in front.
+  const zeros = value.startsWith('P00');
+  if (zeros && seen !== right) return;
+  if (!zeros && (seen === right || (seen === value && (orders.get(formOf(right)) ?? 0) >= 3))) {
+    const lines = item.lines.map(line => line.fromImage && line.text.includes(value) ? { ...line, text: line.text.replaceAll(value, right), segments: line.segments.map(segment => ({ ...segment, text: segment.text.replaceAll(value, right) })) } : line);
+    const raw = withAnswer(item.raw, target, right, null), checked = item.check(assume, lines, raw, item.number);
+    if (checked.review.length <= item.checked.review.length && checked.data[name] === right) { Object.assign(item, { raw, lines, checked }); return; }
+  }
+  markDoubt(item, [name], text => text === value ? right : null, letter => `This number can also be "${letter}".`, assume);
+}
+
+/** How many records have an order number of each form, such as "PO" with five digits. */
+function ordersOf(schema: TableSchema, found: Reading[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const column of schema.columns) if (kindOf(column) === 'code' && conceptOf([column.name, ...(column.aliases ?? [])], 'code') === 'order') for (const { checked } of found) {
+    const value = checked.data[column.name];
+    if (typeof value === 'string' && /^PO\d{3,}$/.test(value)) counts.set(formOf(value), (counts.get(formOf(value)) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** True if a sum of the document has the value and is right. For a value of an item, quantity times price can be the proof. */
+function isProved(schema: TableSchema, { checks, children }: CheckedRecord, path: string): boolean {
+  const [, child, row, name] = /^([^[\]]+)\[(\d+)\]\.(.+)$/.exec(path) ?? [];
+  const field = child ? `${child}.${name}` : path;
+  if (checks.some(({ ok, equals, sum }) => ok && [equals, ...sum].some(part => part.replace(/^-/, '') === field))) return true;
+  if (!child) return false;
+  const columns = schema.children?.find(item => item.name === child)?.columns ?? [];
+  const parts = ['quantity', 'price', 'amount'].map(concept => columns.find(column => isNumeric(column) && conceptOf([column.name, ...(column.aliases ?? [])], 'cell') === concept)?.name);
+  const [quantity, price, amount] = parts.map(part => part ? children[child]?.[Number(row)]?.[part] : null);
+  if (!parts.includes(name) || typeof quantity !== 'number' || typeof price !== 'number' || typeof amount !== 'number') return false;
+  const fits = (count: number, each: number): boolean => Math.abs(count * each - amount) <= 0.0051;
+  // 0.25 times 900.95 and 0.25 times 900.96 are both 225.24, so such a row does not prove the last digit.
+  const nextTo = (value: number, places: number): number[] => { const step = 10 ** -Math.max(places, String(value).split('.')[1]?.length ?? 0); return [value - step, value + step]; };
+  return fits(quantity, price) && !(name === parts[0] ? nextTo(quantity, 0).some(count => fits(count, price)) : name === parts[1] && nextTo(price, 2).some(each => fits(quantity, each)));
+}
+
 /** Changes a record by the second answers. A change stays only if fewer values need a review. */
-function settleAll(schema: TableSchema, item: Reading, answered: Answered[], pages: Map<number, Page>, assume: Assume, forms: Set<string>): void {
+function settleAll(schema: TableSchema, item: Reading, answered: Answered[], pages: Map<number, Page>, assume: Assume, series: Series): void {
   const isOpen = ({ target }: Answered): boolean => targetsOf(schema, item).some(({ path }) => path === target.path);
   const keep = (change: Change): boolean => {
     const number = change.number ?? item.number;
     const checked = item.check(assume, change.lines, change.raw, number);
-    if (change.proofs?.some(field => !checked.checks.some(({ ok, equals, sum }) => ok && [equals, ...sum].some(name => name.replace(/^-/, '') === field)))) return false;
+    if (change.proofs?.some(path => !isProved(schema, checked, path))) return false;
     if (change.proofs?.length && checked.review.some(({ path }) => !item.checked.review.some(entry => entry.path === path))) return false;
     if (left(checked) >= left(item.checked)) return false;
     Object.assign(item, { checked, raw: change.raw, lines: change.lines, number });
@@ -553,13 +659,13 @@ function settleAll(schema: TableSchema, item: Reading, answered: Answered[], pag
   for (const part of [answered, answered.filter(({ target }) => target.child)]) {
     let all: Change = { raw: item.raw, lines: item.lines };
     for (const answer of part) if (isOpen(answer)) {
-      const changes = settle(answer, item, pages, all, forms);
+      const changes = settle(answer, item, pages, all, series);
       const next = changes.findLast(change => !change.proofs) ?? changes.at(-1);
       if (next) all = { ...all, ...next, proofs: [...(all.proofs ?? []), ...(next.proofs ?? [])] };
     }
     if ((all.lines !== item.lines || all.raw !== item.raw || all.number) && keep(all)) break;
   }
-  for (const answer of answered) if (isOpen(answer)) settle(answer, item, pages, { raw: item.raw, lines: item.lines }, forms).some(keep);
+  for (const answer of answered) if (isOpen(answer)) settle(answer, item, pages, { raw: item.raw, lines: item.lines }, series).some(keep);
   // The split stage and both answers agree on the number, so OCR misread the other one.
   const { data, review } = item.checked;
   if (answered.some(({ target: { path, kind, concept }, look }) => kind === 'code' && NUMBERS.has(concept ?? '') && look.value === item.record.number && data[path] === look.value && !review.some(entry => entry.path === path))) item.record.flags = item.record.flags.filter(flag => !isTwoNumbers(flag));
@@ -613,7 +719,9 @@ export async function confirmValues(schema: TableSchema, found: (Reading | null)
   const labels = new LabelMeanings({ provider, signal, onUsage });
   await findMissed(schema, found.filter((item): item is Reading => item !== null), assume, labels);
   const open = found.filter((item): item is Reading => Boolean(item && targetsOf(schema, item).length));
-  const formsOf = formsOfVendors(schema, found);
+  const [formsOf, numbersOf] = [formsOfVendors(schema, found), numbersOfVendors(schema, found)];
+  const cells = new Map<string, number>();
+  for (const item of found) for (const { segments } of item?.lines ?? []) for (const { text } of segments) cells.set(cellKey(text), (cells.get(cellKey(text)) ?? 0) + 1);
   let states = open.map(item => ({ item, seen: new Set<string>(), /** A part of the page did not show these values. */ again: new Set<string>() }));
   for (let round = 0; round < 3 && states.length; round++) {
     // The labels of all records are collected before the question, so the same file always gives the same questions.
@@ -631,11 +739,12 @@ export async function confirmValues(schema: TableSchema, found: (Reading | null)
       throwIfAborted(signal);
       const { item } = states[at]!;
       const answered = answers.map(({ target, look, label }): Answered => ({ target, look, meanings: label ? meant.shift()! : [] }));
-      remembering(() => settleAll(schema, item, answered, pages, assume, formsOf(item)));
+      remembering(() => settleAll(schema, item, answered, pages, assume, { forms: formsOf(item), numbers: numbersOf(item), cells }));
     }
     states = states.filter(({ item, again }, at) => (looked[at]!.length || again.size) && targetsOf(schema, item).length);
   }
-  await pool(found.filter((item): item is Reading => item !== null), concurrency, item => lookForLetters(schema, item, pages, assume, options));
+  const all = found.filter((item): item is Reading => item !== null), orders = ordersOf(schema, all);
+  await pool(all, concurrency, async item => { await lookForLetters(schema, item, pages, assume, orders, options); await lookForSign(schema, item, pages, assume, options); });
 }
 
 /** All fields, the misread cells, and a few rows with cells in an unknown column. */

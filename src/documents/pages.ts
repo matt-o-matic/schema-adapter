@@ -21,6 +21,8 @@ export interface Line {
   fromImage: boolean;
   /** The labels that a second look replaced, with the printed words: "Due date:" for "Kindly remit:". */
   renamed?: [now: string, printed: string][];
+  /** The cells that are labels of empty boxes. */
+  empty?: number[];
 }
 export interface Page {
   page: number;

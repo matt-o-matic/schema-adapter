@@ -4,7 +4,7 @@ import { AdapterError } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse } from '../types.js';
 import { isInvoiceTitle, amountsIn, codeSpots, CURRENCIES, hasWords, isMisreadPage, isSummary, labelIn, onSlip, pageOf, remembering, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
-import { distance, hasExtraLetter, hasOtherDigit, isMisreadOnce, looksSame, shape } from './lookalike.js';
+import { distance, fitsSeries, hasDoubleSlash, hasExtraLetter, hasExtraSigns, hasOtherDigit, isMisreadDigit, isMisreadOnce, looksSame, shape } from './lookalike.js';
 import { DOCUMENT_TITLE } from './parties.js';
 import { tableHeader } from './table-header.js';
 import { findPositions, positionOf } from './page-position.js';
@@ -75,7 +75,7 @@ export const pageText = (lines: Line[]): string => lines.map(line => `${line.id}
 /** The numbers that code finds next to a document number label. On a page with an invoice number, "Quote ref. Q-4601" is a reference. */
 function ownNumbers(lines: Line[]): Spot[] {
   const spots = codeSpots(lines, OWN_NUMBER);
-  const invoices = new Set([...spots.filter(({ concept }) => concept === 'invoice').map(({ line }) => line.page), ...lines.filter(({ segments }) => segments.some(({ text }) => isInvoiceTitle(text))).map(({ page }) => page)]);
+  const invoices = new Set([...spots.filter(({ concept }) => concept === 'invoice' || concept === 'document').map(({ line }) => line.page), ...lines.filter(({ segments }) => segments.some(({ text }) => isInvoiceTitle(text))).map(({ page }) => page)]);
   return spots.filter(({ concept, line }) => concept !== 'quote' || !invoices.has(line.page));
 }
 const labeledNumbers = (lines: Line[]): string[] => [...new Set(ownNumbers(lines).map(spot => normal(spot.text)))];
@@ -335,7 +335,9 @@ function segmentsOf(page: Page, answer: Answer['pages'][number]): Segment[] {
     const printed = claimed && lines.some(line => normal(line.text).includes(claimed)) ? claimed : null;
     // "1316869" is the reading of OCR for "I316869", and the model sees the shape of the letter.
     const read = page.images && claimed && own.length === 1 ? ownNumbers(lines).map(spot => spot.text) : [];
-    const similar = read.some(text => looksSame(claimed!, text) || hasExtraLetter(claimed!, text.replace(/\s+/g, '')));
+    // "50549986 . 001" is "S0549986.001".
+    const isSplit = (text: string): boolean => claimed!.length > text.length + 1 && text.length >= 5 && looksSame(claimed!.slice(0, text.length), text) && lines.some(line => line.text.includes(text) && shape(line.text.replace(/\s+/g, '')).includes(shape(claimed!)));
+    const similar = read.some(text => looksSame(claimed!, text) || hasExtraLetter(claimed!, text.replace(/\s+/g, '')) || isSplit(text));
     const number = printed ?? (own.length === 1 && !similar ? own[0]! : null) ?? (page.images ? claimed : null) ?? null;
     const position = positionOf(lines, Boolean(page.images)) ?? (list.length === 1 ? page.position : null) ?? null;
     return { page: page.page, lines, role: item.role, number, said: item.number, position, image: Boolean(page.images), sideBySide: item.side_by_side || repeatsOnLine(lines), unclear, doubtful: doubtful[index]! };
@@ -349,6 +351,21 @@ function isSlipOf(before: Segment, segment: Segment): boolean {
   const have = new Set(before.lines.flatMap(line => line.segments.flatMap(({ text }) => amountsIn(text).map(({ number }) => digits(number)))));
   const own = moneySpots(segment.lines).map(({ text }) => digits(text)).filter(text => /[1-9]/.test(text));
   return (own.length > 0 || segment.number !== null) && own.every(text => have.has(text));
+}
+
+/** True if two pages show the same order number and the same date. */
+function hasSameHead(a: Line[], b: Line[]): boolean {
+  const shared = (own: string[], other: string[]): boolean => own.some(text => text.length >= 4 && other.includes(text));
+  const [codes, dates] = [(lines: Line[]): string[] => codeSpots(lines, ['order', 'job']).map(({ text }) => normal(text)), (lines: Line[]): string[] => lines.flatMap(line => line.segments.flatMap(({ text }) => datesIn(text).map(date => date.text)))];
+  return shared(codes(a), codes(b)) && shared(dates(a), dates(b));
+}
+/** The lines with another number in the place of a misread one. */
+export function withNumber(lines: Line[], misread: string, number: string): Line[] {
+  const printed = new RegExp(`(?<![\\p{L}\\p{N}])${misread.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu');
+  return lines.map(line => {
+    const segments = line.segments.map(segment => ({ ...segment, text: segment.text.replace(printed, number) }));
+    return segments.every(({ text }, at) => text === line.segments[at]!.text) ? line : { ...line, segments, text: segments.map(({ text }) => text).join('  ') };
+  });
 }
 
 function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, failed: FailedPart[]): { records: FoundRecord[]; pages: PageUse[] } {
@@ -376,6 +393,34 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
     const [before, next] = [inOrder[at - 1], inOrder[at + 1]], [last, own, after] = [before, segment, next].map(item => item?.position);
     if (!segment.image || !last?.of || last.n !== last.of || own?.n !== 1 || !own.of || after?.n !== 2 || after.of !== own.of) return;
     if (segment.number && segment.number === before!.number && next!.number !== segment.number && !segment.lines.some(line => normal(line.text).includes(normal(segment.number!)))) Object.assign(segment, { number: null, said: null, role: 'start' });
+  });
+  // The same for the first page of another document, if nothing on it looks like the number of the page before.
+  inOrder.forEach((segment, at) => {
+    const before = inOrder[at - 1], number = segment.number;
+    if (!segment.image || segment.role !== 'start' || !number || before?.number !== number || (segment.position && segment.position.n > 1)) return;
+    const shown = ({ lines }: Segment, close: number): boolean => lines.some(line => line.text.split(/\s+/).some(word => distance(normal(word), normal(number), close + 1) <= close));
+    if (shown(before, 0) && !shown(segment, 2)) Object.assign(segment, { number: null, said: null });
+  });
+  // "Page 16 of 47" or "Page 15 of 41" behind page 17 and before page 19 is page 18. All of them have the same number of the document.
+  inOrder.forEach((segment, at) => {
+    const own = segment.position, before = inOrder[at - 1], last = before?.position;
+    if (!segment.image || !own || !last?.of || (own.n === last.n + 1 && own.of === last.of) || last.n >= last.of || segment.role !== 'continues' || !segment.number || before!.number !== segment.number) return;
+    const n = last.n + 1, of = last.of, isPart = (other: Segment | undefined): boolean => other?.number === segment.number && other.position?.of === of;
+    const next = inOrder.slice(at + 1, at + 4), placed = next.findIndex(isPart);
+    const parts = inOrder.slice(Math.max(0, at - of), at + of).filter(other => other !== segment && isPart(other)), taken = parts.find(other => other.position!.n === own.n);
+    if (parts.some(other => other.position!.n === n)) return;
+    const goesOn = placed >= 0 && next.slice(0, placed).every(other => other.number === segment.number) && next[placed]!.position!.n === n + placed + 1;
+    // Without the pages behind it, a second page 16 with the text of the first one is a copy.
+    if (goesOn || (own.of === of && taken && isMisreadDigit(String(n), String(own.n)) && sameContent(contentOf(taken.lines), contentOf(segment.lines)) === false)) segment.position = { n, of };
+  });
+  // "0686611" on page 1 of 3 and "0586611" on page 2, with the same date and the same order: one of them has a misread digit.
+  const numbers = new Set(inOrder.flatMap(({ image, number }) => image && number ? [number] : []));
+  inOrder.forEach((segment, at) => {
+    const before = inOrder[at - 1], n = segment.position?.n ?? 0;
+    if (!before?.image || !segment.image || !before.number || !segment.number || n < 2 || (before.position ? before.position.n !== n - 1 : segment.page !== before.page + 1) || !hasOtherDigit(before.number, segment.number) || !hasSameHead(before.lines, segment.lines)) return;
+    const [right, wrong] = fitsSeries(segment.number, before.number, numbers) ? [segment, before] : [before, segment], misread = wrong.number!;
+    if (fitsSeries(right.number!, misread, numbers)) wrong.lines = withNumber(wrong.lines, misread, right.number!);
+    wrong.number = right.number;
   });
   const failedPages = new Set(failed.flatMap(part => part.pages));
   const flag = (record: FoundRecord, reason: ReviewReason, message: string): void => { if (!record.flags.some(item => item.reason === reason)) record.flags.push({ path: null, reason, message }); };
@@ -431,9 +476,15 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       if (follows && count === null && previous!.position!.of) segment.position = { n: n!, of: previous!.position!.of };
       // "Invoice 039978, sheet 37" behind sheet 36 of "T039978": OCR lost the letter.
       // Page 32 of 47 with the number 90313, behind 31 pages with 90813, has one misread digit.
-      if (follows && count !== null && segment.image && segment.number && before!.number && before!.segments.length > 1 && hasOtherDigit(before!.number, segment.number)) segment.number = before!.number;
+      if (follows && count !== null && segment.image && segment.number && before!.number && before!.segments.length > 1 && hasOtherDigit(before!.number, segment.number)) { if (fitsSeries(before!.number, segment.number, numbers)) segment.lines = withNumber(segment.lines, segment.number, before!.number); segment.number = before!.number; }
       if (follows && segment.image && segment.number && before!.number && segment.number !== before!.number && withoutLetter(before!.number, segment.number)) {
         if (segment.number.length < before!.number.length) segment.number = before!.number; else before!.number = segment.number;
+      }
+      // "2026/7361" on page 1 of 2 and "2026/361" on page 2 of 2.
+      if (follows && count !== null && segment.image && previous!.image && segment.number && before!.number && previous!.position!.of === count) {
+        const [right, misread] = [segment.number, before!.number], first = hasDoubleSlash(right, misread);
+        if (first || hasDoubleSlash(misread, right)) for (const part of first ? before!.segments : [segment]) { part.lines = withNumber(part.lines, first ? misread : right, first ? right : misread); part.number = first ? right : misread; }
+        if (first) before!.number = right;
       }
       const closed: boolean = Boolean(before && growing.get(before)!.hasTotal());
       let target: FoundRecord | null = null;
@@ -502,9 +553,10 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
     if (positions.every(Boolean) && record.segments.length > 1) record.segments.sort((a, b) => a.position!.n - b.position!.n);
     const of = positions.find(position => position?.of)?.of;
     const placed = positions.map(Boolean);
-    if (of && positions.every((position, index) => !position || (position.n === index + 1 && position.of === of))) record.segments.forEach((segment, index) => {
-      // The document has all its pages, the pages beside this one have their place, and this one has its number and no other page count.
-      const only = positions.length === of && [index - 1, index + 1].every(at => at < 0 || at >= of || placed[at]) && segment.number !== null && segment.number === record.number && segment.role === (index ? 'continues' : 'start') && !segment.lines.some(line => line.segments.length === 1 && looksLikeOther(line.text, { n: index + 1, of }));
+    if (of && positions.every((position, index) => !position || (position.n === index + 1 && (position.of ?? of) === of))) record.segments.forEach((segment, index) => {
+      // The document has all its pages, most of them have their place, and this one has its number and no other page count.
+      const isTwice = [index - 1, index + 1].some(at => record.segments[at] && !placed[at] && sameContent(contentOf(record.segments[at]!.lines), contentOf(segment.lines)) !== false);
+      const only = positions.length === of && placed.filter(Boolean).length * 2 >= of && !isTwice && segment.number !== null && segment.number === record.number && segment.role === (index ? 'continues' : 'start') && !segment.lines.some(line => line.segments.length === 1 && looksLikeOther(line.text, { n: index + 1, of }));
       if (!segment.position && segment.image && (only || segment.lines.some(line => line.segments.length === 1 && looksLikePage(line.text, { n: index + 1, of })))) positions[index] = segment.position = { n: index + 1, of };
     });
     const have = new Set(positions.map(position => position?.n));
@@ -513,9 +565,13 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       if (missing.length) flag(record, 'page-missing', `The document says that it has ${of} pages, but page ${missing.join(', ')} was not found.`);
     } else if (positions[0] && positions[0].n > 1) flag(record, 'page-missing', `The first page that was found is page ${positions[0].n}.`);
     const image = record.segments.some(segment => segment.image);
-    // OCR can read another letter, or one too many: "Al861" is "A1861", and "Al1872" is "A1872".
-    const same = (text: string): boolean => image && Boolean(record.number) && (looksSame(record.number!, text) || withoutLetter(record.number!, normal(text)) || hasExtraLetter(record.number!, text.replace(/\s+/g, '')));
-    const spots = ownNumbers(textOf(record)), printed = spots.map(({ text, line }) => ({ text, page: line.page }));
+    // "SI591603" at the top and "SI59103" on the payment slip, which is the number that the model read.
+    const isPrinted = image && Boolean(record.number) && ownNumbers(textOf(record)).some(({ text }) => normal(text) === record.number);
+    // OCR can read another letter, or one too many: "Al861" is "A1861", and "Al1872" is "A1872". "INV 2026 0772" is the label and the number too.
+    const same = (text: string): boolean => image && Boolean(record.number) && (looksSame(record.number!, text) || withoutLetter(record.number!, normal(text)) || hasExtraLetter(record.number!, text.replace(/\s+/g, '')) || (isPrinted && record.number!.length > 5 && hasExtraSigns(record.number!, text.replace(/\s+/g, ''))) || (/^INV\d/.test(record.number!) && record.number!.slice(3) === normal(text)));
+    // An invoice with the label "Number" can name its quote: "Number A420171, Quote No Q-659".
+    const isOnPage = (page: number): boolean => Boolean(record.number) && textOf(record).some(line => line.page === page && line.segments.some(({ text }) => normal(text) === record.number));
+    const spots = ownNumbers(textOf(record)).filter(({ concept, line }) => concept !== 'quote' || !isOnPage(line.page)), printed = spots.map(({ text, line }) => ({ text, page: line.page }));
     const labeled = [...new Set(spots.map(({ text }) => same(text) || (image && record.number && isMisreadOnce(record.number, text, printed)) ? record.number! : oneForm(normal(text), image)))];
     // OCR reads dirt behind the title as "Invoice 3".
     const own = image && record.number && record.number.length > 3 && labeled.includes(record.number) ? labeled.filter(number => number.length > 2) : labeled;

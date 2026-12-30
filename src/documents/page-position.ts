@@ -8,7 +8,7 @@ export interface Position { n: number; of: number | null }
 
 /** The page number of a line. OCR reads "2 of 3" as "20f 3", "2 0f 3", "20of3" or "lof3", "1 of 3" as "l1of3", and "Page 5 of 5" as "Page50t5" or "Paged5 of 5". Without the word "page", nothing else can be there. */
 const positionIn = (text: string, image: boolean): Position | null =>
-  pageOf(image ? text.replace(/\bpage\p{Ll}(?=\d)/iu, 'Page ').replace(/(?<=\bpage\W{0,3}[\dlI|]{1,3}\s?[oO0]\s?)[tl](?=\s?\d{1,3}\W*$)/i, 'f').replace(/(\b(?:page|sheet)\W{0,3}|^\W*)([lI|]?\d{1,3}|[lI|])[.,]?\s?[0oO]{1,2}\s?f\s?(\d{1,3})(?!\d)/i, (found, lead: string, n: string, of: string, at: number) => {
+  pageOf(image ? text.replace(/^\W*\p{L}age(?=\W{0,3}\d{1,3}\W{0,3}[o0]f)/iu, 'Page').replace(/\bpage\p{Ll}(?=\d)/iu, 'Page ').replace(/(?<=\bpage\W{0,3}[\dlI|]{1,3}\s?[oO0]\s?)[tl](?=\s?\d{1,3}\W*$)/i, 'f').replace(/(\b(?:page|sheet)\W{0,3}|^\W*)([lI|]?\d{1,3}|[lI|])[.,:]?\s?[0oO]{1,2}\s?f[.:]?\s?(\d{1,3})(?!\d)/i, (found, lead: string, n: string, of: string, at: number) => {
     if (!/page|sheet/i.test(lead) && /[\p{L}\p{N}]/u.test(text.slice(at + found.length))) return found;
     // "l1 of 13" can be page 1 or page 11.
     if (/^\D\d/.test(n) && +`1${n.slice(1)}` <= +of) return found;

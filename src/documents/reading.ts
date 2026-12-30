@@ -65,13 +65,31 @@ const GROUPED = /(?:^|[\s\p{Sc}])\d{1,3}(?:([.,])\d{3})(?:\1\d{3})*(?!\1)[.,]\d{
 /** True for "€5,918." and "14", and for "$2" and "1,647.84": large digits stand far from each other, and OCR sees two words. A space between two numbers is wider. */
 const isSplit = (before: string, after: string, gap: number, height: number): boolean => gap < height * 0.45 && /^[\d.,]+$/.test(after) && /\d[.,]?$/.test(before) && !/(?:^|\s)\d{1,3}$/.test(before) && GROUPED.test(before + after);
 
+/** "CHF 723.61" and "CHF 3'618.05" are the amounts of two narrow columns: each has its own currency in front. */
+const isNextAmount = (before: string, word: string): boolean => {
+  const [, sign] = /(?:^|\s)([A-Z]{3}|\p{Sc})\s?\d[\d.,'’]*[.,]\d{2}\)?-?$/u.exec(before) ?? [];
+  // "214,62 €" and "1.073,10 €"
+  const [, behind] = /\d[.,]\d{2}\s?([A-Z]{3}|\p{Sc})$/u.exec(before) ?? [];
+  if (behind !== undefined && (behind.length < 3 || CURRENCIES.has(behind)) && /^-?\d[\d.,'’]*[.,]\d{2}$/.test(word)) return true;
+  // "5%" and "(13,022.90)", or "(CHF 13,022.90)"
+  if ((/^\(?-?\P{L}?\d[\d.,'’]*[.,]\d{2}\)?-?$/u.test(word) || CURRENCIES.has(word.replace(/^[(-]+/, ''))) && /(?:^|\s)\d{1,2}(?:[.,]\d{1,2})?%$/.test(before)) return true;
+  // "458.84" and "(2,294.20)"
+  if (/^\(\P{L}?\d[\d.,'’]*[.,]\d{2}\)$/u.test(word) && /\d[.,]\d{2}$/.test(before)) return true;
+  return sign !== undefined && (sign.length < 3 || CURRENCIES.has(sign)) && (word === sign || (word.startsWith(sign) && /^\d/.test(word.slice(sign.length))));
+};
+
+/** "21 November 2026" and "Monday, 21 December 2026", or "01/02/2026" and "15/02/2026": two dates have two columns. */
+const NUMBERS_OF_DATE = /^(?:\d{1,2}([-/.])\d{1,2}\1\d{4}|\d{4}([-/.])\d{1,2}\2\d{1,2})$/;
+const isNextDate = (before: string, word: string): boolean => (/^(?:mon|tues|wednes|thurs|fri|satur|sun)day,?$/i.test(word) && /\p{L}{3,},?\s+(?:19|20)\d{2}$/u.test(before))
+  || (NUMBERS_OF_DATE.test(word) && NUMBERS_OF_DATE.test(/\S+$/.exec(before)?.[0] ?? ''));
+
 /** The words of a line, with a new segment at each wide gap. The words of a large title have wider gaps than the text below it. */
 export function segmentsOf(row: Row, height: number): Segment[] {
   const gap = Math.max(height, heightOf(row)) * 1.5;
   const segments: Segment[] = [];
   for (const { text, x0, x1, y0, y1 } of row) {
     const last = segments.at(-1);
-    if (last && x0 - last.x1 < gap) { last.text += `${isSplit(last.text, text, x0 - last.x1, y1 - y0) ? '' : ' '}${text}`; last.x1 = x1; } else segments.push({ text, x0, x1 });
+    if (last && x0 - last.x1 < gap && !(x0 - last.x1 > heightOf(row) * 0.4 && (isNextAmount(last.text, text) || isNextDate(last.text, text)))) { last.text += `${isSplit(last.text, text, x0 - last.x1, y1 - y0) ? '' : ' '}${text}`; last.x1 = x1; } else segments.push({ text, x0, x1 });
   }
   for (const segment of segments) segment.text = mend(segment.text);
   return segments;
@@ -80,8 +98,19 @@ export function segmentsOf(row: Row, height: number): Segment[] {
 const SPACED = ['CREDIT NOTE', 'CREDIT MEMO', 'DEBIT NOTE', 'TAX INVOICE', 'PAYMENT ADVICE', 'REMITTANCE ADVICE', 'STATEMENT', 'RECEIPT', 'QUOTATION'];
 /** Corrects what can be nothing else: "Invoice TotalUSD 45.00", where a space is lost, and "Invoice 1D:". */
 const mend = (text: string): string => text
+  .replace(/\{/g, '(').replace(/\}/g, ')')
+  // "usD 77.76": small and large forms of these letters look the same. "Bob 77.76" is a name.
+  .replace(/(?<![\p{L}\p{N}])(?:[ckopsuvwxz]{1,2}[A-Z]{1,2}|[A-Z][ckopsuvwxz][A-Z])(?=\s?\d[\d.,' ]*[.,]\d\d(?!\d))/gu, code => CURRENCIES.has(code.toUpperCase()) ? code.toUpperCase() : code)
+  // "VAT included'in total": a spot between two words. "O'Brien" and "children's" stay.
+  .replace(/(?<=\p{Ll}{4})['’‘`](?=\p{Ll}{2,}(?!\p{L}))/gu, ' ')
+  // "Balance brought forward65.99"
+  .replace(/(?<=\p{Ll}{4})(?=\d{1,3}(?:[.,]\d{3})*[.,]\d{2}$)/u, ' ')
+  // The apostrophe of "10’389.37" as a degree sign.
+  .replace(/(?<=\d)[°º](?=\d{3}(?:[.,'’°º]|$))/gu, '’')
   .replace(/(\p{Ll})([A-Z]{3})(?=\s*\d)/gu, (found, last: string, code: string) => CURRENCIES.has(code) ? `${last} ${code}` : found)
-  .replace(/(^|\p{L}\s)1D(?=\s*[:#])/gu, '$1ID')
+  .replace(/(?<=\b(?:VAT|GST|HST|PST|QST|TAX|DUE|TOTAL))([A-Z]{3})(?=\s*\d)/g, (found, code: string) => CURRENCIES.has(code) ? ` ${code}` : found)
+  .replace(/(^|\p{L}\s)1D(?=\s*[:#])/gu, '$1ID').replace(/^P[Il|1]O(?=\s?(?:No|Num|Ref|#))/u, 'P/O').replace(/^F\.\s?0\.\s?B\.?$/, 'F.O.B.')
+  .replace(/(?<=(?:^|\s)(?:Number|Date|Total|Amount|Invoice|Subtotal))(?=\d)/giu, ' ')
   // Large digits stand far from each other too: "€3 ,459 .38".
   .replace(/(?<=(?:^|[^\d.,])\d{1,3})\s(?=[.,]\d{3}(?!\d))/gu, '').replace(/(?<=[.,]\d{3})\s(?=[.,]\d{2}(?!\d))/gu, '')
   // Large letters far from each other: "C R E D IT N OTE", "I NVO I CE" and "NVO C E".
@@ -178,6 +207,9 @@ function isFuller(words: Word[], old: Word[]): boolean {
   return old.every(({ text }) => now.has(plain(text)) || DIRT.test(text)) && words.some(({ text, confidence }) => (confidence ?? 0) >= SURE && plain(text).length > 2 && !before.has(plain(text)));
 }
 
+/** A clear word without a digit, which can be the label of a value. */
+const isLabelWord = ({ text, confidence }: Word): boolean => /\p{L}{3}/u.test(text) && !/\d/.test(text) && (confidence ?? 0) >= 60;
+
 /**
  * Puts the words of single parts of the page in the place of the first reading. A part changes if the new reading has more words that
  * the model also read. With the same number of them it changes too, but not if OCR is less sure of it: OCR can be sure of "PO Numb umber".
@@ -194,6 +226,15 @@ export function withParts(first: { words: Word[] }[], parts: AloneReading[], wan
     for (const line of base) line.words = line.words.filter(word => !covers(part, word));
     base.push({ words: part.words });
   }
+  // A small label at the edge of a box is often not in the second reading: "SALESMAN" above "27". Dirt, and a word that OCR is not sure of, do not take its place.
+  const all = base.flatMap(line => line.words), out = new Set<Word>(), lost = order.flatMap(line => line.words).filter(isLabelWord).filter(word => {
+    const under = all.filter(other => other.x0 < word.x1 && other.x1 > word.x0 && other.y0 < word.y1 && other.y1 > word.y0);
+    if (under.some(other => wanted(other) || (plain(other.text).length > 1 && (other.confidence ?? 0) > word.confidence! - 40))) return false;
+    for (const other of under) out.add(other);
+    return true;
+  });
+  for (const line of base) line.words = line.words.filter(word => !out.has(word));
+  base.push({ words: lost });
   const rows = rowsOf(base, old.slope).rows, height = heightOf(rows.flat());
   const level = (row: Row): number => row.reduce((sum, word) => sum + levelOf(word, old.slope), 0) / row.length;
   const levels = old.rows.map(level);

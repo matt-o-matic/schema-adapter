@@ -16,7 +16,8 @@ import { isPlace } from './parties.js';
 import { withChargeRows } from './repair.js';
 import { lookAgain, useUsualSpelling, type Reading } from './second-look.js';
 import { clearTerms, dateOrders } from './settle.js';
-import { areScansOfOne, pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
+import { hasOtherDigit } from './lookalike.js';
+import { areScansOfOne, withNumber, pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
 import { asPrinted, tidyLines, withoutContacts, withPrintedNames } from './tidy.js';
 import { enlarged } from './transcript.js';
 import { NO_LINE, checkRecord, type Assume, type CheckedRecord, type Cited, type CitedRow, type RawRecord, type RecordReview, type TotalResult, type ValueSource } from './verify.js';
@@ -193,6 +194,11 @@ function isInvoice(schema: TableSchema, { raw, lines }: Reading): boolean {
 function dropCopies(records: FoundRecord[], found: (Reading | null)[]): Map<number, number> {
   const values = ({ raw }: Reading): string => JSON.stringify([Object.entries(raw.fields).map(([name, items]) => [name, items.map(item => item.value)]), Object.entries(raw.children).map(([name, rows]) => [name, rows.map(row => row.cells)])]).replace(/\s+/g, '');
   const printed = ({ segments }: FoundRecord): Line[] => asPrinted(tidyLines(segments.flatMap(({ lines }) => lines)));
+  /** A second look and the other numbers of the vendor can prove that the number of one copy has a misread digit. */
+  const corrected = (record: FoundRecord, { number }: Reading): Line[] => {
+    const lines = printed(record), misread = number ? [...new Set(lines.flatMap(({ text }) => text.split(/\s+/)).filter(word => hasOtherDigit(number, word)))] : [];
+    return misread.length === 1 ? withNumber(lines, misread[0]!, number!) : lines;
+  };
   const wordsIn = ({ raw }: Reading): string[] => [...Object.values(raw.fields).flat().map(({ value }) => value), ...Object.values(raw.children).flat().flatMap(({ cells }) => Object.values(cells))].filter((value): value is string => Boolean(value));
   // The model can return a sentence as the payment terms of one copy only. The checks drop it, so the checked values are the same.
   const same = (a: Reading, b: Reading): boolean => values(a) === values(b) || (![a, b].some(({ checked }) => checked.review.length) && JSON.stringify(a.checked.data) === JSON.stringify(b.checked.data));
@@ -201,7 +207,7 @@ function dropCopies(records: FoundRecord[], found: (Reading | null)[]): Map<numb
     const own = found[index];
     const wanted = own && record.number && !own.checked.review.length ? wordsIn(own) : null;
     const other = record.copyOf ? records.indexOf(record.copyOf)
-      : wanted ? records.findIndex((item, at) => at < index && item.number === record.number && !copies.has(at) && found[at] && !found[at]!.checked.review.length && areScansOfOne(printed(item), printed(record), wanted)) : -1;
+      : wanted ? records.findIndex((item, at) => at < index && item.number === record.number && !copies.has(at) && found[at] && !found[at]!.checked.review.length && areScansOfOne(corrected(item, found[at]!), corrected(record, own!), wanted)) : -1;
     if (other < 0 || copies.has(other) || !found[index] || !found[other] || !same(found[index]!, found[other]!)) return;
     copies.set(index, records[other]!.segments[0]!.page);
     found[index] = null;
@@ -211,6 +217,12 @@ function dropCopies(records: FoundRecord[], found: (Reading | null)[]): Map<numb
     if (record.number === records[index]!.number && !others.length) record.flags = record.flags.filter(flag => flag.reason !== 'same-number');
   }
   return copies;
+}
+
+/** OCR reads "PAGE 1" as "PAGE 2". If the items of the only page add up to its subtotal or its total, no page with items is missing. */
+function isOnlyPage({ segments }: FoundRecord, { checked }: Reading): boolean {
+  const [page, more] = segments;
+  return !more && page!.image && page!.role === 'start' && page!.position?.of === null && checked.checks.some(({ ok, sum }) => ok && sum.some(name => name.includes('.')));
 }
 
 /** A second look can correct the number of a document. It can then be the number of another document in the file. */
@@ -348,7 +360,7 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
   sameNumbers(schema, split.records, found);
   const results = found.map((item, index): ExtractedRecord | null => {
     if (!item) return null;
-    const review = [...split.records[index]!.flags, ...item.checked.review];
+    const review = [...(isOnlyPage(split.records[index]!, item) ? split.records[index]!.flags.filter(flag => flag.reason !== 'page-missing') : split.records[index]!.flags), ...item.checked.review];
     return { pages: item.numbers, ...item.checked, review, ready: !review.length };
   });
 

@@ -3,7 +3,7 @@
 // document, the form of the number, or the same value in another place. All labels and columns are checked after that.
 import { amountsIn, conceptOf, datesIn, labelIn, plainNumber } from './labels.js';
 import type { Header } from './labels.js';
-import { distance, hasExtraLetter, isDateWithoutSlashes, looksSame, once, withLetters } from './lookalike.js';
+import { distance, hasExtraLetter, hasThinSlash, isDateWithoutSlashes, looksSame, once, shape, withLetters, fitsSeries } from './lookalike.js';
 import { normalizeName } from '../names.js';
 import { tableHeader } from './table-header.js';
 import type { ChildSchema, SchemaColumn, TableSchema } from '../types.js';
@@ -20,6 +20,8 @@ export interface Known {
   numbers: ReadonlyMap<string, string>;
   /** The forms of the numbers of this vendor on other documents, such as "I999999". */
   forms: ReadonlySet<string>;
+  /** The numbers on the other documents of this vendor. */
+  series?: readonly string[];
 }
 
 const isNumeric = (column: SchemaColumn): boolean => column.type === 'number' || column.type === 'integer';
@@ -40,6 +42,8 @@ const hasLetterTooMany = (wanted: string, ocr: string): boolean => {
   return /\p{L}/u.test(ocr[at]!) && /\d/.test(`${ocr[at - 1] ?? ''}${ocr[at + 1] ?? ''}`) && ocr.slice(at + 1) === wanted.slice(at);
 };
 const digitsOf = (text: string): string => text.replace(/\D/g, '');
+/** An amount without spaces, and with one form of the apostrophe. */
+const plainMarks = (number: string): string => number.replace(/\s/g, '').replace(/[’‘`´]/g, "'");
 /** The letters and digits of a text. */
 const signs = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
@@ -54,8 +58,10 @@ function sameDigits(model: string, ocr: string): boolean {
   const decimals = (text: string): number => /[^\d](\d+)\D*$/.exec(text)?.[1]!.length ?? 0;
   return digitsOf(model).length >= 3 && digitsOf(model) === digitsOf(ocr) && decimals(model) === decimals(ocr) && /^\W*\d(?:\W?\d)*\W*$/.test(ocr) && isSigned(model) === isSigned(ocr);
 }
+/** "27.57497" for "27.574,97": one of the two marks is lost, and the other one has its place. */
+const hasOneMark = (model: string, ocr: string): boolean => { const [, front, rest] = /^\D{0,4}(\d{1,3})[.,](\d{5})\W?$/.exec(ocr) ?? [], [, own, more, end] = /(\d{1,3})[.,'’ ](\d{3})[.,](\d\d)\W*$/.exec(model) ?? []; return front !== undefined && front === own && rest === `${more}${end}`; };
 /** True for "131850" as the reading of "1,318.50": OCR lost the point and the comma, and all digits agree. */
-const isWithoutPoint = (model: string, ocr: string): boolean => /^\D{0,4}\d{3,9}\W?$/.test(ocr) && !/\p{L}/u.test(ocr) && /\d[.,]\d\d\W*$/.test(model) && digitsOf(model) === digitsOf(ocr) && isSigned(model) === isSigned(ocr);
+const isWithoutPoint = (model: string, ocr: string): boolean => (/^\D{0,4}\d{3,9}\W?$/.test(ocr) || hasOneMark(model, ocr)) && !/\p{L}/u.test(ocr) && /\d[.,]\d\d\W*$/.test(model) && digitsOf(model) === digitsOf(ocr) && isSigned(model) === isSigned(ocr);
 /** The number of digits that can differ if arithmetic proves the number. OCR loses and adds digits where dirt touches them. */
 const closeTo = (wanted: string, text: string): number => { const far = distance(digitsOf(wanted), digitsOf(text)); return digitsOf(text) && far <= Math.max(1, Math.ceil(digitsOf(wanted).length / 2)) ? far : Infinity; };
 
@@ -99,19 +105,30 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     const segments = line.segments.map((item, at): Segment => at === segment ? { ...item, text: `${item.text.slice(0, start)}${text}${item.text.slice(end)}` } : item);
     out[index] = { ...line, segments, text: segments.map(item => item.text).join('  ') };
   };
+  /** The word with the brackets of its cell: "2371.59)" of "(CHF 2371.59)" is "(2371.59)". */
+  const inBrackets = (index: number, { segment, text }: Token): string => /^\s*\(.*\)\s*$/.test(out[index]!.segments[segment]!.text) && /\d/.test(text) ? `(${text.replace(/[()]/g, '')})` : text;
+  /** Puts an amount in the place of a word. The currency beside the word stays: "EUR 30.321.93" becomes "EUR 30.321,93". */
+  const put = (index: number, { segment, start, end, text: word }: Token, text: string): void => {
+    const cell = out[index]!.segments[segment]!.text, beside = `${cell.slice(0, start)} ${cell.slice(end)}`, [amount] = amountsIn(text);
+    const isNamed = amount?.symbol && !/[\p{L}\p{Sc}]/u.test(word) && beside.toUpperCase().includes(amount.symbol.toUpperCase());
+    change(index, segment, start, end, isNamed ? `${amount.negative && !/[-−–(]/.test(beside) ? '-' : ''}${amount.number}${beside.includes('(') && word.endsWith(')') ? ')' : ''}` : text);
+  };
   /** Each word that has a digit, and each cell of one word or of digits only, such as "124 44". */
   const tokens = (index: number): Token[] => out[index]!.segments.flatMap(({ text }, segment) => [
     ...[...text.matchAll(/\S+/g)].filter(([word]) => /\d/.test(word) || word === text.trim()).map(match => ({ segment, start: match.index, end: match.index + match[0].length, text: match[0] })),
+    // "i i" for "1"
+    ...(/^\s*\D\s\D\s*$/.test(text) ? [{ segment, start: 0, end: text.length, text }] : []),
     ...(/^\W*\d[^\p{L}]*\s[^\p{L}]*\d\W*$/u.test(text) ? [{ segment, start: 0, end: text.length, text }] : [])
   ]);
   /** Of two forms with the same digits, the one with the separators of this document is right. Returns true if it is the form of OCR. */
   const printedForm = (model: string, ocr: string): boolean => number(ocr) !== null && amountsIn(ocr)[0]!.number.replace(/\d/g, '') !== amountsIn(model)[0]?.number.replace(/\d/g, '')
     && usualMark([], ocr) === mark && usualMark([], model) !== mark;
   /** True if the line has the amount with the same separators. A narrow space can be missing. */
-  const holds = (index: number, value: string): boolean => {
+  const holds = (index: number, value: string, isOwn: (segment: number) => boolean = () => true): boolean => {
     const [wanted] = amountsIn(value);
-    return Boolean(wanted) && out[index]!.segments.some(({ text }) => amountsIn(text).some(item => item.negative === wanted!.negative && item.number.replace(/\s/g, '') === wanted!.number.replace(/\s/g, '')));
+    return Boolean(wanted) && out[index]!.segments.some(({ text }, segment) => isOwn(segment) && amountsIn(text).some(item => item.negative === wanted!.negative && plainMarks(item.number) === plainMarks(wanted!.number)));
   };
+  withSigns();
   const fieldOf = (name: string): string | null => { const values = [...new Set((raw.fields[name] ?? []).map(item => item.value).filter((value): value is string => Boolean(value?.trim())).map(squash))]; return values.length === 1 ? values[0]! : null; };
 
   // --- The rows of the line items. ---
@@ -124,6 +141,43 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
       from = index + 1;
       rowIndexes.add(index);
       repairRow(child, row, index);
+    }
+  }
+
+  /**
+   * OCR does not know each currency sign: it reads "₹428.68" as "3428.68", and "₹14,151.84" as "vl4,151.84". If the model reads one sign in
+   * front of the amounts, and two or more of them stand in the lines with one other sign there, each of these signs is the currency.
+   */
+  function withSigns(): void {
+    const digits = (text: string): string => shape(text).replace(/[^\p{L}\p{N}]/gu, ''), amounts = new Map<string, string>(), found = new Set<string>();
+    const values = [...schema.columns.filter(isNumeric).flatMap(({ name }) => (raw.fields[name] ?? []).map(({ value }) => value)), ...(schema.children ?? []).flatMap(child => (raw.children[child.name] ?? []).flatMap(({ cells }) => child.columns.filter(isNumeric).map(({ name }) => cells[name] ?? null)))];
+    for (const value of values) {
+      const [, sign, rest] = /^[-−–(]?\s*(\p{Sc})\s?(\d[\d.,'’ ]*[.,]\d{2})(?:\)|\s?[-−–])?$/u.exec(value?.trim() ?? '') ?? [];
+      if (sign) { found.add(sign); amounts.set(digits(rest!), rest!); }
+    }
+    if (found.size !== 1) return;
+    const [sign] = found, places: { index: number; segment: number; start: number; end: number; text: string }[] = [];
+    let plain = 0;
+    lines.forEach((line, index) => { if (line.fromImage) line.segments.forEach(({ text }, segment) => { for (const match of text.matchAll(/((?:^|(?<=\s))[:;]?[-−–(]?)(\S+?)(\)|-)?(?=\s|$)/gu)) {
+      const [, front, word, end = ''] = match, isOpen = sign === '₹' && /^[[({|]/.test(word!) && !end, rest = amounts.get(digits(word!.slice(1))) ?? (isOpen ? amounts.get(digits(word!.slice(2))) : undefined);
+      // OCR knows "$", "€" and "£", so they are what the page shows.
+      if (word!.includes(sign!) || word!.length < 4 || /^[$€£]/.test(word!)) continue;
+      if (amounts.has(digits(word!)) && /^[\p{L}\p{N}]/u.test(word!)) plain += 1; else if (rest) places.push({ index, segment, start: match.index, end: match.index + match[0].length, text: `${sign === '₹' && !end ? front!.replace('(', '') : front}${sign}${rest}${end}` });
+    } }); });
+    // OCR does not know "₹" at all. A document can have it only once: "₹20,923.68", with the same amount without the sign in another place.
+    // "¥" is a sign of its own, so one place at least has another reading.
+    const isUnknown = places.some(({ index, segment, start, text }) => !lines[index]!.segments[segment]!.text.slice(start, start + text.length).includes('¥'));
+    if (isUnknown && (sign === '₹' || (places.length > plain && new Set(places.map(({ text }) => text)).size > 1))) {
+      // "02,106.52" and "-X0.01" beside "₹11,702.90", which OCR read as "011,702.90", and "3462.22" in a document that writes "3,462.22".
+      if (sign === '₹') {
+        const seen = new Set(places.map(({ index, segment, start }) => /[^\s:;(-]/.exec(lines[index]!.segments[segment]!.text.slice(start))?.[0])), isGrouped = [...amounts.values()].some(text => /\d,\d{3}\.\d/.test(text));
+        lines.forEach((line, index) => { if (line.fromImage) line.segments.forEach(({ text }, segment) => {
+          const found = /(?<=^|\s)(-?\(?)([oO0](?=[l1-9])|[^\p{N}\p{Sc}\s.,()-])([l1-9][\dl]{0,2}(?:,[\dl]{2,3})*\.\d{2}|0\.\d{2})(?=\)?\s*$)/u.exec(text) ?? (isGrouped ? /(?<=^|\s)(-?\(?)(\d)([1-9]\d\d\.\d{2})(?=\)?\s*$)/.exec(text) : null) ?? (line.segments.some(cell => labelIn(cell.text, 'money')?.concept === 'rounding') ? /(?<=^|\s)(-?\(?)(\d)(0\.\d{2})(?=\)?\s*$)/.exec(text) : null);
+          if (!found || (/\d/.test(found[2]!) && found[2] !== '0' && !seen.has(found[2])) || places.some(place => place.index === index && place.segment === segment) || (found.index > 0 && !labelIn(text.slice(0, found.index), 'money'))) return;
+          places.push({ index, segment, start: found.index, end: found.index + found[0].length, text: `${found[1]}${sign}${found[3]!.replace(/l/g, '1')}` });
+        }); });
+      }
+      for (const { index, segment, start, end, text } of places.reverse()) change(index, segment, start, end, text);
     }
   }
 
@@ -159,7 +213,9 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     });
     let cells = read();
     const by = (concept: string) => cells.find(cell => cell.concept === concept);
-    const multiplies = (): boolean => { const [quantity, price, amount] = [by('quantity'), by('price'), by('amount')]; return Boolean(quantity && price && amount && quantity.value !== 0 && price.value !== 0 && near(quantity.value * price.value, amount.value)); };
+    // "1 x 281.86 less 5% is 267.77": the discount stands in the row.
+    const rates = out[index]!.segments.flatMap(({ text }) => [...text.matchAll(/(?<![\d.,])(\d{1,2}(?:[.,]\d{1,2})?)\s?%/g)].map(match => Number(match[1]!.replace(',', '.')) / 100));
+    const multiplies = (read?: { concept: string | null; value: number }): boolean => { const [quantity, price, amount] = ['quantity', 'price', 'amount'].map(concept => concept === read?.concept ? read : by(concept)); return Boolean(quantity && price && amount && quantity.value !== 0 && price.value !== 0 && [0, ...rates].some(rate => near(quantity.value * price.value * (1 - rate), amount.value))); };
     // The model can copy a spot in front of a count: ".1" for "1".
     const spot = child.columns.find(column => isNumeric(column) && /^\s*[.,]\s?\d+\s*$/.test(row.cells[column.name] ?? ''))?.name;
     if (spot && !multiplies()) {
@@ -189,19 +245,26 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     // The "5" of "Welding rod, 5 lb" belongs to the name.
     const named = new Set(child.columns.filter(item => !isNumeric(item)).flatMap(column => (row.cells[column.name] ?? '').toLowerCase().split(/\s+/)));
     for (const cell of missing) {
-      const free = tokens(index).filter(token => (!named.has(token.text.toLowerCase()) || token.text === out[index]!.segments[token.segment]!.text.trim()) && !cells.some(other => other !== cell && amountsIn(token.text)[0]?.number === amountsIn(other.text)[0]?.number));
-      const same = free.filter(token => sameDigits(cell.text, token.text) || (withCents && cell.concept !== 'quantity' && token.text === out[index]!.segments[token.segment]!.text.trim() && isWithoutPoint(cell.text, token.text)));
+      const words = tokens(index), numberOf = ({ text }: { text: string }): string | undefined => amountsIn(text)[0]?.number;
+      // "-1 | $949.32 | $949.32": the price and the amount are the same number, and the last one is the amount.
+      const isSecond = (token: Token): boolean => cell.concept === 'amount' && words.findLast(other => numberOf(other) === numberOf(token)) === token && words.filter(other => numberOf(other) === numberOf(token)).length > cells.filter(other => other !== cell && numberOf(other) === numberOf(token)).length;
+      const free = words.filter(token => (!named.has(token.text.toLowerCase()) || token.text === out[index]!.segments[token.segment]!.text.trim()) && (!cells.some(other => other !== cell && numberOf(token) === numberOf(other)) || isSecond(token)));
+      const same = free.filter(token => sameDigits(cell.text, inBrackets(index, token)) || (withCents && cell.concept !== 'quantity' && token.text === out[index]!.segments[token.segment]!.text.trim() && isWithoutPoint(cell.text, token.text)));
       const place = (cell.concept === 'amount' ? same.at(-1) : same[0]) ?? (proven ? misreadCell(cell.text, free, cell.concept, index) : undefined);
       if (!place) continue;
-      if (same.includes(place) && printedForm(cell.text, place.text)) { row.cells[cell.name] = place.text; changed = true; } else change(index, place.segment, place.start, place.end, cell.text);
+      // 0.25 times 900.95 and 0.25 times 900.96 are both 225.24, so such a row does not prove that OCR misread the price.
+      const seen = same.includes(place) ? null : number(place.text);
+      if (seen !== null && seen !== cell.value && multiplies({ concept: cell.concept, value: seen })) continue;
+      if (same.includes(place) && printedForm(cell.text, place.text)) { row.cells[cell.name] = place.text; changed = true; } else put(index, place, cell.text);
     }
   }
 
   /** The word that stands where the missing number must be. */
   function misreadCell(wanted: string, free: Token[], concept: string | null, index: number): Token | undefined {
-    const close = nearest(wanted, free);
+    const close = nearest(wanted, free), counts = lines.slice(Math.max(0, index - 60), index).map(tableHeader).findLast(Boolean)?.find(cell => cell.concept === 'quantity');
     // An amount with a minus is a return or a credit, and the model can leave the minus out. The sums do not show it if they have the same error.
-    if (close && concept === 'amount' && isSigned(close.text) !== isSigned(wanted)) return undefined;
+    // Beside a quantity with a minus, such as "-10 hrs", the amount has one too.
+    if (close && concept === 'amount' && isSigned(close.text) !== isSigned(wanted) && !(isSigned(wanted) && digitsOf(close.text) === digitsOf(wanted) && out[index]!.segments.some(({ text, x0, x1 }) => /^\s*[-−–]\s?\d+(?:[.,]\d+)?(?:\s*\p{L}{1,6}\.?)?\s*[-.]?\s*$/u.test(text) && (counts ? counts.x0 < x1 + 12 && counts.x1 > x0 - 12 : !/\d[.,]\d\d\W*$/.test(text))))) return undefined;
     if (close) return close;
     // A quantity of one digit is often read as a letter or a sign, and dirt can make a word of a price.
     if (concept !== 'quantity' && concept !== 'price') return undefined;
@@ -249,13 +312,15 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
 
   /** The same for a name in a narrow column, which goes on below: "Letter paper, 20" above "Ib, case". Each line gets its own words. */
   function repairWrapped(wanted: string, index: number): void {
-    for (const [segment, { text, x0 }] of out[index]!.segments.entries()) {
+    for (const [segment, { text, x0, x1 }] of out[index]!.segments.entries()) {
+      // The second line of a name can stand a little to the right.
+      const indent = Math.max(15, 2.5 * (x1 - x0) / Math.max(1, text.length));
       const cells = [{ index, segment, text }];
       const beside = out[index]!.segments[segment + 1];
       for (let at = index; at < out.length && at <= index + 3 && out[at]!.page === out[index]!.page; at++) {
         // A wide space can cut a name in two cells: "Letter paper, | 20 Ib".
         const apart = at === index && beside !== undefined && similarPart(wanted, `${text} ${beside.text}`) !== null;
-        const below = at === index ? apart ? segment + 1 : -1 : out[at]!.segments.findIndex(item => Math.abs(item.x0 - x0) < 15);
+        const below = at === index ? apart ? segment + 1 : -1 : out[at]!.segments.findIndex(item => Math.abs(item.x0 - x0) < indent);
         if (at === index && !apart) continue;
         if (below < 0) break;
         cells.push({ index: at, segment: below, text: out[at]!.segments[below]!.text });
@@ -299,7 +364,17 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     return similar.size === 1 ? [...similar.values()][0]! : null;
   }
 
-  const labeled = (concept: string, kind: 'money' | 'date' | 'code'): number[] => out.flatMap((line, index) => !cellLines.has(index) && line.segments.some(({ text }) => { const label = labelIn(text, kind)?.concept; return label === concept || (concept === 'total' && (label === 'due' || label === 'balance')) || (concept === 'due' && label === 'total'); }) ? [index] : []);
+  const hasAmount = (line: Line | undefined): boolean => Boolean(line?.segments.some(({ text }) => amountsIn(text).some(({ money }) => money)));
+  /** The lines with this label. In a row of boxes the amounts stand on the line below. */
+  const isLabelOf = (text: string, concept: string, kind: 'money' | 'date' | 'code'): boolean => { const label = labelIn(text, kind)?.concept; return label === concept || (concept === 'subtotal' && label === 'part') || (concept === 'tax' && label === 'tax-included') || (concept === 'total' && (label === 'due' || label === 'balance')) || (concept === 'due' && label === 'total'); };
+  const labeled = (concept: string, kind: 'money' | 'date' | 'code'): number[] => out.flatMap((line, index) => !cellLines.has(index) && line.segments.some(({ text }) => isLabelOf(text, concept, kind)) ? kind === 'money' && line.segments.length > 1 && !hasAmount(line) && !tableHeader(line) && !cellLines.has(index + 1) && out[index + 1]?.page === line.page && !out[index + 1]!.segments.some(({ text }) => labelIn(text, 'money')) ? [index, index + 1] : [index] : []);
+  /** True for a cell that can have the amount of this label. In a row of boxes it is the cell below the label. */
+  const isInBox = (concept: string, index: number): ((segment: number) => boolean) => {
+    const line = out[index]!, above = out[index - 1];
+    if (!above || line.segments.some(({ text }) => labelIn(text, 'money'))) return () => true;
+    const names = above.segments.filter(({ text }) => isLabelOf(text, concept, 'money')), below = line.segments.map(({ x0, x1 }) => names.some(name => name.x0 < x1 && name.x1 > x0));
+    return below.includes(true) ? segment => below[segment]! : () => true;
+  };
 
   const sums = schema.columns.filter(isNumeric).flatMap(column => {
     const concept = conceptOf([column.name, ...(column.aliases ?? [])], 'money');
@@ -325,6 +400,16 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
   }
   const itemsProve = (item: { concept: string; value: number }): boolean => item.concept === 'subtotal' && itemSum !== null && near(itemSum, item.value) && (items?.length ?? 0) > 0;
   for (const item of sums.filter(entry => entry.printed && itemsProve(entry))) repairLabel(item);
+  /** "$2,847.25" as the total of a credit note with items of "$629.80-": OCR lost the minus. */
+  const lostMinus = ({ text: wanted, concept }: { text: string; concept?: string }, ocr: string): boolean => itemSum !== null && itemSum < 0 && ['total', 'subtotal', 'due', 'tax'].includes(concept ?? '') && isSigned(wanted) && !isSigned(ocr) && sameDigits(wanted.replace(/[-−–()]/g, ''), ocr);
+  /** OCR read the marks of this amount wrong or not at all, and all digits agree. */
+  const isSameAmount = (item: { text: string; concept?: string }, token: Token & { index: number }): boolean => { const text = inBrackets(token.index, token).replace(/^[^\d(-]+/, ''); return sameDigits(item.text, text) || lostMinus(item, text) || (withCents && out[token.index]!.segments[token.segment]!.text.replace(token.text, '').replace(/^\W*(?:[A-Z]{3})?\W*$/, '') === '' && isWithoutPoint(item.text, text)); };
+  // "Taxable amount | 27.57497" and "Amount due | 27.574,97": the same amount is printed well beside another label.
+  for (const item of sums.filter(entry => entry.printed)) {
+    const own = labeled(item.concept, 'money');
+    if (own.some(index => holds(index, item.text, isInBox(item.concept, index)))) continue;
+    for (const index of own) { const isOwn = isInBox(item.concept, index), same = tokens(index).find(token => /\d/.test(token.text) && isOwn(token.segment) && isSameAmount(item, { ...token, index })); if (same) { put(index, same, item.text); break; } }
+  }
   for (const item of sums.filter(entry => !entry.printed)) {
     // The sum must hold, and OCR must agree with every other amount in it.
     const [subtotal, total] = [part('subtotal'), part('total')];
@@ -333,17 +418,30 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     const others = [...parts, ...(all ? [all] : []), ...(total ? [total] : [])].filter(entry => entry !== item);
     const adds = Boolean(all && total && others.every(entry => entry.printed) && near(all.value + parts.reduce((sum, entry) => sum + PARTS[entry.concept]! * Math.abs(entry.value), 0), total.value) && others.length >= 2);
     const sumsUp = item.concept === 'subtotal' && itemSum !== null && near(itemSum, item.value) && (items?.length ?? 0) > 1;
+    // "VAT 8.1% 1,215.00" and "VAT 7% 1,050.00" for a tax of 2,265.00: the two amounts are right, and none of them is a misread sum.
+    const several = item.concept === 'tax' ? labeled('tax', 'money').flatMap(index => out[index]!.segments.flatMap(({ text }) => amountsIn(text).filter(({ money }) => money).map(found => number(found.text)))).filter(value => value !== null) : [];
+    const isSum = several.length > 1 && near(Math.abs(several.reduce((sum, value) => sum + value, 0)), Math.abs(item.value));
     for (const index of labeled(item.concept, 'money')) {
-      const places = tokens(index).filter(token => /\d/.test(token.text));
+      const isOwn = isInBox(item.concept, index), places = tokens(index).filter(token => /\d/.test(token.text) && isOwn(token.segment));
       // "Subtotal - 45.00" with a spot in front of an amount that is not negative.
       const signed = !adds && !sumsUp ? undefined : out[index]!.segments.flatMap(({ text }, segment) => amountsIn(text).map(({ start, end, text }) => ({ segment, start, end, text }))).find(token => item.value > 0 && /^[-−–]\s/.test(token.text) && digitsOf(token.text) === digitsOf(item.text));
       if (signed) { change(index, signed.segment, signed.start, signed.end, item.text); break; }
-      const same = places.find(token => sameDigits(item.text, token.text.replace(/^[^\d(-]+/, '')));
+      const same = places.find(token => isSameAmount(item, { ...token, index }));
       if (same && printedForm(item.text, same.text)) { raw.fields[item.name] = raw.fields[item.name]!.map(entry => entry.value === null ? entry : { ...entry, value: same.text }); changed = true; break; }
-      if (same) { change(index, same.segment, same.start, same.end, item.text); break; }
-      if (!adds && !sumsUp) continue;
+      if (same) { put(index, same, item.text); break; }
+      // "Total including taxi7,068.25" is "tax 17,068.25": OCR lost the space, and the first digit looks like a letter.
+      const plainText = item.text.replace(/^[^\d]+/, ''), joined = item.value > 0 && plainText.length > 4 ? places.find(({ text }) => /\p{L}{3}$/u.test(text.slice(0, -plainText.length)) && looksSame(plainText, text.slice(-plainText.length))) : undefined;
+      if (joined) {
+        // "Total new chargesi12,511.66": the letter is a spot if the label is only known without it and the items give this amount.
+        const cut = joined.end - plainText.length, front = out[index]!.segments[joined.segment]!.text.slice(0, cut), isSpot = /[iIl|]$/.test(front) && (adds || (itemSum !== null && near(itemSum, item.value))) && labelIn(front, 'money')?.end !== front.length && labelIn(front.slice(0, -1), 'money')?.end === front.length - 1;
+        change(index, joined.segment, cut - (isSpot ? 1 : 0), joined.end, ` ${item.text}`);
+        break;
+      }
+      // "Taxable amount 30.00" can differ from the sum of the items, 35.00, so no digit of it changes.
+      const isPart = item.concept === 'subtotal' && [index, index - 1].some(at => out[at]?.segments.some(({ text }) => labelIn(text, 'money')?.concept === 'part'));
+      if ((!adds && !sumsUp) || isSum || isPart) continue;
       const place = nearest(item.text, places);
-      if (place) { change(index, place.segment, place.start, place.end, item.text); break; }
+      if (place) { put(index, place, item.text); break; }
     }
   }
 
@@ -377,8 +475,8 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
       // The other numbers of the vendor have a letter here, and the model read a letter here once: "J0016219" and then "10016219".
       const lettered = own ? [...known.forms].map(form => known.forms.has(formOf(text!)) ? null : withLetters(wanted, form)).find(number => number && [...known.numbers.keys()].some(said => said.length === number.length
         && [...number].every((sign, at) => sign === said[at] || (sign !== wanted[at] && /\p{L}/u.test(said[at]!))))) : undefined;
-      // OCR and the first answer of the model read the same number, and the second answer differs in a sign or two.
-      const other = lettered ? lettered : !own || printed ? undefined : [...known.numbers].find(([number]) => distance(number, wanted, 2) <= 2 && out.some(line => codeWords(line).some(word => looksSame(number, compact(word)))))?.[1];
+      // OCR and the first answer of the model read the same number, and the second answer differs in a sign or two. A slash is easy to take for a letter, but not a letter for a slash.
+      const other = lettered ? lettered : !own || printed ? undefined : [...known.numbers].find(([number]) => distance(number, wanted, 2) <= 2 && !hasThinSlash(wanted, number) && !fitsSeries(wanted, number, known.series ?? []) && out.some(line => codeWords(line).some(word => looksSame(number, compact(word)))))?.[1];
       if (other) { text = other; raw.fields[column.name] = raw.fields[column.name]!.map(item => item.value === null ? item : { ...item, value: other }); changed = true; }
       if (!/\d/.test(text)) continue;
       // Two calls of the model read the same number, and a letter in it stands where letters are.
@@ -406,6 +504,9 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     // A name that OCR read correctly on another document of the file, or that stands in another place of this one.
     if (!conceptOf(names, 'party')) continue;
     if (!known.names.has(text.toLowerCase())) { const name = printedName(text); if (name) { raw.fields[column.name] = raw.fields[column.name]!.map(item => item.value === null ? item : { ...item, value: name }); changed = true; } continue; }
+    // "Vega Freight" above "Ltd" is the complete name in two lines, and the first line stays as it is.
+    const goal = signs(text), wrapped = out.some((line, index) => out[index + 1]?.page === line.page && line.segments.some(({ text: front, x0 }) => goal.startsWith(signs(front) || ' ') && out[index + 1]!.segments.some(({ text: rest, x0: left }) => Math.abs(left - x0) < 15 && signs(rest) !== '' && signs(front) + signs(rest) === goal)));
+    if (wrapped) continue;
     for (const index of out.keys()) if (index < 12 || index > out.length - 6) repairText(text, [index]);
   }
   const complete = withChargeRows(schema, raw, out);
@@ -494,6 +595,12 @@ function trimmed(schema: TableSchema, raw: RawRecord): RawRecord {
   };
 }
 
+/** "2-112in" for "2-1/2 in": OCR reads the slash of a fraction as a thin sign, and all other signs are the same. */
+function hasSlashes(wanted: string, ocr: string): boolean {
+  const [a, b] = [wanted, ocr].map(text => text.replace(/\s+/g, '').toLowerCase()) as [string, string];
+  return a.length === b.length && /\d\/\d/.test(a) && [...a].every((sign, at) => sign === b[at] || (sign === '/' && /[1l|i7]/.test(b[at]!) && /\d/.test(a[at - 1] ?? '') && /\d/.test(a[at + 1] ?? '')));
+}
+
 /** The part of a printed text that is the wanted text with a few misread letters. All digits must be the same. */
 export function similarPart(wanted: string, text: string): { start: number; end: number } | null {
   const have = [...text.matchAll(/\S+/g)];
@@ -505,10 +612,11 @@ export function similarPart(wanted: string, text: string): { start: number; end:
     const [start, end] = [have[from]!.index, have[from + size - 1]!.index + have[from + size - 1]![0].length];
     const part = signs(text.slice(start, end));
     // "5 1b" and "51b" for "5 lb": OCR read a letter as the digit that looks like it.
-    if (looksSame(goal, part)) return { start, end };
+    if (looksSame(goal, part) || hasSlashes(wanted, text.slice(start, end))) return { start, end };
     if (Math.abs(part.length - goal.length) * 5 > goal.length || digitsOf(once(part)) !== digitsOf(goal)) continue;
     const far = distance(goal, part, Math.ceil(goal.length / 5));
-    if (far * 6 <= goal.length && (!best || far < best.far)) best = { start, end, far };
+    // OCR does not change the order of letters. "TCN" for "CTN" is an error of the model.
+    if (far * 6 <= goal.length && (!best || far < best.far) && [...goal].sort().join('') !== [...part].sort().join('')) best = { start, end, far };
   }
   return best;
 }

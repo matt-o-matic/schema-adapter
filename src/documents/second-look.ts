@@ -4,7 +4,7 @@
 import { AdapterError, throwIfAborted } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse, TableSchema } from '../types.js';
-import { conceptOf, readAmounts } from './labels.js';
+import { amountsIn, conceptOf, labelIn, readAmounts } from './labels.js';
 import { foldLine, type Line, type Page } from './pages.js';
 import { joinReadings, lettersIn, rowsOf, visualLines, wantedWords, withParts, type AloneReading, type JoinedLine } from './reading.js';
 import { partsOfImage } from './scan-image.js';
@@ -50,6 +50,14 @@ export function formsOfVendors(schema: TableSchema, found: (Reading | null)[]): 
   };
 }
 
+/** The numbers on the other documents of a vendor that passed the checks. */
+export function numbersOfVendors(schema: TableSchema, found: (Reading | null)[]): (item: Reading) => string[] {
+  const [parties, numbered] = [partiesOf(schema), numberedOf(schema)];
+  const vendorOf = (item: Reading): string | undefined => parties.map(({ name }) => item.raw.fields[name]?.[0]?.value).find(Boolean)?.toLowerCase();
+  const all = found.flatMap(item => { const number = item && numbered.map(({ name }) => item.checked.data[name]).find(value => typeof value === 'string'); return item && number ? [{ item, vendor: vendorOf(item), number: compact(String(number)) }] : []; });
+  return item => { const vendor = vendorOf(item); return vendor ? all.filter(entry => entry.item !== item && entry.vendor === vendor).map(({ number }) => number) : []; };
+}
+
 /**
  * Gives the name of a vendor one spelling. On one of many pages, the model can take dirt for a period: "Alder Doors Ltd." for
  * "Alder Doors Ltd". The usual spelling counts if the page shows it.
@@ -74,22 +82,22 @@ export function useUsualSpelling(schema: TableSchema, found: (Reading | null)[],
 export async function lookAgain(schema: TableSchema, found: (Reading | null)[], pages: Map<number, Page>, assume: Assume, signal?: AbortSignal): Promise<void> {
   const [parties, numbered] = [partiesOf(schema), numberedOf(schema)];
   const names = new Set(found.flatMap(item => item ? parties.map(({ name }) => item.checked.data[name]) : []).filter(name => typeof name === 'string').map(name => name.toLowerCase()));
-  const formsOf = formsOfVendors(schema, found);
+  const [formsOf, numbersOf] = [formsOfVendors(schema, found), numbersOfVendors(schema, found)];
   for (const item of found) if (item?.lines.some(line => line.fromImage)) askForLetters(item, numbered.map(({ name }) => name), formsOf(item), assume);
   const open = found.filter((item): item is Reading => Boolean(item?.checked.review.length) && item!.lines.some(line => line.fromImage));
   // The names of items that passed the checks in any record.
   const items = new Set(open.length ? found.flatMap(item => Object.values(item?.checked.children ?? {}).flatMap(rows => rows.flatMap(row => Object.values(row).filter(value => typeof value === 'string').map(value => value.toLowerCase())))) : []);
   const attempt = (item: Reading, lines: Line[]): void => {
     if (!item.checked.review.length) return;
-    const known: Known = { names, items, numbers: said(item), forms: formsOf(item) };
+    const known: Known = { names, items, numbers: said(item), forms: formsOf(item), series: numbersOf(item) };
     const repaired = readAmounts(lines, () => repairLines(schema, item.raw, lines, known));
     for (const { raw, lines: within, number } of [...(lines === item.lines ? [] : [{ raw: item.raw, lines, number: item.number }]), ...(repaired ? [repaired] : [])]) {
       const checked = item.check(assume, within, raw, number);
-      if (checked.review.length < item.checked.review.length) Object.assign(item, { checked, raw, number, lines: within });
+      if (checked.review.length < item.checked.review.length && !losesValue(schema, item, checked, within)) Object.assign(item, { checked, raw, number, lines: within });
     }
   };
+  for (const item of found) if (item?.checked.review.length) { changeOver(schema, item, assume); changeSums(schema, item, assume); }
   for (const item of open) {
-    changeOver(schema, item, assume);
     attempt(item, item.lines);
     for (const way of ['page', 'parts', 'both'] as const) {
       if (!item.checked.review.length) break;
@@ -105,8 +113,46 @@ export async function lookAgain(schema: TableSchema, found: (Reading | null)[], 
     }
   }
 }
+/** True if the model left a value out that OCR read before, and the new reading only lost the value or the label of it. */
+function losesValue(schema: TableSchema, { checked: { review }, lines: before }: Reading, { data }: CheckedRecord, after: Line[]): boolean {
+  const missed = review.filter(({ path, reason, candidate }) => reason === 'maybe-missed' && path && candidate && data[path] === null);
+  const isLabel = ({ text }: { text: string }): boolean => (['money', 'date', 'party', 'code'] as const).some(kind => labelIn(text, kind));
+  return missed.some(({ path, candidate }) => {
+    const column = schema.columns.find(({ name }) => name === path), concept = column && (column.type === 'number' || column.type === 'integer') ? conceptOf([column.name, ...(column.aliases ?? [])], 'money') : null;
+    // A label without its amount: the new reading must still have the label, and dirt beside it can be gone.
+    if (concept && !readAmounts(before, () => amountsIn(candidate!)).some(({ money }) => money)) return !after.some(({ segments }) => segments.some(({ text }) => labelIn(text, 'money')?.concept === concept));
+    const wanted = compact(candidate!), placesIn = (lines: Line[]): number[] => lines.flatMap((line, at) => compact(line.text).includes(wanted) ? [at] : []);
+    // The label stands on the line of the value, or above it in a cell of its own.
+    const isLabeled = (lines: Line[]): boolean => placesIn(lines).some(at => {
+      const { page, segments } = lines[at]!, own = segments.find(({ text }) => compact(text).includes(wanted)) ?? segments[0]!, above = lines[at - 1];
+      return segments.some(isLabel) || (above?.page === page && above.segments.some(cell => cell.x0 < own.x1 && cell.x1 > own.x0 && !/\d/.test(cell.text) && isLabel(cell)));
+    });
+    return !placesIn(after).length || (isLabeled(before) && !isLabeled(after));
+  });
+}
 /** The number of pages of one document that are tried alone. */
 const MOST_PAGES = 24;
+
+/**
+ * "Total new charges 100.00, Previous balance 20.00, Amount due 120.00": the model can return the amount due as the total, and the total as
+ * the subtotal, or change the two over. They go to the fields that their labels name, if the labels and the sums then leave no question about them.
+ */
+function changeSums(schema: TableSchema, item: Reading, assume: Assume): void {
+  const nameOf = (...concepts: string[]): string | undefined => schema.columns.find(column => concepts.includes(conceptOf([column.name, ...(column.aliases ?? [])], 'money') ?? ''))?.name;
+  const [total, subtotal, balance] = [nameOf('total'), nameOf('subtotal'), nameOf('balance', 'due')];
+  if (!total || !balance || !item.checked.review.some(({ path }) => path === total || path === subtotal || path === balance)) return;
+  const said = (name?: string) => (name && item.raw.fields[name]?.filter(({ value }) => value)) || [];
+  const [whole, net, rest] = [said(total), said(subtotal), said(balance)], none = (name: string) => (item.raw.fields[name] ?? []).map(entry => ({ ...entry, value: null }));
+  const digits = (value: string): string => value.replace(/\D/g, '');
+  // "Net 35.00, Total 35.00": two equal amounts did not change their places.
+  if (net.length && whole.length && digits(net[0]!.value!) === digits(whole[0]!.value!)) return;
+  const same = !rest.length || (whole.length > 0 && compact(rest[0]!.value!) === compact(whole[0]!.value!));
+  const ways = [...(subtotal && whole.length && net.length && same ? [{ [total]: net, [subtotal]: none(subtotal), [balance]: whole }] : []), ...(whole.length && rest.length && !same ? [{ [total]: rest, [balance]: whole }] : [])];
+  for (const fields of ways) {
+    const raw = { ...item.raw, fields: { ...item.raw.fields, ...fields } }, checked = item.check(assume, item.lines, raw, item.number);
+    if (!checked.review.some(({ path }) => path === total || path === subtotal || path === balance) && checked.review.length < item.checked.review.length) { Object.assign(item, { raw, checked }); return; }
+  }
+}
 
 /** The model can change the vendor and the customer over. If the labels of the document show this for both names, each name goes to its own field. */
 function changeOver(schema: TableSchema, item: Reading, assume: Assume): void {
