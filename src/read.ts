@@ -8,6 +8,8 @@ import { readImageTables, requireConsent, type ReadImages } from './image-tables
 import { SCAN_REVIEW } from './lists.js';
 import { readPageTables, type ReadPages } from './page-reader.js';
 import type { PagePieces } from './pdf-tables.js';
+import { readSheetTables, type ReadSheets } from './sheet-reader.js';
+import type { Sheet } from './sheet-tables.js';
 import { buildTables, checkTableLimits, joinPages, type HeaderRows, type RawTable } from './tables.js';
 import type { Limits, Table } from './types.js';
 
@@ -25,6 +27,8 @@ export interface ReadOptions {
   readImages?: ReadImages;
   /** Reads the tables of PDF pages with text together with a provider. The provider tells what belongs together, and every value comes from the text of the file. */
   readPages?: ReadPages;
+  /** Reads the layout of the sheets of XLSX, XLSM, CSV and TSV files together with a provider. The provider tells what each row and column is, and every value comes from the file. */
+  readSheets?: ReadSheets;
   signal?: AbortSignal;
 }
 
@@ -75,18 +79,37 @@ export interface Extracted {
   single: RawTable[];
   pieces: PagePieces[];
   scannedPages: number[];
+  /** With `withSheets`: each sheet as it is in the file, and the tables that the rules find in it. */
+  sheets: { sheet: Sheet; tables: Table[]; skipped: { label: string; reason: string }[] }[];
 }
 
-export const extractFile = (file: LoadedFile, limits: Limits, options: Pick<ReadOptions, 'headerRows' | 'readPages' | 'signal'>): Promise<Extracted> =>
-  runTask<Extracted>('extract', { bytes: file.bytes, format: file.format, limits, headerRows: options.headerRows, withPieces: Boolean(options.readPages) }, { timeoutMs: limits.timeoutMs, maxMemoryMb: limits.maxMemoryMb, signal: options.signal });
+export const extractFile = (file: LoadedFile, limits: Limits, options: Pick<ReadOptions, 'headerRows' | 'readPages' | 'readSheets' | 'signal'>): Promise<Extracted> =>
+  runTask<Extracted>('extract', { bytes: file.bytes, format: file.format, limits, headerRows: options.headerRows, withPieces: Boolean(options.readPages), withSheets: Boolean(options.readSheets) }, { timeoutMs: limits.timeoutMs, maxMemoryMb: limits.maxMemoryMb, signal: options.signal });
 
 const list = (pages: number[]): string => pages.length > 12 ? `${pages.slice(0, 12).join(', ')} and ${pages.length - 12} more` : pages.join(', ');
 
-/** Reads a file into tables. Everything runs on this computer, unless you pass `readImages` or `readPages`. */
+/** Puts the tables of all sheets together. A sheet without an answer that fits keeps the tables of the rules. */
+function joinSheets(sheets: Extracted['sheets'], read: Awaited<ReturnType<typeof readSheetTables>>, limits: Limits): Pick<Extracted, 'tables' | 'skipped' | 'found'> {
+  const tables: Table[] = [], skipped: Extracted['skipped'] = [];
+  sheets.forEach((own, index) => {
+    const built = read.sheets[index] ?? own;
+    for (const table of built.tables) {
+      const id = `T${tables.length + skipped.length + 1}`;
+      tables.push({ ...table, id, label: table.label === table.id ? id : table.label, review: read.reviews[index] ?? table.review });
+    }
+    skipped.push(...built.skipped);
+  });
+  // A table with a price for each size has more rows than the sheet.
+  checkTableLimits(tables.map(({ columns, rows }) => ({ rows: [columns, ...rows.map(({ cells }) => cells)] })), limits);
+  return { tables, skipped, found: tables.length + skipped.length };
+}
+
+/** Reads a file into tables. Everything runs on this computer, unless you pass `readImages`, `readPages` or `readSheets`. */
 export async function readDocument(input: FileInput, options: ReadOptions = {}): Promise<DocumentResult> {
   const limits = resolveLimits(options.limits);
   if (options.readImages) requireConsent(options.readImages.provider, options.readImages.sendDocument);
   if (options.readPages) requireConsent(options.readPages.provider, options.readPages.sendDocument);
+  if (options.readSheets) requireConsent(options.readSheets.provider, options.readSheets.sendDocument);
   throwIfAborted(options.signal);
   const file = await loadFile(input, limits);
   const warnings: string[] = [];
@@ -108,6 +131,11 @@ export async function readDocument(input: FileInput, options: ReadOptions = {}):
       const built = buildTables(joined, options.headerRows);
       extracted = { ...extracted, ...built, found: built.tables.length + built.skipped.length };
     }
+    warnings.push(...read.warnings);
+  }
+  if (options.readSheets && extracted?.sheets.length) {
+    const read = await readSheetTables(extracted.sheets.map(({ sheet }) => sheet), extracted.sheets.map(({ tables }) => tables), options.readSheets, limits, options.headerRows, options.signal);
+    extracted = { ...extracted, ...joinSheets(extracted.sheets, read, limits) };
     warnings.push(...read.warnings);
   }
   const tables = [...extracted?.tables ?? []];

@@ -113,7 +113,7 @@ function headersFrom(values: Values): Record<string, number | 'none'> | undefine
 }
 
 function readOptions(values: Values, provider: ModelProvider | undefined) {
-  return { headerRows: headersFrom(values), ...(values.ocr ? { ocr: true } : {}), ...(provider && values['send-document'] ? { readImages: { provider, sendDocument: true as const }, readPages: { provider, sendDocument: true as const } } : {}) };
+  return { headerRows: headersFrom(values), ...(values.ocr ? { ocr: true } : {}), ...(provider && values['send-document'] ? { readImages: { provider, sendDocument: true as const }, readPages: { provider, sendDocument: true as const }, readSheets: { provider, sendDocument: true as const } } : {}) };
 }
 
 function warn(document: Pick<DocumentResult, 'warnings' | 'skipped' | 'noRecordsReason'>): void {
@@ -179,8 +179,8 @@ const COMMANDS: Record<string, Command> = {
 
   async propose(file, values, signal) {
     const provider = providerFrom(values);
-    const { headerRows, readImages, readPages } = { readImages: undefined, readPages: undefined, ...readOptions(values, provider) };
-    const proposal = await proposeSchema(file, { name: values.name, provider, share: values.share as Share, headerRows, readImages, readPages, signal });
+    const { headerRows, readImages, readPages, readSheets } = { readImages: undefined, readPages: undefined, readSheets: undefined, ...readOptions(values, provider) };
+    const proposal = await proposeSchema(file, { name: values.name, provider, share: values.share as Share, headerRows, readImages, readPages, readSheets, signal });
     for (const warning of proposal.warnings) say(`Note: ${shown(warning, 400)}`);
     for (const table of proposal.tables) {
       say(`\n${shown(table.name, 60)}`);

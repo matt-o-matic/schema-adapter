@@ -37,7 +37,7 @@ export interface SchemaProposal {
   leftOut: { table: string; column: string; reason: string }[];
   warnings: string[];
 }
-export interface ProposeOptions extends Pick<ReadOptions, 'limits' | 'headerRows' | 'readImages' | 'readPages' | 'signal'> {
+export interface ProposeOptions extends Pick<ReadOptions, 'limits' | 'headerRows' | 'readImages' | 'readPages' | 'readSheets' | 'signal'> {
   /** The name for a table whose source has no name. */
   name?: string;
   provider?: ModelProvider;
@@ -106,7 +106,7 @@ export async function proposeSchema(input: FileInput | { sql: string } | { defin
     } else fromDefinition(parseSql(text), 'sql');
   }
   if (!drafts.length) {
-    const document = await readDocument(input as FileInput, { limits: options.limits, headerRows: options.headerRows, readImages: options.readImages, readPages: options.readPages, signal: options.signal });
+    const document = await readDocument(input as FileInput, { limits: options.limits, headerRows: options.headerRows, readImages: options.readImages, readPages: options.readPages, readSheets: options.readSheets, signal: options.signal });
     if (!document.tables.length) throw new AdapterError('INVALID_DEFINITION', `No table was found, so there is nothing to propose. ${document.noRecordsReason ?? ''}`.trim());
     warnings = [...document.warnings, ...document.skipped.map(item => `${item.label}: ${item.reason}`)];
     const profiles = await runTask<ColumnProfile[][]>('profile', { tables: document.tables }, { timeoutMs: limits.timeoutMs, maxMemoryMb: limits.maxMemoryMb, signal: options.signal });

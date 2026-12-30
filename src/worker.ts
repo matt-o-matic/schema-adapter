@@ -13,17 +13,19 @@ import type { Limits, SuggestedField, Table, TableSchema } from './types.js';
 // Refused values are thrown by the thousand here, and nobody reads their stack traces.
 Error.stackTraceLimit = 0;
 
+const SHEETS = ['csv', 'tsv', 'xlsx', 'xlsm'];
+
 type MappingInput = { schema: TableSchema; table: Table; fields: Record<string, SuggestedField> };
 
-async function extract({ bytes, format, limits, headerRows, withPieces }: { bytes: Uint8Array; format: string; limits: Limits; headerRows?: HeaderRows; withPieces?: boolean }) {
-  const { tables: direct, heads, ...document } = await convert({ bytes, format, limits, withPieces });
+async function extract({ bytes, format, limits, headerRows, withPieces, withSheets }: { bytes: Uint8Array; format: string; limits: Limits; headerRows?: HeaderRows; withPieces?: boolean; withSheets?: boolean }) {
+  const { tables: direct, heads, ...document } = await convert({ bytes, format, limits, withPieces, withLooks: withSheets });
   let single: RawTable[] = [];
   let raw: RawTable[] = direct;
   let listReason: string | null = null;
   if (format === 'json') {
     // JSON records name their own columns, so the names go in as a header row.
     raw = direct.map((table: RawTable & { keys: string[] }) => ({ ...table, header: 'first' as const, rows: [table.keys, ...table.rows], rowNumbers: [0, ...table.rows.map((_, index) => index + 1)] }));
-  } else if (!['csv', 'tsv', 'xlsx', 'xlsm'].includes(format)) {
+  } else if (!SHEETS.includes(format)) {
     const found: Omit<RawTable, 'kind'>[] = parseMarkdownTables(document.markdown, { inline: format === 'md' || format === 'txt' });
     // The PDF reader saw which rows are headers. Its tables are in the same order as in the text.
     let next = 0;
@@ -47,8 +49,14 @@ async function extract({ bytes, format, limits, headerRows, withPieces }: { byte
       if (list.table) { checkTableLimits([list.table], limits); raw = [list.table]; }
     }
   }
+  if (withSheets && SHEETS.includes(format)) {
+    // The tables stay with their sheet, so that they can be compared with the answers of a provider.
+    let found = 0;
+    const sheets = raw.map(sheet => { const built = buildTables([sheet], headerRows, found); found += built.tables.length + built.skipped.length; return { sheet, ...built }; });
+    return { ...document, tables: sheets.flatMap(({ tables }) => tables), skipped: sheets.flatMap(({ skipped }) => skipped), found, listReason, single, sheets };
+  }
   const built = buildTables(raw, headerRows);
-  return { ...document, ...built, found: built.tables.length + built.skipped.length, listReason, single };
+  return { ...document, ...built, found: built.tables.length + built.skipped.length, listReason, single, sheets: [] };
 }
 
 const tasks: Record<string, (input: any) => unknown> = {
