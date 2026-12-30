@@ -2,7 +2,7 @@
 // counted: its place, a registration number or an address below it, the word "Ltd", its web address,
 // and the same name in another place.
 import { amountsIn, datesIn } from './labels.js';
-import { COMPANY_SUFFIX, ENDS_AS_COMPANY, greeted, hasOwnLabel, isAddress, isIntro, isRegistration, isScrap, letters, notName, sameBrand, withoutIntro } from './parties.js';
+import { COMPANY_SUFFIX, ENDS_AS_COMPANY, greeted, hasOwnLabel, isAddress, isIntro, isPlace, isRegistration, isScrap, isSlogan, letters, notName, sameBrand, withoutIntro } from './parties.js';
 import type { Line } from './pages.js';
 
 /** What a shop can be. OCR joins words, so the word can stand inside another one. */
@@ -31,7 +31,8 @@ const POINTS = {
   sentence: -2, site: -2, scrap: -8, short: -3, digits: -5, code: -4, plain: -3, small: -2
 };
 type Signs = Partial<Record<keyof typeof POINTS, number | boolean>>;
-export interface Name { index: number; segment: number; text: string; points: number; signs: Signs }
+/** `place`: "7000 Chur" and "200 Boul. Cavendish". It is no name, but it stands where the name can be. */
+export interface Name { index: number; segment: number; text: string; points: number; signs: Signs; place: boolean }
 
 /** The cells at the top of a document that can be the name of a shop, with points for each sign. */
 export function rankNames(lines: Line[]): Name[] {
@@ -53,7 +54,7 @@ export function rankNames(lines: Line[]): Name[] {
     if (cell.length > 200) return;
     const scrap = scraps > 2 && line.fromImage && isScrap(cell);
     const named = greeted(cell) || (letters(withoutIntro(cell)).length > 3 ? withoutIntro(cell) : cell), text = bare(named), key = letters(text);
-    if (text.length > 120 || (text.match(/\p{L}/gu)?.length ?? 0) < 2 || notName(text) || isIntro(text) || hasOwnLabel(text) || amountsIn(text).some(amount => amount.money)) return;
+    if (text.length > 120 || (text.match(/\p{L}/gu)?.length ?? 0) < 2 || notName(text) || isSlogan(text) || isIntro(text) || hasOwnLabel(text) || amountsIn(text).some(amount => amount.money)) return;
     const next = lines.slice(index + 1, index + 3).map(item => item.text);
     const company = ENDS_AS_COMPANY.test(text) || INC.test(text);
     const registered = [...line.segments.slice(segment + 1).map(item => item.text), next[0] ?? ''].some(isRegistration) || /\(\s*[\d-]{5,}\s*-?\s*[A-Z]?\s*\)/.test(text);
@@ -61,13 +62,14 @@ export function rankNames(lines: Line[]): Name[] {
     const host = named !== cell || hosts.some(name => same(name, key));
     // "We love good food" does not say what the shop is.
     const sentence = Math.min(3, text.match(SENTENCE)?.length ?? 0), trade = sentence < 2 && TRADE.test(text);
+    const place = /\d/.test(text) && !company && !trade && isPlace(text);
     const signs: Signs = {
-      [(['first', 'second', 'third', 'fourth'] as const)[found.filter(name => !name.signs.scrap).length] ?? 'later']: true, scrap, low: depth > 4, alone: line.segments.every((item, at) => at === segment || (line.fromImage && isScrap(item.text))), trade,
-      address: next.some(isAddress), below: isAddress(next[0] ?? ''), company, registered, legal: company && registered, web: linked, code: /(?<![(#\d-])\d{5,}/.test(text), shop: found.length > 0 && (company || trade || registered),
+      [(['first', 'second', 'third', 'fourth'] as const)[found.filter(name => !name.signs.scrap && !name.place).length] ?? 'later']: true, scrap, low: depth > 4, alone: line.segments.every((item, at) => at === segment || (line.fromImage && isScrap(item.text))), trade,
+      address: next.some(isAddress), below: isAddress(next[0] ?? ''), company, registered, legal: company && registered, web: linked, code: /(?<![(#\d-])\d{5,}/.test(text), shop: found.some(name => !name.place) && (company || trade || registered),
       again: linked || host || (key.length > 3 && keys.some((other, at) => at !== index && other.includes(key))),
       plain: !(company || trade || registered || linked || host), small: /^\W*\p{Ll}/u.test(text), sentence, site: SITE.test(text), short: key.length < 4, digits: /\d/.test(text.replace(/\W*\d+\W*$/, ''))
     };
-    found.push({ index, segment, text, points: Object.entries(signs).reduce((sum, [sign, count]) => sum + POINTS[sign as keyof typeof POINTS] * Number(count), 0), signs });
+    found.push({ index, segment, text, place, points: Object.entries(signs).reduce((sum, [sign, count]) => sum + POINTS[sign as keyof typeof POINTS] * Number(count), 0), signs });
   }));
   return found;
 }
@@ -80,7 +82,8 @@ export function leadOf(names: Name[], value: string, cells: Array<{ index: numbe
   const best = (list: Name[]): Name | undefined => list.reduce<Name | undefined>((top, name) => !top || name.points > top.points ? name : top, undefined);
   const here = (name: Name): boolean => cells.some(cell => cell.whole && cell.index === name.index && cell.segment === name.segment);
   const longer = (name: Name): boolean => !here(name) && letters(name.text).length > letters(value).length;
-  const mine = best(names.filter(own)), rival = best(names.filter(name => !own(name)));
+  // A text with digits, such as "SIM 1x5", is not surely a name, so the address of a shop is a rival for it.
+  const mine = best(names.filter(own)), rival = best(names.filter(name => !own(name) && (!name.place || /\d/.test(value))));
   const than = Math.max(0, rival?.points ?? 0);
   // "Alder" in a footer is only a part of "Alder Electric Inc." at the top.
   return mine ? { points: mine.points - than, exact: (best(names.filter(here))?.points ?? 0) - Math.max(than, best(names.filter(name => own(name) && longer(name)))?.points ?? 0), rival: rival?.text } : null;

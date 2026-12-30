@@ -17,7 +17,7 @@ import { withChargeRows } from './repair.js';
 import { lookAgain, useUsualSpelling, type Reading } from './second-look.js';
 import { clearTerms, dateOrders } from './settle.js';
 import { areScansOfOne, pageText, pool, splitPages, type FailedPart, type FoundRecord, type PageUse } from './split.js';
-import { tidyLines, withoutContacts, withPrintedNames } from './tidy.js';
+import { asPrinted, tidyLines, withoutContacts, withPrintedNames } from './tidy.js';
 import { enlarged } from './transcript.js';
 import { NO_LINE, checkRecord, type Assume, type CheckedRecord, type Cited, type CitedRow, type RawRecord, type RecordReview, type TotalResult, type ValueSource } from './verify.js';
 
@@ -192,7 +192,7 @@ function isInvoice(schema: TableSchema, { raw, lines }: Reading): boolean {
 /** Two scans of one document can differ in a digit that OCR misread. They are copies if the model read the same values in both. Returns the first page of the other copy. */
 function dropCopies(records: FoundRecord[], found: (Reading | null)[]): Map<number, number> {
   const values = ({ raw }: Reading): string => JSON.stringify([Object.entries(raw.fields).map(([name, items]) => [name, items.map(item => item.value)]), Object.entries(raw.children).map(([name, rows]) => [name, rows.map(row => row.cells)])]).replace(/\s+/g, '');
-  const printed = ({ segments }: FoundRecord): Line[] => tidyLines(segments.flatMap(({ lines }) => lines));
+  const printed = ({ segments }: FoundRecord): Line[] => asPrinted(tidyLines(segments.flatMap(({ lines }) => lines)));
   const wordsIn = ({ raw }: Reading): string[] => [...Object.values(raw.fields).flat().map(({ value }) => value), ...Object.values(raw.children).flat().flatMap(({ cells }) => Object.values(cells))].filter((value): value is string => Boolean(value));
   // The model can return a sentence as the payment terms of one copy only. The checks drop it, so the checked values are the same.
   const same = (a: Reading, b: Reading): boolean => values(a) === values(b) || (![a, b].some(({ checked }) => checked.review.length) && JSON.stringify(a.checked.data) === JSON.stringify(b.checked.data));

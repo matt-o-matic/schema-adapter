@@ -1,8 +1,9 @@
 // What the words next to a printed value mean, and where values are printed. All rules are
 // strict: a value that they do not understand goes to review.
 import { normalizeName } from '../names.js';
-import { conceptOfName } from './label-names.js';
+import { conceptOfName, labelWithDigits } from './label-names.js';
 import type { Line } from './pages.js';
+import { isPlace, notName } from './parties.js';
 
 export type Kind = 'money' | 'date' | 'code' | 'party' | 'cell';
 
@@ -49,7 +50,9 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
     ['date', /(?:biz|bill)?\s?date|datum|fecha|data|tarih|tarikh|tanggal|tgl|dato|p[aä]iv[aä]m[aä][aä]r[aä]|kelt|(?:bill?\s?)?dt/]
   ],
   code: [
-    ['order', /(?:purchase\s+order|p\.?\s?o\.?\b|sales\s+order|order|work\s+order|job)(?:\s*(?:number|num|no|nbr|#|id|ref))?/],
+    // The number that the vendor gave to the work. The purchase order of the customer has another number.
+    ['job', /(?:sales\s+order|work\s+order|job)(?:\s*(?:number|num|no|nbr|#|id|ref))?/],
+    ['order', /(?:purchase\s+order|p\s?[./]?\s?o(?:\.|\b)|order)(?:\s*(?:number|num|no|nbr|#|id|ref))?/],
     ['customer', /(?:customer|client|account|acct|cust|member)(?:\s*(?:number|num|no|nbr|#|id))?/],
     ['tax-id', /(?:tax|vat|gst|sst|btw|ust|tva|iva|tin|ein|abn|acn|uen|federal|company|co|business|br|crn)[\s.-]*(?:(?:id|reg\w*|number|num|no|nr|#)[\s./:-]*(?:(?:id|no|nr|number|gst|vat|tax)(?!\p{L}))?)+|ein\b|abn(?=\d)|siret|siren/u],
     ['phone', /phone|tel\b|fax|mobile/],
@@ -65,7 +68,9 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
   ],
   party: [
     ['ship-to', /(?:ship(?:ped|ping)?|deliver(?:ed|y)?)\s*(?:to|address)|consignee/],
-    ['customer', /(?:bill(?:ed|ing)?|sold|invoiced?|charge)\s*(?:to|address)|(?:quote|quotation|estimate|proposal|prepared|invoice|credit(?:\s+(?:note|memo))?|statement|receipt|bill)\s+(?:for|to)|(?:customer|client)(?!['’]?s?\W*(?:copy|copies|billing|receipt|service|survey|care|support|relations|satisfaction|loyalty|hotline|signature|feedback|comments?|check\s*out))|buyer|purchaser|attn|attention|accounts\s+payable|^to\s*:|^to$/],
+    ['customer', /(?:bill(?:ed|ing)?|sold|invoiced?|charge)\s*(?:to|address)|(?:quote|quotation|estimate|proposal|prepared|invoice|credit(?:\s+(?:note|memo))?|statement|receipt|bill)\s+(?:for|to)|(?:customer|client)(?!['’]?s?\W*(?:copy|copies|billing|receipt|service|survey|care|support|relations|satisfaction|loyalty|hotline|signature|feedback|comments?|check\s*out))|buyer|purchaser|^to\s*:|^to$/],
+    // The person or the department at the customer.
+    ['contact', /attn|attention|accounts\s+payable/],
     ['vendor', /remit(?:tance)?(?:\s+(?:payment\s+)?to|\s+address)?|(?:pay(?:able)?|checks?\s+payable|make\s+(?:all\s+)?checks?(?:\s+payable)?)\s+to|(?:bill|invoice|quote|prepared|sold|issued)\s*(?:from|by)|vendor|seller|supplier|merchant|^from\s*:|^from$/]
   ],
   // Column headers of line items.
@@ -147,7 +152,9 @@ function findLabel(text: string, kind: Kind): Label | null {
     if (concept && (!best || end > best.end || (start <= best.start && end >= best.end))) best = { concept, start, end };
     from = index + gap.length;
   }
-  return best;
+  // "Total (net)" is not a total.
+  const complete = /[()/]/.test(text) && text.length < 50 && !/\d/.test(text) ? conceptOfName(text, kind) : null;
+  return complete ? { concept: complete, start: Math.max(0, text.search(/\p{L}/u)), end: text.replace(/[\s:]+$/, '').length } : best;
 }
 
 /** What a target column is for, from its name and aliases. */
@@ -246,14 +253,17 @@ const ONLY_SYMBOL = new RegExp(`^(?:${SYMBOL})$`, 'u');
 /** True for a common currency that stands alone, such as "$" or "USD". */
 export const isCurrency = (text: string | undefined): boolean => ONLY_SYMBOL.test(text?.trim() ?? '');
 /** A percent sign or a currency in its own segment belongs to the number next to it. */
-export function joinMarks(line: Line): Line {
+export function joinMarks(line: Line, index: number, lines: readonly Line[]): Line {
   if (!line.segments.some(({ text }) => /^%/.test(text) || isCurrency(text))) return line;
+  // "Terms | Currency" above "Net 15 | EUR": the currency is the value of its own header.
+  const alone = (cell: Line['segments'][number]): boolean => index > 0 && cellsAt(lines as Line[], index - 1, cell, line.page).some(text => CURRENCY_HEADER.test(text));
   const segments: Line['segments'] = [];
   let waiting: Line['segments'][number] | null = null;
   for (const [at, segment] of line.segments.entries()) {
     const before = segments.at(-1);
+    if (!waiting && isCurrency(segment.text) && alone(segment)) { segments.push(segment); continue; }
     if (waiting) { segments.push({ ...segment, text: `${waiting.text.trim()} ${segment.text}`, x0: Math.min(waiting.x0, segment.x0) }); waiting = null; }
-    else if (isCurrency(segment.text) && /^\s*[-−–(]?\s*\d/.test(line.segments[at + 1]?.text ?? '')) waiting = segment;
+    else if (isCurrency(segment.text) && /^\s*[-−–(]?\s*\d/.test(line.segments[at + 1]?.text ?? '') && !datesIn(line.segments[at + 1]!.text).length) waiting = segment;
     else if (before && (/^%/.test(segment.text) || isCurrency(segment.text)) && /\d\s*$/.test(before.text) && amountsIn(before.text).length) segments[segments.length - 1] = { ...before, text: `${before.text} ${segment.text}`, x1: segment.x1 };
     else segments.push(segment);
   }
@@ -272,7 +282,7 @@ const OTHER = new RegExp(String.raw`\b(?:${OTHER_BEHIND}|rate|weight|before|afte
 const BEHIND = new RegExp(String.raw`\b(?:${OTHER_BEHIND})\b`, 'i');
 export const otherAmount = (text: string, behind = false): string | null => (behind ? BEHIND : OTHER).exec(text.replace(/\brate\b[\s:]*[\d.,]+\s*%/gi, ' '))?.[0] ?? null;
 /** A short cell beside, above or below a total that changes what it is: "YTD", "per month", "in thousands" or "excl. VAT". */
-const QUALIFIER = /^\W*(?:estimated\s+)?(?:[+]|\b(?:[ymq]td|per\s+\d+|carried|brought|continued|page\s+total|sub-?\s?total|net|deposit|(?:year\s+)?to\s+date|(?:this|for|per|each|every|a)\s+(?:the\s+|this\s+)?(?:page|section|month|year|week|day|night|hour|unit|item|person|period|quarter|option)|month(?:ly)?|week(?:ly)?|annual(?:ly)?|yearly|quarterly|daily|hourly|previous|prior|last|next|contract(?:ed)?|deferred|running|cumulative|partial|minimum|maximum|past\s+due|overdue|unpaid|option(?:al)?|section|taxable|non[\s-]?taxable|ex|exc|excl\w*|before|after|without|not(?!\s+an?\s+(?:tax\s+)?(?:invoice|receipt))|plus|less|minus|(?:tax|vat|gst|shipping)\s+(?:extra|excl\w*|not)|(?:in\s+)?(?:[a-z]{3}\s+)?(?:thousands?|millions?|billions?|hundreds?|cents|dozens?|000s?)|refund\w*|credit(?!\s*(?:cards?|purchase|sale|terms?)\b)\w*|void\w*|cancel\w*)(?!\p{L}))/iu;
+const QUALIFIER = /^\W*(?:estimated\s+)?(?:[+]|\b(?:[ymq]td|per\s+\d+|carried|brought|continued|page\s+total|sub-?\s?total|net|deposit|(?:year\s+)?to\s+date|(?:this|for|per|each|every|a)\s+(?:the\s+|this\s+)?(?:page|section|month|year|week|day|night|hour|unit|item|person|period|quarter|option)|month(?:ly)?|week(?:ly)?|annual(?:ly)?|yearly|quarterly|daily|hourly|previous|prior|last|next|contract(?:ed)?|deferred|running|cumulative|partial|minimum|maximum|past\s+due|overdue|unpaid|option(?:al)?|section|taxable|non[\s-]?taxable|ex|exc|excl\w*|before|after|without|not(?!\s+an?\s+(?:tax\s+)?(?:invoice|receipt))|plus|less|minus|(?:tax|vat|gst|shipping)\s+(?:extra|excl\w*|not)|(?:in\s+)?(?:[a-z]{3}\s+)?(?:thousands?|millions?|billions?|hundreds?|cents|dozens?|000s?)|refund\w*|credit(?!\s*(?:cards?|purchase|sale|terms?)\b)\w*|void\w*|cancel\w*)(?![\p{L}\d]))/iu;
 export function qualifier(text: string): string | null {
   // A cell with its own amount or a longer sentence is about something else.
   if (text.trim().split(/\s+/).length > 5 || amountsIn(text).some(amount => amount.money && !/^\W*[+]/.test(text))) return null;
@@ -360,8 +370,10 @@ export function declaredCurrencies(lines: Line[], index: number): string[] {
       if (!/[\p{L}\p{Sc}]/u.test(value)) {
         // The currency is in the next cell, or below the header "Currency".
         const next = segments[at + 1]?.text ?? '';
-        const header = next && (['money', 'date', 'code', 'party', 'cell'] as const).some(kind => labelIn(next, kind));
-        value = next && !header ? next : cellsAt(lines, index + 1, segment, line.page)[0] ?? '';
+        // "Currency | Department" above "USD | Facilities".
+        const known = (text: string): boolean => isCurrency(text) || CURRENCIES.has(text.trim().toUpperCase()) || CURRENCY_NAME.test(text) || ONLY_SYMBOL.test(text), under = cellsAt(lines, index + 1, segment, line.page)[0] ?? '';
+        const header = next && ((['money', 'date', 'code', 'party', 'cell'] as const).some(kind => labelIn(next, kind)) || (!known(next) && known(under)));
+        value = next && !header ? next : under;
         if (value.split(/\s+/).length > 6 || (value && !header && !next && !code(value, true) && !CURRENCY_NAME.test(value) && !ONLY_SYMBOL.test(value))) continue;
       } else if (!/[:=]\s*$/.test(match[0]) && !code(value, true) && !CURRENCY_NAME.test(value)) continue;
       const name = code(value, true) ? null : CURRENCY_NAME.exec(value)?.[0];
@@ -587,18 +599,23 @@ const PLAIN_LEAD = /(?<!\p{L})(?:tax|vat|gst|hst|sales?|cash|commercial|official
 const CREDIT_TITLE = /^\W*(?:(?:tax|vat|gst|sales)\s+)?credit\s*(?:note|memo(?:randum)?)\W*$/i;
 const CREDIT_NUMBER = /^\W*(?:(?:tax|vat|gst|sales)\s+)?credit\s*(?:note|memo(?:randum)?)\s*(?:#|(?:no|nr|num|number|id)(?!\p{L}))/iu;
 const INVOICE_LABEL = /^\W*(?:(?:tax|vat|gst|sales)\s+)?(?:inv|bill)/i, INVOICE_TITLE = /^\W*(?:(?:tax|vat|gst|sales)\s+)?invoice\W*$/i, PLAIN_NUMBER = /^\W*(?:#|(?:no|nr|number)(?!\p{L}))[\s.:#]*[\p{L}\p{N}][\p{L}\p{N}./-]*$/iu;
+/** "Credit No." and "CN No." are such numbers too, below the title of a credit note. */
+const SHORT_CREDIT = /^\W*(?:credit|c\/?n|cr)\s*(?:#|(?:no|nr|num|number)(?!\p{L}))/iu;
+/** True for the title of an invoice or of a credit note. */
+export const isInvoiceTitle = (text: string): boolean => INVOICE_TITLE.test(text) || CREDIT_TITLE.test(text);
 /** True on a credit note that has its own number: "Credit Note No: CN-12", or "# CN-12" below the title. "Invoice No: 1001" is then the invoice that it corrects. */
 function isCredited(lines: Line[], index: number): boolean {
   const { page } = lines[index]!;
-  let title = -1, numbered = false, invoice = false;
+  let title = -1, numbered = false, short = false, invoice = false;
   for (let at = Math.max(0, index - 40); at < lines.length && at <= index + 15; at++) if (lines[at]!.page === page) for (const { text } of lines[at]!.segments) {
     if (CREDIT_TITLE.test(text)) title = at;
     // Another document can start below a credit note.
     else if (title >= 0 && at > title && at < index && lines[at]!.segments.length === 1 && INVOICE_TITLE.test(text)) return false;
     if (CREDIT_NUMBER.test(text) || (title >= 0 && at - title <= 4 && /\d/.test(text) && PLAIN_NUMBER.test(text))) numbered = true;
     if (INVOICE_TITLE.test(text)) invoice = true;
+    if (SHORT_CREDIT.test(text)) short = true;
   }
-  return numbered && (title >= 0 || !invoice);
+  return (numbered || (short && title >= 0)) && (title >= 0 || !invoice);
 }
 /** True if the words in front of a document label, in its cell, beside it or above it, refer to another document. */
 function isReference(lines: Line[], index: number, segment: number, start: number, valueLine = index): boolean {
@@ -632,14 +649,23 @@ export interface LabelAt {
 }
 /** The title of the slip that the customer sends back with the payment. OCR can put a space in a word: "PAYM ENT ADVICE". */
 const SLIP = /^(?:your)?(?:payment|remittance|remit)(?:advice|slip|stub|coupon|voucher|form|section|portion)|^remittance$|(?:detach|tearoff|cut(?:here|along)|return(?:this|the)?(?:bottom|lower|slip|stub|coupon|portion|section)|(?:include|send|enclose|return)this(?:slip|stub|coupon|portion|section|part)?with)/;
+export const isSlipTitle = (text: string): boolean => text.length < 120 && SLIP.test(text.toLowerCase().replace(/[^\p{L}]/gu, ''));
 /** True for a line on such a slip. There "To:" stands before the vendor, and "From:" before the customer. */
 export function onSlip(lines: Line[], index: number): boolean {
-  for (let up = index; up >= 0 && up >= index - 12 && lines[up]!.page === lines[index]!.page; up--) if (lines[up]!.segments.some(({ text }) => text.length < 120 && SLIP.test(text.toLowerCase().replace(/[^\p{L}]/gu, '')))) return true;
+  for (let up = index; up >= 0 && up >= index - 12 && lines[up]!.page === lines[index]!.page; up--) if (lines[up]!.segments.some(({ text }) => isSlipTitle(text))) return true;
   return false;
 }
 const SENDER: Record<string, string> = { to: 'vendor', from: 'customer' };
 
 const DISCOUNT_DATE = /\d\s*%|\bdiscounts?\b|\bsave\b|\boff\b/i;
+
+const KINDS = ['money', 'date', 'code', 'party'] as const;
+/** True for a heading such as "Bill From" with its own block below it: a name, and then its address. A name far to the right has another heading, or none. */
+export function headsBlock(lines: Line[], index: number, segment: number): boolean {
+  const { page, segments } = lines[index]!, { x0 } = segments[segment]!;
+  const below = (step: number): string => (lines[index + step]?.page === page ? lines[index + step]!.segments.find(item => Math.abs(item.x0 - x0) < 15)?.text : undefined) ?? '';
+  return /\p{L}{2}/u.test(below(1)) && !isPlace(below(1)) && !/:\s*$/.test(below(1)) && !labelIn(below(1), 'party') && [2, 3, 4].some(step => isPlace(below(step)));
+}
 
 /** Finds the meaning of a value from the words before it, beside it, or above it. With `nameOnly`, a party label must stand directly at the value. */
 export function labelAt(lines: Line[], index: number, segment: number, start: number, kind: Kind, nameOnly = false): LabelAt | null {
@@ -656,8 +682,10 @@ export function labelAt(lines: Line[], index: number, segment: number, start: nu
       // "Printed: Date: 2026-02-03", also with "Printed:" in the cell beside or above it.
       const front = text.slice(0, label.start);
       // "Tax Point | Invoice Date" above two dates: the first header has its own date.
-      const beside = lines[at]!.segments[cell - 1], ownDate = at !== index && beside !== undefined && cellsAt(lines, index, beside, page).some(item => datesIn(item).length > 0);
-      const near = /\p{L}/u.test(front) ? [front] : [ownDate ? '' : beside?.text ?? '', ...(at === index || lines[at]!.segments.length === 1 ? cellsAt(lines, at - 1, lines[at]!.segments[cell]!, page) : [])];
+      const beside = lines[at]!.segments[cell - 1], ownValue = at !== index && beside !== undefined && cellsAt(lines, index, beside, page).some(item => datesIn(item).length > 0 || (/[\p{L}\p{N}]/u.test(item) && !/\d:\d\d/.test(item)));
+      // "Due | 21 May 2026" on the line above has its own value.
+      const over = lines[at - 1]?.page === page ? lines[at - 1]!.segments.filter(({ text, x0, x1 }, spot, all) => { const own = lines[at]!.segments[cell]!, next = all[spot + 1]; return x0 < own.x1 && x1 > own.x0 && (at !== index || !next || !/[\p{L}\p{N}]/u.test(next.text) || KINDS.some(kind => labelIn(next.text, kind))); }).map(item => item.text) : [];
+      const near = /\p{L}/u.test(front) ? [front] : [ownValue ? '' : beside?.text ?? '', ...(at === index || lines[at]!.segments.length === 1 ? over : [])];
       if (['date', 'issue', 'due'].includes(concept) && near.some(item => DATE_CELL.test(item) && !isOrderType(lines, index, item))) concept = 'another';
       // "Pay by 2026-02-03 for a discount" is not the date when the invoice is due. A tax rate on the line is no discount.
       const later = segments.slice(segment + 1).map(item => item.text).join('  ').replace(/\b(?:tax|vat|gst|hst)\b[^%]{0,12}%/gi, ' ');
@@ -669,21 +697,29 @@ export function labelAt(lines: Line[], index: number, segment: number, start: nu
   // "No. 76, Jalan Besar" is an address.
   if (inside && kind === 'code' && inside.concept === 'document' && /^\W*no\W*$/i.test(before) && /^[\p{L}\d/-]+,\s*\p{L}{2}/u.test(own.text.slice(start))) return found(index, segment, before, { ...inside, concept: 'place' }, '');
   if (inside) return found(index, segment, before, inside, '');
+  // "TERMS | Invoice No" above "30 days from invoice date | 2026/600": the words beside the number are the value of another header.
+  const [header, more] = kind === 'code' || kind === 'date' ? cellsAt(lines, index - 1, own, page) : [];
+  const title = header && more === undefined && lines[index - 1]!.segments.length > 1 ? labelIn(header, kind) : null, headed = title !== null && !/[\p{L}\p{N}]/u.test(header!.slice(title.end));
   let skipped = before;
   for (let i = segment - 1; i >= 0; i--) {
     const { text } = segments[i]!;
     // A value of the same kind between them takes the label.
     if ((kind === 'date' && datesIn(text).length) || (kind === 'money' && amountsIn(text).some(amount => amount.money))) break;
     const label = labelIn(text, kind);
+    // "Customer | Harbor Hotel | Ship Tc | Fenwick Ltd": the label names the first of the two companies.
+    if (kind === 'party' && !label && /\p{L}{5}/u.test(text) && !/\d|:\s*$/.test(text)) break;
+    if (headed && label && /[\p{L}\p{N}]/u.test(text.slice(0, label.start) + text.slice(label.end)) && conceptOfName(text, kind) === null) { skipped = `${text}  ${skipped}`; continue; }
     // "18 Dock Street" beside a number is an address, and not the number of a dock.
     if (label?.concept === 'place' && /^\W*\p{L}/u.test(text.slice(label.end))) continue;
+    // "with your payment. | Net: | 45.00": the label of the amount is not known, and the words in front of it are another text.
+    if (kind === 'money' && !label && skipped === before && /^\W*\p{L}[^\d]*\p{L}\W*$/u.test(text) && !isCurrency(text) && i > 0 && segments[i]!.x0 - segments[i - 1]!.x1 > 60) break;
     if (label && (kind !== 'code' || !/\p{N}/u.test(text.slice(label.end))) && kind !== 'party') {
       const at = found(index, i, text, label, skipped);
       // "Bill of lading no." is not the label of a bill.
       return kind === 'code' && /\p{L}/u.test(text.slice(label.end)) ? { ...at, concept: 'another' } : at;
     }
     skipped = `${text}  ${skipped}`;
-    if (kind === 'party' && label && /^[\s:]*$/.test(text.slice(label.end))) return found(index, i, text, label, '');
+    if (kind === 'party' && label && /^[\s:]*$/.test(text.slice(label.end))) { if (headsBlock(lines, index, i)) break; return found(index, i, text, label, ''); }
   }
   if (/\p{L}/u.test(before) && kind !== 'party') return null;
   const reach = kind === 'party' ? 7 : 2;
@@ -698,12 +734,18 @@ export function labelAt(lines: Line[], index: number, segment: number, start: nu
     if (above.length !== 1) { if (above.length > 1) break; continue; }
     if (kind === 'money' && isCurrency(above[0]!.text)) continue; // "Total", "EUR" and "45.00" on three lines
     const label = labelIn(above[0]!.text, kind);
-    const rest = label ? withoutCurrency(above[0]!.text.slice(label.end)).replace(kind === 'date' ? FORMAT_HINT : /$^/, ' ') : '';
+    // "VAT @ 20%", "Tax (8.25%)", "VAT Reduced Rate 5%" and "Includes GST of" are complete labels.
+    const rest = label ? withoutCurrency(above[0]!.text.slice(label.end)).replace(kind === 'date' ? FORMAT_HINT : kind === 'money' ? /^[^\p{L}\d]*(?:(?:standard|normal|full|reduced|lower|higher|low|high|intermediate)(?:\s+rate)?\b)?[^\p{L}\d]*(?:\d{1,2}(?:[.,]\d{1,3})?\s?%)?(?:\s*(?:of|cf|0f)\b)?/iu : /$^/, ' ') : '';
+    // "Prepared by: | Rosa Delgado" above a name has its own value.
+    const beside = kind === 'party' && label ? line.segments[line.segments.indexOf(above[0]!) + 1]?.text : undefined;
+    if (beside && /\p{L}{2}/u.test(beside) && !KINDS.some(kind => labelIn(beside, kind)) && notName(beside) === null && !headsBlock(lines, up, line.segments.indexOf(above[0]!))) break;
     if (label && !/[\p{L}\p{N}]/u.test(rest)) return found(up, line.segments.indexOf(above[0]!), above[0]!.text, label, before);
     // "Date acquired" above a date is the label of another date.
     if (label && kind === 'date' && !/\p{N}/u.test(rest) && above[0]!.text.trim().split(/\s+/).length <= 5) return found(up, line.segments.indexOf(above[0]!), above[0]!.text, label, before);
     // "Bill to: Acme" is followed by the address of Acme, which is not a name.
     if (nameOnly) return null;
+    // "Prepared by: Rosa Delgado" says nothing about the names below it.
+    if (label && kind === 'party' && /^\W*prepared\s+by\b/i.test(above[0]!.text)) break;
     if (label && kind === 'party') return found(up, line.segments.indexOf(above[0]!), above[0]!.text, label, '');
     if (kind === 'party' ? (['money', 'date', 'code'] as const).some(other => labelIn(above[0]!.text, other) && /:|#/.test(above[0]!.text)) : true) break;
   }
@@ -745,7 +787,8 @@ export function spots(lines: Line[], kind: 'money' | 'date'): Spot[] {
 /** More groups of digits after a number: "2026 0781" is one number, and "2026 9" is too if nothing follows it. */
 const moreDigits = (rest: string): string => (/^(?: \d+)+(?=\s*$)/.exec(rest) ?? /^(?: \d{2,}(?![\p{L}\p{N}.,:/-]))+/u.exec(rest))?.[0] ?? '';
 const EXPLICIT = /[#]|\b(?:number|num|no|nbr|nr|id|nummer)$/i;
-const CODE = /^[\s:#.\-]*(?:(?:number|num|no|nbr|nr|id)\b[\s:#.]*)?([\p{L}\p{N}][\p{L}\p{N}\-/._]*)/iu;
+/** OCR reads "No" as "N0". */
+const CODE = /^[\s:#.\-]*(?:(?:number|num|n[o0]|nbr|nr|id)\b[\s:#.]*)?([\p{L}\p{N}][\p{L}\p{N}\-/._]*)/iu;
 
 /** Labeled document numbers: "Invoice No: 1001", or the label above or beside the number. */
 export function codeSpots(lines: Line[], concepts: string[]): Spot[] {
@@ -757,8 +800,12 @@ export function codeSpots(lines: Line[], concepts: string[]): Spot[] {
         // In "PO-4086" and "INV2210" the letters are a part of the number.
         if (/^[-/_]?\d/.test(own.text.slice(match.index + match[0].length))) continue;
         const label = labelIn(own.text.slice(0, match.index + match[0].length), 'code');
-        if (label?.concept !== concept || isReference(lines, index, segment, match.index)) continue;
         const from = match.index + match[0].length;
+        // "Reference | PO #" above "8459 | WB762": the words beside the label are the header of another number.
+        const header = index + 1 < lines.length && !/[\p{L}\p{N}]/u.test(own.text.slice(from)) && cellsAt(lines, index + 1, own, line.page).length === 1 ? index + 1 : index;
+        if (label?.concept !== concept || isReference(lines, index, segment, match.index, header)) continue;
+        // "Date of Invoice 24 May 2026" has no number.
+        if (datesIn(own.text).some(date => { const first = from + /^[^\p{L}\p{N}]*/u.exec(own.text.slice(from))![0].length; return date.start <= first && date.start + date.text.length > first; })) continue;
         const value = CODE.exec(own.text.slice(from));
         // In "Invoice No: INV 1001" the letters are a part of the number too.
         // The label can stand in the segment before it or on the line above it.
@@ -770,9 +817,12 @@ export function codeSpots(lines: Line[], concepts: string[]): Spot[] {
           found.push({ line, index, segment, start: match.index, concept, text: `${match[0]} ${value[1]!.replace(/[._/-]+$/, '')}${moreDigits(own.text.slice(from + value[0].length))}` });
           continue;
         }
-        const explicit = EXPLICIT.test(match[0]) || /^\s*[:#]/.test(own.text.slice(from));
+        // "Purchase Order" alone above a number is a complete label.
+        const explicit = EXPLICIT.test(match[0]) || /^\s*[:#]/.test(own.text.slice(from)) || (concept === 'order' && conceptOfName(own.text, 'code') === concept);
         // In "Total for this invoice 45.00" the number is an amount.
         if (value && !explicit && /^\d[\d.,]*[.,]\d{2}$/.test(value[1]!)) continue;
+        // "Tota1" is a word.
+        if (value && line.fromImage && labelWithDigits(value[1]!)) continue;
         if (value && /\d/.test(value[1]!) && !datesIn(value[1]!).length) {
           const more = moreDigits(own.text.slice(from + value[0].length));
           found.push({ line, index, segment, start: from + value[0].length - value[1]!.length, concept, text: value[1]!.replace(/[._/-]+$/, '') + more });
@@ -780,7 +830,7 @@ export function codeSpots(lines: Line[], concepts: string[]): Spot[] {
           const below = lines[index + 1]?.page === line.page ? lines[index + 1]!.segments.filter(item => item.x0 < own.x1 && item.x1 > own.x0) : [];
           for (const [other, item] of [[segment + 1, line.segments[segment + 1]], [-1, below[0]]] as const) {
             const next = item && /^#?\s*([\p{L}\p{N}][\p{L}\p{N}\-/._]*)$/u.exec(item.text);
-            if (!next || !/\d/.test(next[1]!) || datesIn(next[1]!).length) continue;
+            if (!next || !/\d/.test(next[1]!) || datesIn(next[1]!).length || (line.fromImage && labelWithDigits(next[1]!))) continue;
             const at = other === -1 ? index + 1 : index;
             found.push({ line: lines[at]!, index: at, segment: lines[at]!.segments.indexOf(item), start: item.text.indexOf(next[1]!), concept, text: next[1]! });
             break;

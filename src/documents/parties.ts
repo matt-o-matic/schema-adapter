@@ -37,17 +37,21 @@ const ADDRESS = [
   // "No. 76, Jalan Besar" and "Unit G-5B, Ground Floor". "No. 1 Noodle House" is a name.
   new RegExp(`^\\W*(?:lot|no|unit|level|suite|ste|floor|block|blk|p\\.?\\s?o\\.?\\s*box)(?!\\p{L})[\\s.:#-]*(?:p\\.?t\\.?\\s*)?[a-z]{0,2}-?\\d[\\p{L}\\d/-]*(?:\\W*$|\\s*,|.*(?<!\\p{L})(?:${STREET})(?!\\p{L}))`, 'iu'),
   /^\W*(?:\d+\s*-\s*)?(?:jalan|jln|lorong|rue|calle|avenida|taman|tmn)\s/i,
-  // "10115 Berlin", "Poway, CA 92064" and "Springfield, IL".
-  /^\W*\d{5}\s+\p{L}/u, new RegExp(`(?<!\\p{L})(?:${STATES})[\\s,.]*\\d{5}(?:-\\d{4})?\\W*$`), new RegExp(`^[\\p{L}. ]+,\\s*(?:${STATES})\\W*$`, 'u')
+  // "10115 Berlin", "Leeds LS1 4DY", "Ottawa K1A 0B1", "Poway, CA 92064" and "Springfield, IL".
+  /^\W*\d{5}\s+\p{L}/u, /(?<![\p{L}\d])(?:[A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2}|[A-Z]\d[A-Z]\s\d[A-Z]\d)\W*$/u, new RegExp(`(?<!\\p{L})(?:${STATES})[\\s,.]*\\d{5}(?:-\\d{4})?\\W*$`), new RegExp(`^[\\p{L}. ]+,\\s*(?:${STATES})\\W*$`, 'u')
 ];
 const STREET_END = new RegExp(`(?<!\\p{L})(?:${STREET})\\W*$`, 'iu');
+/** "Kings Court" and "Harbour Road": a street without a number. */
+export const isStreet = (text: string): boolean => STREET_END.test(text);
 export const isAddress = (text: string): boolean => text.length <= 300 && ADDRESS.some(pattern => pattern.test(text));
 
 /** A line below a name that says where the name is: an address, or a place with its postal code, such as "Thane 400604", "Leeds LS9 8AG" and "Dunedin 9016". */
 const PLACE = /^\W*\p{Lu}[\p{L}.'’ -]{2,40}(?:,?\s+[A-Z]{2,3})?[\s,-]+(?:\d{4}|\d{6}|\d{3}\s\d{3}|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}|[A-Z]\d[A-Z]\s?\d[A-Z]\d|[A-Z]\d[\dW]\s?[A-Z\d]{4})\W*$/u;
+/** "1012 AB Amsterdam" and "8001 Zürich": the code stands before the town. */
+const TOWN = /^\W*(?:\d{4}\s?[A-Z]{2}\s+\p{Lu}|(?:[A-Z]{1,2}-)?\d{4}\s+\p{Lu}\p{L}{2,}(?:[ -]\p{L}{2,}){0,2}\W*$)/u;
 /** "Shop 6, Laxmi Market" and "Plot 14, Industrial Area". */
 const PREMISES = /^\W*(?:shop|plot|flat|office|warehouse|shed|gala|villa|house|building|bldg|door|gate)(?!\p{L})[\s.:#-]*(?:no\b[\s.:#-]*)?[a-z]?-?\d[\p{L}\d/-]*\s*,\s*\p{L}{2}/iu;
-export const isPlace = (text: string): boolean => isAddress(text) || (text.length <= 300 && PREMISES.test(text)) || (text.length <= 80 && PLACE.test(text) && !(['money', 'date', 'code'] as const).some(kind => labelIn(text, kind)));
+export const isPlace = (text: string): boolean => isAddress(text) || (text.length <= 300 && PREMISES.test(text)) || (text.length <= 80 && (PLACE.test(text) || TOWN.test(text)) && !(['money', 'date', 'code'] as const).some(kind => labelIn(text, kind)));
 
 const FIELD_NAMES = 'tbl|covers|empl(?:oyee)?|tel(?:ephone)?|phone|ph|fax|mobile|gst|vat|tin|abn|store|shop|branch|outlet|table|terminal|term|shift|reg(?:ister)?|pos|till|station|cashier|server|served\\s*by|staff|operator|clerk|order|member|pump|check|chk|trans(?:action)?|trx|id|guests?|pax|time(?:\\s*in)?|date|warning';
 /** "Tel: 03-555 0100", "Table 5" and "Store: REN". "Store: Alder Cafe" has a name. */
@@ -63,7 +67,7 @@ export const hasOwnLabel = (text: string): boolean => ['invoice', 'receipt', 'qu
 const hasOwnValue = (text: string): boolean => (datesIn(text).length > 0 && labelIn(text, 'date') !== null) || (/\d\W*$/.test(text) && hasOwnLabel(text));
 /** True for a field that stands beside a name and is no name: "Amount Due $1,787.48", "Due date: 5 May 2026", and "Amount enclosed $" for the hand of the customer. */
 export function isFilledField(text: string): boolean {
-  if (hasOwnValue(text) || /\p{L}[^\p{L}]*(?:[:$€£]|_{2,})\W*$/u.test(text)) return true;
+  if (hasOwnValue(text) || /\p{L}[^\p{L}]*(?:[:$€£]|_{2,})\W*$/u.test(text) || /^\W*(?:bill|ship|sold|invoice|deliver)(?:ed|ing|ped|ping|d)?\s+to\W*$/i.test(text)) return true;
   const label = labelIn(text, 'money'), amounts = amountsIn(text);
   return label !== null && amounts.length === 1 && !/\p{L}{3}/u.test(text.slice(0, label.start) + text.slice(label.end, amounts[0]!.start) + text.slice(amounts[0]!.end));
 }
@@ -101,11 +105,15 @@ export function isScrap(text: string): boolean {
   return good < 3 || good <= 1.5 * bad || (good === 3 && !/[A-Z]{3}|\p{L}\s+\p{L}/u.test(text));
 }
 
+/** "Customer Copy", "DUPLICATE" and "Original for recipient": which copy of the document this is. */
+const COPY = /^\W*(?:(?:original|duplicate|triplicate|quadruplicate|first|second|third|extra|additional)(?:\s+(?:copy|invoice))?(?:\s*(?:for|[-–:/])\s*(?:the\s+)?(?:recipient|buyer|customer|consignee|receiver|transporter|supplier|seller|assessee|accounts?|office|file|records?))?|(?:(?:the|for)\s+)?(?:customer|client|buyer|office|file|accounts?|accounting|store|merchant|driver|warehouse|vendor|supplier|your|our|original|duplicate)(?:['’]?s)?\s+copy|for\s+(?:your|our)\s+records?|(?:re-?print|copy)(?:\s+(?:\d+|of\s+(?:the\s+)?(?:invoice|original)|for\s+(?:your\s+)?records?))?)\W*$/i;
+
 /** Why a text cannot be the name of a company, or null. */
 export function notName(text: string): string | null {
   if (DOCUMENT_TITLE.test(text)) return 'This is the title of the document and not a name.';
   if (isAddress(text) || (/,\s*$/.test(text) && !ENDS_AS_COMPANY.test(text.replace(/[\s,]+$/, '')))) return 'This is an address and not a name.';
-  if (TO_CUSTOMER.test(text) || VENDOR_CELL.test(text)) return 'These are words to the reader and not a name.';
+  if (COPY.test(text)) return 'This says which copy of the document it is, and not a name.';
+  if (TO_CUSTOMER.test(text) || VENDOR_CELL.test(text) || isSlogan(text)) return 'These are words to the reader and not a name.';
   const label = labelIn(text, 'code');
   // "Cracker Barrel Store #337" has a name in front of the label.
   const numbered = label !== null && /\p{L}/u.test(text.slice(label.start, label.end)) && !/\p{L}{3}/u.test(text.slice(0, label.start)) && /\d\W*$/.test(text);
@@ -122,10 +130,17 @@ export const sameBrand = (one: string, two: string): boolean => {
 /** "Server: Ann" and "CASHIER [ANN]": a person who works in the shop. */
 const PERSON = /^\W*(?:server|cashier|operator|clerk|staff|waiter|waitress|manager|mgr|host(?:ess)?|served\s*by|employee|agent|teller|attendant)\s*(?:name)?\s*[:#[(]\W*\p{L}/iu;
 
+/** "Quality you can trust since 1984" and "Family owned and operated" are no names. "House of Garden and Home" is one. */
+export function isSlogan(text: string): boolean {
+  const words = text.match(/[\p{L}\p{N}'’]+/gu) ?? [];
+  if (words.length < 4 || words.length > 14 || ENDS_AS_COMPANY.test(text) || !/^\W*\p{Lu}/u.test(text)) return false;
+  return /(?<!\p{L})(?:you|your|yours|we|our|us)(?!\p{L})/iu.test(text) || words.filter(word => /^\p{Ll}{3,}$/u.test(word) && !LINK.test(word)).length > 1;
+}
+
 /** True for a line above a name that can be the name of the vendor too. */
 export function isRivalName(text: string, name: string): boolean {
   if (/^\W*c\/o\W*$/i.test(text)) return true;
-  if (text.replace(/[^\p{L}]/gu, '').length <= 3 || sameBrand(text, name)) return false;
+  if (text.replace(/[^\p{L}]/gu, '').length <= 3 || sameBrand(text, name) || isSlogan(text) || COPY.test(text)) return false;
   const host = greeted(text);
   if (host) return host.replace(/[^\p{L}]/gu, '').length > 3 && !sameBrand(host, name);
   if (isIntro(text) || isAddress(text) || TO_CUSTOMER.test(text) || PERSON.test(text) || (/\d/.test(text) && labelIn(text, 'code')) || hasOwnLabel(text)) return false;
@@ -135,3 +150,10 @@ export function isRivalName(text: string, name: string): boolean {
 
 /** "(894996-D)" and "Company reg. no. 1118258": the number of a company in a public register. A tax number is not here, because it can be the number of the customer. */
 export const isRegistration = (text: string): boolean => /^\W*(?:[Nn][Oo]\.?\s*)?\d{5,}\s*-?\s*[A-Z]?\W*$/.test(text) || /^\W*\([A-Z]{1,3}\d{5,}\s*-?\s*[A-Z]?\)\W*$/.test(text) || /^\W*(?:co(?:mpany)?|business|roc|ssm|reg(?:istration|istered)?)\b[\s.]*(?:(?:reg|registration|rfg|no|number|nr|id)\b[\s.]*)*[:#]?\s*\(?\d{4,}/i.test(text);
+
+/** "Alder Ltd - 12 Main Street - Dayton, OH 45402": the sender in one line, often above the window of an envelope. */
+export function isReturnAddress(text: string): boolean {
+  const [name, ...rest] = text.split(/\s*[·•|]\s*|\s[–-]\s|,\s|\s{2,}/);
+  // "Dayton, OH 45402" is a town.
+  return rest.length > (/\s[·•|–-]\s|\s{2}/.test(text) ? 0 : 1) && text.length < 200 && /\p{L}{3}/u.test(name!) && !isPlace(name!) && rest.some(isPlace);
+}

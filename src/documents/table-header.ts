@@ -1,4 +1,5 @@
 // The header of a table that has a column with an unknown name.
+import { misreadColumn } from './label-names.js';
 import { headerOf, labelIn } from './labels.js';
 import type { Header } from './labels.js';
 import type { Line } from './pages.js';
@@ -37,9 +38,12 @@ function namesApart(line: Line): Line {
   }) };
 }
 
+const USUAL: Record<string, string> = { quantity: 'Qty', price: 'Unit price', amount: 'Amount', description: 'Description', code: 'Item code', discount: 'Discount', tax: 'Tax', date: 'Date' };
 /** The line with the usual names of its columns. "Unit" is the unit of the quantity if other columns name the quantity and the price. */
 function withUsualNames(line: Line): Line {
-  const names = line.segments.map(({ text }) => NAMES.find(([pattern]) => pattern.test(text))?.[1] ?? text);
+  // OCR read a letter wrong, and the other names of the header are known.
+  const misread = line.fromImage && !/\d{2}/.test(line.text) && line.segments.length > 2 && line.segments.filter(({ text }) => wholeName(text)).length > 1;
+  const names = line.segments.map(({ text }) => NAMES.find(([pattern]) => pattern.test(text))?.[1] ?? (misread && !labelIn(text, 'cell') && !UNIT.test(text) ? USUAL[misreadColumn(text) ?? ''] : undefined) ?? text);
   const own = names.filter(name => !ONLY_UNIT.test(name));
   // "Unit fee, Cost" and "Price each, Value": the last one is the amount of the line.
   const last = names.length - 1;

@@ -7,6 +7,9 @@ import { joinReadings, visualLines, wantedWords, withParts } from '../dist/docum
 import { blocksOf, partsOfImage, withoutDarkBands, withoutHoles, withoutRules, withoutShade, withoutShadow, withoutStreaks } from '../dist/documents/scan-image.js';
 import { askAgain, boxesOf } from '../dist/documents/second-look.js';
 import { labelIn } from '../dist/documents/labels.js';
+import { labelWithDigits, misreadColumn, misreadLabel } from '../dist/documents/label-names.js';
+import { hasSameForm } from '../dist/documents/lookalike.js';
+import { isPlace, isReturnAddress } from '../dist/documents/parties.js';
 import { tableHeader } from '../dist/documents/table-header.js';
 import { tidyLines } from '../dist/documents/tidy.js';
 import { extract, invoice, only as record, reasons, start } from './record-helpers.js';
@@ -629,7 +632,7 @@ test('a part of the page that does not show the value is followed by the complet
 });
 
 test('two equal answers show the meaning of a label that is misread or not known', async () => {
-  for (const [label, printed] of [['Freignt:', 'Freight:'], ['Haulage:', 'Haulage:']]) {
+  for (const [label, printed] of [['Freigkt:', 'Freight:'], ['Haulage:', 'Haulage:']]) {
     const page = `${head}\n${table}`.replace('Tax |', `${label} | | | 4.00\nTax |`).replace('$38.50', '$42.50');
     const answer = { ...facts, shipping: '4.00', total: '$42.50' };
     const record = await one(page, answer, { look: () => ({ value: '4.00', label: printed }) });
@@ -1806,4 +1809,305 @@ test('a large name stays on one line, and a label that only the closer look show
   assert.deepEqual(joined([label, dim, number]), ['Invoice Number', '0000584']);
   // A word that OCR is not sure of is no reason to change the reading.
   assert.deepEqual(joined([{ ...label, confidence: 40 }, dim, number])[0], '0000584');
+});
+
+/** What a record says about some fields: their values, and what a person must look at. */
+const said = async (content, answer, ...names) => { const record = await one(content, { ...facts, ...answer }); return [...names.map(name => record.data[name]), opened(record)]; };
+
+test('the customer is found by its place, and the person at the customer is not the customer', async () => {
+  const under = (...block) => `Alder Electric\n12 Dock Street\nDayton, OH 45402\nInvoice No: A-1\nDate: 2026-02-03\n${block.join('\n')}\n${table}`;
+  // No label, but an address stands below the name.
+  assert.deepEqual(await said(under('Harbor Hotel', '9 Quay Road', 'Dayton, OH 45403'), { customer: 'Harbor Hotel' }, 'customer'), ['Harbor Hotel', []]);
+  // The sender in one line above the window of an envelope is the vendor.
+  const envelope = `Alder Electric - 12 Dock Street - Dayton, OH 45402\nHarbor Hotel\n9 Quay Road\nDayton, OH 45403\nInvoice No: A-1\nDate: 2026-02-03\n${table}`;
+  assert.deepEqual(await said(envelope, { customer: 'Harbor Hotel' }, 'vendor', 'customer'), ['Alder Electric', 'Harbor Hotel', []]);
+  assert.ok((await said(envelope, { vendor: 'Harbor Hotel', customer: 'Alder Electric' }))[0].length > 0, 'changed over');
+  const labelled = under('Bill To:', 'Harbor Hotel', 'Attn: Rosa Delgado', '9 Quay Road', 'Dayton, OH 45403');
+  assert.deepEqual(await said(labelled, { customer: 'Harbor Hotel' }, 'customer'), ['Harbor Hotel', []]);
+  assert.deepEqual((await said(labelled, { customer: 'Rosa Delgado' }))[0], ['customer label-mismatch']);
+  // A customer with a label that the model left out goes to a person.
+  assert.deepEqual((await said(labelled, { customer: null }))[0], ['customer maybe-missed']);
+  assert.deepEqual((await said(under('Prepared by: Rosa Delgado'), { customer: null }))[0], []);
+});
+
+test('a name that goes on below its line is not complete', async () => {
+  const page = (vendor, customer) => `${vendor.join('\n')}\n12 Dock Street\nDayton, OH 45402\nInvoice No: A-1\nDate: 2026-02-03\nBill To:\n${customer.join('\n')}\n9 Quay Road\nDayton, OH 45403\n${table}`;
+  const read = async (vendor, customer, answer = { vendor: vendor.join(' '), customer: customer.join(' ') }) => said(page(vendor, customer), answer, 'vendor', 'customer');
+  assert.deepEqual(await read(['Alder Electric Pty', 'Ltd'], ['Harbor Primary', 'School']), ['Alder Electric Pty Ltd', 'Harbor Primary School', []]);
+  assert.deepEqual((await read(['Alder Electric Pty', 'Ltd'], ['Harbor Hotel'], { vendor: 'Alder Electric Pty', customer: 'Harbor Hotel' }))[2], ['vendor partial-text']);
+  assert.deepEqual((await read(['Alder Electric'], ['Harbor Primary', 'School'], { customer: 'Harbor Primary' }))[2], ['customer partial-text']);
+  assert.deepEqual((await read(['Alder Electric'], ['Bramble', '& Sons'], { customer: 'Bramble' }))[2], ['customer partial-text']);
+  // A department and a street without a number are not the rest of a name.
+  assert.deepEqual((await read(['Alder Electric'], ['Harbor Hotel', 'Accounts Payable'], { customer: 'Harbor Hotel' }))[2], []);
+  assert.deepEqual((await read(['Alder Electric'], ['Harbor Hotel', 'Kings Court'], { customer: 'Harbor Hotel' }))[2], []);
+});
+
+test('a slogan is not the name of the vendor', async () => {
+  const page = `Quality you can trust since 1984\nAlder Electric\n12 Dock Street\nInvoice No: A-1\nDate: 2026-02-03\n${table}`;
+  assert.deepEqual(await said(page, {}, 'vendor'), ['Alder Electric', []]);
+  assert.ok((await said(page, { vendor: 'Quality you can trust since 1984' }))[0].includes('vendor label-mismatch'));
+});
+
+test('the number of a job, a customer or a quote is not the number of the order or of the invoice', async () => {
+  const page = (...lines) => `Alder Electric\nInvoice No: A-1\nDate: 2026-02-03\n${lines.join('\n')}\n${table}`;
+  for (const label of ['P/O No.', 'P.O. No.', 'Purchase Order']) assert.deepEqual(await said(page(`${label} | 77123`), { po_number: '77123' }, 'po_number'), ['77123', []], label);
+  assert.ok((await said(page('Job No | 2924'), { po_number: '2924' }))[0].length > 0);
+  // "Reference" beside "PO #" is the header of another number, so the number of the order is not lost.
+  assert.deepEqual((await said(page('Reference | PO # | Terms', '8459-X | WB762 | Net 30'), { po_number: null }))[0], ['po_number maybe-missed']);
+  // On an invoice, the number of the quote is a reference.
+  const title = `TAX INVOICE\nAlder Electric\nNo.: A-1\nQuote No: Q-491\nInvoice Date: 2026-02-03\n${table}`;
+  assert.deepEqual(await said(title, {}, 'invoice_number'), ['A-1', []]);
+});
+
+test('a header above its value wins over the words of the cell beside it', async () => {
+  const page = (left, value) => `Alder Electric\nTerms | | | Invoice No\n${left} | | | ${value}\nDate: 2026-02-03\n${table}`;
+  assert.deepEqual(await said(page('30 days from invoice date', 'A-1'), {}, 'invoice_number'), ['A-1', []]);
+  assert.deepEqual(await said(page('Due on receipt', 'A-1'), {}, 'invoice_number'), ['A-1', []]);
+});
+
+test('dates: a label above with its own value, and "Date of Invoice : 14 Jun 2026"', async () => {
+  const page = (...lines) => `Alder Electric\nInvoice No: A-1\n${lines.join('\n')}\n${table}`;
+  assert.deepEqual(await said(page('Date of Invoice : 14 Jun 2026'), { issue_date: '14 Jun 2026' }, 'issue_date', 'invoice_number'), ['2026-06-14', 'A-1', []]);
+  assert.deepEqual(await said(page('Payment Due | 21 May 2026', 'Date | 23 Apr 2026'), { issue_date: '23 Apr 2026', due_date: '21 May 2026' }, 'issue_date', 'due_date'), ['2026-04-23', '2026-05-21', []]);
+  assert.deepEqual(await said(page('Date: 2026-02-03', 'Due for payment on: 2026-03-05'), { due_date: '2026-03-05' }, 'due_date'), ['2026-03-05', []]);
+});
+
+/** The items, and other sums below them. */
+const summed = (...lines) => `${head}\n${items}\n${lines.join('\n')}`;
+test('words in a sentence are no payment, and a real payment is one', async () => {
+  for (const line of ['Terms of payment | 30 days', 'Please quote 77123 with your payment.', 'Please pay within 30 days', 'Credit No. | 75190']) {
+    const page = `Alder Electric\nCREDIT NOTE\nNumber: A-1\n${line}\nDate: 2026-02-03\nQuantity | Description | Unit Price | Amount\n2 | Copper pipe | -10.00 | -20.00\nTotal Due | | | -$20.00`;
+    assert.equal((await said(page, { subtotal: null, tax: null, total: '-$20.00', rows: [rowOf('2', 'Copper pipe', '-10.00', '-20.00')] }, 'total'))[0], -20, line);
+  }
+  assert.equal((await said(summed('Subtotal | | | 35.00', 'Tax | | | 3.50', 'Payment received | | | 10.00', 'Total Due | | | $28.50'), { total: '$28.50' }, 'total'))[0], null);
+});
+
+test('a row of sums below a row of labels', async () => {
+  const row = (labels, sums) => summed(labels.join(' | '), sums.join(' | '));
+  assert.deepEqual(await said(row(['Net', 'VAT', 'Total'], ['35.00', '3.50', '$38.50']), {}, 'subtotal', 'tax', 'total'), [35, 3.5, 38.5, []]);
+  // The model left the net amount out, and the items prove it.
+  assert.deepEqual(await said(row(['Net', 'VAT', 'Total'], ['35.00', '3.50', '$38.50']), { subtotal: null }, 'subtotal'), [35, []]);
+  const two = row(['Net', 'VAT Standard Rate 20%', '', 'VAT reduced 7%', '', 'Total'], ['35.00', '3.00', '', '0.50', '', '$38.50']);
+  assert.deepEqual(await said(two, { tax: '3.50' }, 'tax'), [3.5, []]);
+  assert.notDeepEqual(await said(two, { tax: '3.00' }, 'tax'), [3, []], 'one tax of two');
+});
+
+test('"Total net" comes before the tax, also in brackets', async () => {
+  assert.deepEqual(['Total (net)', 'Total net', 'Total'].map(text => labelIn(text, 'money').concept), ['subtotal', 'subtotal', 'total']);
+  assert.deepEqual(await said(summed('Total (net) | | | 35.00', 'VAT 10% | | | 3.50', 'Total | | | $38.50'), {}, 'subtotal', 'total'), [35, 38.5, []]);
+  assert.equal((await said(summed('Total (net) | | | 35.00', 'VAT 10% | | | 3.50'), { total: '35.00', subtotal: null, tax: null }, 'total'))[0], null);
+});
+
+test('several taxes are proved by the items if the net amount has no clear label', async () => {
+  const page = `${head}\nDescription | Quantity | Unit Price | Net\nCopper pipe | 2 | 10,00 € | 20,00 €\nPump seal kit | 3 | 5,00 € | 15,00 €\nNet | | | 35,00 €\nVAT 21% | | | 3,00 €\nVAT reduced 7% | | | 2,45 €\nTotal incl. VAT | | | 40,45 €`;
+  const record = await onText(page, { ...facts, subtotal: '35,00 €', tax: '5.45', total: '40,45 €', currency: 'EUR', rows: [rowOf('2', 'Copper pipe', '10,00 €', '20,00 €'), rowOf('3', 'Pump seal kit', '5,00 €', '15,00 €')] });
+  assert.deepEqual([record.data.subtotal, record.data.tax, record.data.total, opened(record)], [35, 5.45, 40.45, []]);
+});
+
+test('a discount in a row explains its amount', async () => {
+  const page = (discount, amount) => `${head}\nQuantity | Description | Unit Price | Disc. | Amount\n2 | Copper pipe | 10.00 | ${discount} | ${amount}\nTotal | | | | $${amount}`;
+  const read = async (discount, amount) => (await said(page(discount, amount), { subtotal: null, tax: null, total: `$${amount}`, rows: [rowOf('2', 'Copper pipe', '10.00', amount)] }))[0];
+  assert.deepEqual(await read('5%', '19.00'), []);
+  assert.ok((await read('5%', '19.40')).length > 0);
+});
+
+test('on a credit note, "Credit No." is its number and "Invoice Ref" is the invoice that it corrects', async () => {
+  const page = `Alder Electric\nCREDIT NOTE\nCredit No.: | 24-5619\nDate: 2026-02-03\nInvoice Ref: | INV-5221\nQuantity | Description | Unit Price | Amount\n2 | Copper pipe | -10.00 | -20.00\nTotal | | | -$20.00`;
+  const read = async number => { const record = await one(page, { ...facts, invoice_number: number, subtotal: null, tax: null, total: '-$20.00', rows: [rowOf('2', 'Copper pipe', '-10.00', '-20.00')] }, { numbers: [number] }); return [record.data.invoice_number, opened(record)]; };
+  assert.deepEqual(await read('24-5619'), ['24-5619', []]);
+  assert.equal((await read('INV-5221'))[0], null);
+});
+
+test('a town with its code in front is a place, and a town alone is not the address of a sender', () => {
+  for (const text of ['1012 AB Amsterdam', '8001 Zürich', 'CH-3011 Bern', 'Leeds LS1 4DY', 'Ottawa, ON K1A 0B1', 'Dayton, OH 45402']) assert.ok(isPlace(text), text);
+  for (const text of ['Harbor Hotel', 'Copper pipe']) assert.ok(!isPlace(text), text);
+  assert.deepEqual(['Alder Ltd · 12 Dock Street · 8001 Zürich', 'Dayton, OH 45402', 'Alder Ltd'].map(isReturnAddress), [true, false, false]);
+});
+
+test('a letter of a label that OCR read as a digit, and a damaged name of a column', async () => {
+  const page = `Alder Electric\nInvoice N0: A-1\nDate: 2026-02-03\n8ill To: | Harbor Hotel\nHcurs | Detai1s | UNlT PRICE | Va1ue\n2 | Copper pipe | 10.00 | 20.00\n3 | Pump seal kit | 5.00 | 15.00\nSubtota1 | | | 35.00\nTax | | | 3.50\nTota1 | | | $38.50`;
+  assert.deepEqual(await said(page, { customer: 'Harbor Hotel' }, 'customer', 'subtotal', 'total'), ['Harbor Hotel', 35, 38.5, []]);
+  // The source keeps the printed words.
+  assert.match((await one(page, { ...facts, customer: 'Harbor Hotel' })).sources.total.text, /^Tota1/);
+  assert.deepEqual(['Tota1', '8ill From', 'U0M', 'Total', 'B01', '10 pcs'].map(labelWithDigits), ['Total', 'bill From', 'UoM', null, null, null]);
+  assert.deepEqual(['Qfy', 'Hcurs', 'Copper'].map(misreadColumn), ['quantity', 'quantity', null]);
+  assert.deepEqual([hasSameForm('vai', 'vat'), hasSameForm('paicl', 'paid'), hasSameForm('tax', 'fee')], [true, true, false]);
+});
+
+test('the end of a row that OCR reads as a line of its own', async () => {
+  const split = table.replace('Pump seal kit | 5.00 | 15.00', 'Pump seal kit | 5.00\n | | | 15.00').replace('Subtotal | | | 35.00', 'Subtotal\n | | | 35.00');
+  assert.notEqual(split, table);
+  assert.deepEqual(await said(`${head}\n${split}`, {}, 'subtotal', 'tax', 'total'), [35, 3.5, 38.5, []]);
+  // One amount between a row and a label that both have none can belong to each of them.
+  const open = table.replace('Pump seal kit | 5.00 | 15.00', 'Pump seal kit | 5.00\n | | | 15.00').replace('Subtotal | | | 35.00', 'Subtotal');
+  assert.ok((await said(`${head}\n${open}`, { subtotal: null }))[0].length > 0);
+});
+
+test('dirt between two cells and at the edge of the paper, and a dash that can be a sign', async () => {
+  const far = ' | | | | | | | | ';
+  assert.deepEqual(await said(`Alder Electric\nInvoice No: | . | A-1 ${far} i\nDate: | ~ | 2026-02-03\n' .\n${table}`, {}, 'invoice_number', 'issue_date'), ['A-1', '2026-02-03', []]);
+  const total = async line => (await said(`${head}\n${table.replace('Total | | | $38.50', line)}`, {}, 'total'))[0];
+  assert.deepEqual([await total(`Total | | | $38.50 ${far} -`), await total('Total | | - | $38.50'), await total('Total | | | $38.50 -')], [38.5, null, null]);
+});
+
+test('a second look proves a short label with a damaged letter, also for the vendor', async () => {
+  const page = `${head}\n${table.replace('Tax |', 'VAI |')}`;
+  const look = label => ({ look: line => /tax/.test(line) ? { value: '3.50', label } : undefined });
+  assert.deepEqual([(await one(page, facts, look('VAT'))).data.tax, (await one(page, facts, look('Fee'))).data.tax], [3.5, null]);
+  const low = `TAX INVOICE\nInvoice No: A-1\nDate: 2026-02-03\nDue Date: 2026-03-05\nTerms: Net 30\nOrder No: 77123\nSupqlier: | | | Bill To:\nAlder Electric | | | Harbor Hotel\n12 Dock Street | | | 9 Quay Road\n${table}`;
+  const read = async label => { const record = await one(low, { ...facts, customer: 'Harbor Hotel', due_date: '2026-03-05', po_number: '77123' }, { look: line => /vendor/.test(line) ? { value: 'Alder Electric', label } : undefined }); return [record.data.vendor, opened(record)]; };
+  assert.deepEqual(await read('Supplier:'), ['Alder Electric', []]);
+  assert.equal((await read('Printed by'))[0], null);
+});
+
+test('a label names the first of two companies beside it, and "Total inc GST" is no tax', async () => {
+  const page = `${head}\nCustomer | Harbor Hotel | Ship Tc | Fenwick Trading\n${table}`;
+  assert.deepEqual(await said(page, { customer: 'Harbor Hotel' }, 'customer'), ['Harbor Hotel', []]);
+  assert.equal((await said(page, { customer: 'Fenwick Trading' }, 'customer'))[0], null);
+  assert.deepEqual(await said(`${head}\n${items}\nAmount before tax | | | 35.00\nTctal inc GST | | | $35.00`, { tax: null, total: '$35.00' }, 'total'), [35, []]);
+});
+
+test('an earlier balance and its payment stand between the total and the amount due', async () => {
+  const page = (last, more = '') => `${head}\n${table.replace('Total |', 'Total this invoice |')}\nPrevious balance | | | 50.00\nPayments received | | | -20.00\nAmount due | | | ${last}${more}`;
+  const answer = { total: '$38.50', amount_paid: '-20.00', balance_due: '68.50' };
+  assert.deepEqual(await said(page('68.50'), answer, 'total', 'balance_due'), [38.5, 68.5, []]);
+  // The amount due is not the total of the invoice, and a sum that does not fit is open.
+  assert.ok((await said(page('68.50'), { ...answer, total: '68.50' }, 'total'))[1].length > 0);
+  assert.ok((await said(page('78.50'), { ...answer, balance_due: '78.50' }, 'balance_due'))[1].length > 0);
+});
+
+test('a tax that is inside the total is not added to it', async () => {
+  const page = label => `${head}\n${items}\nTotal | | | $35.00\n${label} | | | 3.18`;
+  const answer = { subtotal: null, tax: '3.18', total: '$35.00' };
+  for (const label of ['VAT included', 'Tax included:', 'GST included in total', 'Includes GST of']) assert.deepEqual(await said(page(label), answer, 'tax', 'total'), [3.18, 35, []], label);
+  assert.ok((await said(page('VAT'), answer, 'tax', 'total'))[2].length > 0);
+  const row = `${head}\n${items}\nTotal including tax | Includes GST of | | \n$35.00 | 3.18`;
+  assert.deepEqual(await said(row, answer, 'tax', 'total'), [3.18, 35, []]);
+});
+
+test('the sum of a group of items is not the subtotal of the document', async () => {
+  const [header, first, second] = items.split('\n');
+  const page = `${head}\n${header}\nLabour\n${first}\nSubtotal Labour | | | 20.00\nMaterials\n${second}\nSubtotal Materials | | | 15.00\nTotal net | | | 35.00\nTax | | | 3.50\nTotal | | | $38.50`;
+  assert.deepEqual(await said(page, {}, 'subtotal', 'total'), [35, 38.5, []]);
+  assert.equal((await said(page, { subtotal: '20.00' }, 'subtotal'))[0], null);
+  assert.equal((await said(page, { subtotal: '15.00' }, 'subtotal'))[0], null);
+  // Without the net amount, the sums of the groups do not ask for a subtotal.
+  assert.deepEqual(await said(page.replace('Total net | | | 35.00\n', ''), { subtotal: null }, 'subtotal', 'total'), [null, 38.5, []]);
+});
+
+test('a description on three lines, and the words that say which copy this is', async () => {
+  const long = items.replace('3 | Pump', ' | with two-year warranty\n | colour: graphite\n3 | Pump');
+  const answer = text => ({ rows: [{ ...rows[0], description: text }, rows[1]] });
+  assert.deepEqual(await said(`${head}\n${table.replace(items, long)}`, answer('Copper pipe with two-year warranty colour: graphite'), 'total'), [38.5, []]);
+  assert.ok((await said(`${head}\n${table.replace(items, long)}`, answer('Copper pipe with two-year warranty colour: blue'), 'total'))[1].length > 0);
+  for (const copy of ['Original for recipient', 'DUPLICATE', 'Customer Copy', 'Triplicate for Supplier']) {
+    assert.deepEqual(await said(`${copy}\n${head}\n${table}`, {}, 'vendor'), ['Alder Electric', []], copy);
+    assert.equal((await said(`${copy}\n${head}\n${table}`, { vendor: copy }, 'vendor'))[0], null, copy);
+  }
+});
+
+test('the next page belongs to the document if the page before it says so', async () => {
+  const [first, ...more] = table.split('\n').slice(1), header = table.split('\n')[0];
+  // The amount due at the top of the first page looks like the end of a document.
+  const pages = (one, two) => [`${head}\nAmount due: $38.50\n${header}\n${first}${one}`, `${two}${header}\n${more.join('\n')}`];
+  const read = async (one, two) => (await scan(pages(one, two), [{ ...facts, balance_due: '$38.50' }], { numbers: ['A-1', null], roles: ['start', 'continues'] })).map(record => [record.pages, record.review.map(({ reason }) => reason)]);
+  assert.deepEqual(await read('\nContinued on next page', ''), [[[1, 2], []]]);
+  assert.deepEqual(await read('\n1 / 2', '2 / 2\n'), [[[1, 2], []]]);
+  assert.deepEqual(await read('', ''), [[[1, 2], ['uncertain-boundary']]]);
+  assert.deepEqual(await read('\n1 / 2', '3 / 4\n'), [[[1, 2], ['uncertain-boundary']]]);
+});
+
+test('a credit note prints a quote number as a reference, and its net amount has a sign', async () => {
+  const credit = `Alder Electric\nCREDIT NOTE\nCredit Note No: A-1\nQuote No: Q-858\nDate: 2026-02-03\nQuantity | Description | Unit Price | Amount\n-2 | Copper pipe | 10.00 | -20.00\nNet | VAT 10% | Please pay | \n-20.00 | -2.00 | -22.00`;
+  const answer = { rows: [{ quantity: '-2', description: 'Copper pipe', unit_price: '10.00', amount: '-20.00' }], subtotal: '-20.00', tax: '-2.00', total: '-22.00', currency: null };
+  assert.deepEqual(await said(credit, answer, 'invoice_number', 'subtotal', 'total'), ['A-1', -20, -22, []]);
+  assert.deepEqual(await said(credit, { ...answer, subtotal: null }, 'subtotal'), [-20, []]);
+});
+
+test('"Taxable amount" is the subtotal if the items add up to it', async () => {
+  const page = amount => `${head}\n${table.replace('Subtotal | | | 35.00', `Taxable amount | | | ${amount}`)}`;
+  assert.deepEqual(await said(page('35.00'), { subtotal: null }, 'subtotal'), [35, []]);
+  assert.ok((await said(page('30.00'), {}, 'subtotal'))[1].length > 0);
+  // Without the total there is no proof by the sums, and a person must see that the subtotal is left out too.
+  assert.deepEqual(await said(page('35.00'), { subtotal: null, total: null }), [['subtotal maybe-missed', 'total maybe-missed']]);
+});
+
+test('"Date" of a second look is not the label "Ship Date"', async () => {
+  const page = `${head.replace('Date:', 'Order Date: 2026-01-30\nShip Date: 2026-02-01\nDate:')}\n${table}`;
+  for (const date of ['2026-01-30', '2026-02-01']) {
+    const record = await one(page, { ...facts, issue_date: date }, { look: line => /date/.test(line) ? { value: date, label: 'Date:' } : undefined });
+    assert.equal(record.data.issue_date, null, date);
+  }
+});
+
+test('OCR reads letters of a label as others of the same form', async () => {
+  for (const [text, colon, label] of [['Bill tc party', false, 'bill to party'], ['Payoble by', false, 'payable by'], ['Amounl Duc', false, 'amount due'], ['SUBTOIAL', false, 'subtotal'], ['OUE DATE', false, 'due date'], ['Oue', true, 'due'], ['Tc', true, 'to'],
+    ['Farms', false, null], ['Fax Number', true, null], ['Order No', true, null], ['Tc', false, null], ['Client', true, null]]) assert.equal(misreadLabel(text, colon), label, text);
+  const page = `${head.replace('A-1', 'A-1\nBill tc party: | Harbor Hotel\nPO Nc.: | - | 77123\nPayoble by: | 2026-03-05')}\n${table.replace('Subtotal', 'SUBTOIAL')}`;
+  const answer = { customer: 'Harbor Hotel', po_number: '77123', due_date: '2026-03-05' };
+  assert.deepEqual(await said(page, answer, 'customer', 'po_number', 'due_date', 'subtotal'), ['Harbor Hotel', '77123', '2026-03-05', 35, []]);
+  for (const [field, value] of [['customer', null], ['po_number', null], ['due_date', null]]) assert.ok((await said(page, { ...answer, [field]: value }, field))[1].length > 0, `${field} left out`);
+  assert.deepEqual(await said(page, { ...answer, subtotal: null }, 'subtotal'), [35, []]);
+  // The source has the printed label.
+  const { sources } = await one(page, { ...facts, ...answer });
+  assert.match(sources.due_date.text, /Payoble by/);
+});
+
+test('words and spots near an amount that do not change it', async () => {
+  // "0008419" is a number and not "in thousands", and the header of the items is not about the amount above it.
+  const top = `${head}\nBalance Due | Invoice No\n$38.50 | 0008419\nHourly rate | Description | Hours | Amount\n10.00 | Copper pipe | 2 | 20.00\n5.00 | Pump seal kit | 3 | 15.00\nSubtotal | | | 35.00\nTax | | | 3.50\nTotal | | | $38.50`.replace('A-1', '0008419');
+  assert.deepEqual(await said(top, { invoice_number: '0008419', balance_due: '$38.50' }, 'balance_due'), [38.5, []]);
+  assert.deepEqual(await said(`${head}\n${table}\nAmount Paid | | | 8.50\nBalance Due | i | | 30.00`, { amount_paid: '8.50', balance_due: '30.00' }, 'balance_due'), [30, []]);
+  // "Rounding" in a row of sums is about its own column only.
+  const row = `${head}\n${items}\nSubtotal | Tax | Rounding | Total\n35.00 | 3.51 | -0.01 | $38.50`;
+  assert.deepEqual(await said(row, { tax: '3.51' }, 'subtotal', 'tax', 'total'), [35, 3.51, 38.5, []]);
+});
+
+test('the words below a name: a slogan, the rest of the name, and a freight company', async () => {
+  const page = second => `Alder Fencing\n${second}\n12 Dock Street\nDayton, OH 45402\nInvoice No: A-1\nDate: 2026-02-03\nBill To: | Harbor Hotel\n${table}`;
+  const read = second => said(page(second), { vendor: 'Alder Fencing', customer: 'Harbor Hotel' }, 'vendor');
+  assert.deepEqual(await read('A family business'), ['Alder Fencing', []]);
+  assert.deepEqual(await said(`Vega Freight\nLines\n12 Dock Street\nDayton, OH 45402\nInvoice No: A-1\nDate: 2026-02-03\nBill To: | Harbor Hotel\n${table}`, { vendor: 'Vega Freight Lines', customer: 'Harbor Hotel' }, 'vendor'), ['Vega Freight Lines', []]);
+  assert.equal((await read('Supply'))[0], null);
+});
+
+test('a receipt with the short name of the shop, cash, and an address in one line', async () => {
+  const receipt = `COSTCO\nWHOLESALE\n12 Dock Street\nDayton, OH 45402\n2026-02-03\nCopper pipe | 20.00\nPump seal kit | 5.00\nTotal | 25.00\nCash | 50.00\nChange | 25.00\nThank you for shopping at COSTCO WHOLESALE`;
+  const answer = { invoice_number: null, vendor: 'COSTCO', subtotal: null, tax: null, total: '25.00', currency: null, rows: [{ description: 'Copper pipe', amount: '20.00' }, { description: 'Pump seal kit', amount: '5.00' }] };
+  assert.deepEqual((await said(receipt, answer, 'vendor', 'total')).slice(0, 2), ['COSTCO', 25]);
+  assert.equal((await said(receipt.replace('COSTCO\nWHOLESALE\n12 Dock Street', 'Unit 5, Alder Tower\nAlder Tower, Dock Road, Dayton, OH 45402'), { ...answer, vendor: 'Alder Tower, Dock Road, Dayton, OH 45402' }, 'vendor'))[0], null);
+});
+
+test('the end of a description with a number in it does not belong to the row of sums below it', async () => {
+  for (const [first, second] of [['Extension cord', '12/3, 50 ft'], ['Downspout, white,', '10 ft'], ['Cedar fence panel', '6x8']]) {
+    const page = `${head}\nQuantity | Description | Unit Price | Amount\n2 | Copper pipe | 10.00 | 20.00\n3 | ${first} | 5.00 | 15.00\n | ${second}\n | | Merchandise Total | 35.00\n | | Tax | 3.50\n | | Total | $38.50`;
+    assert.deepEqual(await said(page, { rows: [rows[0], { ...rows[1], description: `${first} ${second}` }] }, 'subtotal'), [35, []], second);
+  }
+});
+
+test('the line of an address at the top does not make the next line the name of the shop', async () => {
+  const receipt = 'BATHURSTST.POSTSHOP 7000\nCARDPACK SIMx1 | 5.00\nTOTAL | $5.00\nInvoice No: A-1\nDate: 2026-02-03';
+  const answer = { invoice_number: 'A-1', issue_date: '2026-02-03', subtotal: null, tax: null, total: '$5.00', rows: [] };
+  assert.ok((await said(receipt, { ...answer, vendor: 'CARDPACK SIMx1' }))[0].includes('vendor conflict'));
+  const town = '200BOUL.CAVENDISH\nVille St-Laurent-H4R2J7\nMagasin 33\nPicard Tools Inc\nTOTAL | $5.00\nInvoice No: A-1\nDate: 2026-02-03';
+  assert.ok((await said(town, { ...answer, vendor: 'Ville St-Laurent-H4R2J7' }))[0].some(text => text.startsWith('vendor')));
+});
+
+test('a second look does not take the label "Job Site:" away from the name of another customer', async () => {
+  const page = `INVOICE | Alder Electric\n | 12 Dock Street\n | Tucson, AZ 85701\nHarbor Hotel | Job Site: | Rosewood Clinic\n1500 Technology Way | | 9 Quay Road\nDayton, OH 45402 | | Albany, NY 12207\nInvoice No: A-1\nDate: 2026-02-03\n${table}`;
+  const record = await one(page, { ...facts, customer: 'Rosewood Clinic' }, { look: line => /customer/.test(line) ? { value: 'Rosewood Clinic', label: null } : undefined });
+  assert.equal(record.data.customer, null);
+  assert.ok(opened(record).includes('customer label-mismatch'));
+});
+
+test('two equal answers do not change a total that a printed rounding explains', async () => {
+  const page = `${head}\n${table.replace('Tax | | | 3.50', 'Round off | | | 0.02').replace('Total | | | $38.50', 'Grand Total | | | $35.02')}`;
+  const wrong = { ...facts, tax: null, total: '$35.00' };
+  assert.equal((await one(page, wrong, { look: line => /total/.test(line) ? { value: '$35.00', label: 'Grand Total' } : undefined })).data.total, null);
+});
+
+test('the net amount beside the total in a row of sums is the subtotal, and "Paymenf Due" is a due date', async () => {
+  const page = `${head}\nTotal: $35.00\n${table.split('\n').slice(0, 3).join('\n')}\nNet | Total to pay\n35.00 | 35.00`;
+  assert.deepEqual(await said(page, { subtotal: null, tax: null, total: '$35.00' }, 'subtotal', 'total'), [35, 35, []]);
+  assert.ok((await said(`${head}\nPaymenf Due: 2026-03-05\n${table}`, {}))[0].includes('due_date maybe-missed'));
 });

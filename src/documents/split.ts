@@ -3,7 +3,7 @@
 import { AdapterError } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
 import type { ModelProvider, ModelResponse } from '../types.js';
-import { amountsIn, codeSpots, CURRENCIES, hasWords, isMisreadPage, isSummary, labelIn, onSlip, pageOf, remembering, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
+import { isInvoiceTitle, amountsIn, codeSpots, CURRENCIES, hasWords, isMisreadPage, isSummary, labelIn, onSlip, pageOf, remembering, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
 import { distance, hasExtraLetter, hasOtherDigit, isMisreadOnce, looksSame, shape } from './lookalike.js';
 import { DOCUMENT_TITLE } from './parties.js';
 import { tableHeader } from './table-header.js';
@@ -37,6 +37,7 @@ interface Segment {
   /** The line number and the text of the start do not agree. */
   doubtful: boolean;
 }
+const CONTINUED = /^\W*(?:(?:invoice|items?|table|details?|this\s+invoice|statement)\s+)?(?:(?:is\s+)?continue[sd]|cont['’.]?d?|carried\s+(?:forward|over))\W*(?:(?:to|on|over)\W*)?(?:the\s+)?(?:next|following|overleaf|over|page\s+\d+|p\.\s*\d+)?(?:\s*page)?\W*$|^\W*(?:please\s+)?(?:turn\s+over|see\s+(?:the\s+)?next\s+page)\W*$/i;
 export interface FoundRecord { segments: Segment[]; number: string | null; flags: RecordReview[]; /** A scan before this one that has almost the same text. If all values are the same too, it is a copy. */ copyOf?: FoundRecord }
 
 const RESPONSE = object({
@@ -74,7 +75,7 @@ export const pageText = (lines: Line[]): string => lines.map(line => `${line.id}
 /** The numbers that code finds next to a document number label. On a page with an invoice number, "Quote ref. Q-4601" is a reference. */
 function ownNumbers(lines: Line[]): Spot[] {
   const spots = codeSpots(lines, OWN_NUMBER);
-  const invoices = new Set(spots.filter(({ concept }) => concept === 'invoice').map(({ line }) => line.page));
+  const invoices = new Set([...spots.filter(({ concept }) => concept === 'invoice').map(({ line }) => line.page), ...lines.filter(({ segments }) => segments.some(({ text }) => isInvoiceTitle(text))).map(({ page }) => page)]);
   return spots.filter(({ concept, line }) => concept !== 'quote' || !invoices.has(line.page));
 }
 const labeledNumbers = (lines: Line[]): string[] => [...new Set(ownNumbers(lines).map(spot => normal(spot.text)))];
@@ -441,7 +442,9 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       // A page with its own total after a complete document is a copy or another document, also if the model says "continues".
       // The second page of two, with the same number and behind one page whose count OCR lost, is the rest of the document.
       const rest = n !== null && n > 1 && segment.image && before !== null && !previous?.position && before.segments.length === n - 1;
-      const again = closed && !follows && !rest && hasTotal(segment.lines);
+      // "Continued on next page" at the end of the page before this one.
+      const announced = previous !== undefined && previous.page === page.page - 1 && segment.role === 'continues' && previous.lines.slice(-4).some(line => line.segments.some(({ text }) => CONTINUED.test(text)));
+      const again = closed && !follows && !rest && !announced && hasTotal(segment.lines);
       if (segment.number && before && before.number === segment.number && !again && !(n === 1 && before.segments.length) && (segment.role === 'continues' || n !== null || !closed)) {
         target = before;
         if (n !== null && previous?.position && n !== previous.position.n + 1) reason = ['page-out-of-order', `Page ${page.page} is part ${n} of this document, but it comes after part ${previous.position.n}.`];
@@ -454,7 +457,7 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
         reason = ['page-out-of-order', `Page ${page.page} belongs to this record by its number and page count, but it is in another place in the file.`];
       } else if (segment.role === 'continues' && !segment.number && before) {
         target = before;
-        if (!follows && (closed || n === 1 || (n !== null && before.segments.at(-1)!.position))) reason = ['uncertain-boundary', `Nothing on page ${page.page} shows which record it belongs to.`];
+        if (!follows && ((closed && !announced) || n === 1 || (n !== null && before.segments.at(-1)!.position))) reason = ['uncertain-boundary', `Nothing on page ${page.page} shows which record it belongs to.`];
       } else if (segment.role === 'continues' && segment.number && before && !before.number && !closed) {
         target = before;
         reason = ['uncertain-boundary', `The document number appears first on page ${page.page}.`];

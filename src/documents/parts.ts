@@ -50,7 +50,9 @@ function pairsFor(lines: Line[], list: Amount[], whole: number): Pair[] {
   const places = new Map<number, number[]>();
   list.forEach((item, at) => places.set(item.value, [...places.get(item.value) ?? [], at]));
   const near = (at: number): string => { const { line } = list[at]!; return [line - 1, line, line + 1].map(index => lines[index]?.text.slice(0, 300) ?? '').join(' '); };
-  const some = (at: number[], pattern: RegExp, around = false): boolean => at.some(index => pattern.test(around ? near(index) : list[index]!.words));
+  /** The words in front of the amount, or its label in the row above: "Net | VAT | Total" above "100.00 | 20.00 | 120.00". */
+  const own = ({ bare, head, words }: Amount): string => bare && head ? head : words;
+  const some = (at: number[], pattern: RegExp, around = false): boolean => at.some(index => pattern.test(around ? near(index) : own(list[index]!)));
   const rates = (at: number[]): number[] => at.flatMap(index => [...near(index).matchAll(RATE)].map(match => Number(match[1]!.replace(',', '.')) / 100));
   const ends = places.get(whole) ?? [], end = ends.at(-1) ?? -1;
   const signsOf = (from: number[], at: number[], net: number | null, tax: number): Signs => {
@@ -65,7 +67,10 @@ function pairsFor(lines: Line[], list: Amount[], whole: number): Pair[] {
   // "Subtotal 39.20, Loyalty -15.00, Tax 1.82, Total 26.02": an amount alone on its line with this label is the subtotal. If the label is one line off, that amount is the tax.
   const labeled = list.filter(item => ONLY_SUB.test(item.words) && item.value > 0 && item.value !== whole && list.every(other => other === item || other.line !== item.line)).map(item => item.value);
   const rival = (net: number, tax: number | null): boolean => labeled.length > 0 && !labeled.includes(net) && labeled.some(value => value !== tax);
+  // "Total 116.24 | Paid 29.06 | Amount due 87.18" adds up too.
+  const isPaid = (at: number[], more: string[] = []): boolean => at.every(index => ['paid', 'balance', 'previous', 'change', ...more].includes(list[index]!.concept ?? ''));
   for (const [tax, at] of places) {
+    if (isPaid(at) && isPaid(places.get(whole - tax) ?? [], ['due', 'total'])) continue;
     if (tax <= 0 || tax > whole * 0.35) continue;
     const net = whole - tax, from = places.get(net);
     if (from) pairs.push({ net: net / 100, tax: tax / 100, signs: { ...signsOf(from, at, net, tax), pair: true, rival: rival(net, tax) } });
@@ -83,13 +88,13 @@ function pairsFor(lines: Line[], list: Amount[], whole: number): Pair[] {
     const between = [...new Set(list.slice(first + 1, last).map((item, at) => first + 1 + at).filter(index => ![0, net, whole].includes(list[index]!.value) && !list[index]!.cash && !list[index]!.change))];
     const values = new Map(between.map(index => [list[index]!.value, index]));
     if (values.size < 2 || [...values.keys()].reduce((sum, value) => sum + value, 0) !== whole - net) continue;
-    const taxes = [...values.values()].filter(index => some([index], TAX) || (list[index]!.bare && some([index], TAX, true)));
+    const taxes = [...values.values()].filter(index => some([index], TAX) || (list[index]!.bare && !list[index]!.head && some([index], TAX, true)));
     const tax = taxes.length === 1 ? list[taxes[0]!]!.value : null;
     pairs.push({ net: net / 100, tax: tax !== null && tax > 0 ? tax / 100 : null, signs: { ...(tax !== null ? signsOf([first], taxes, net, tax) : signsOf([first], [], net, 0)), chain: true, rival: rival(net, tax) } });
     break;
   }
   // "Subtotal 24.00, Total 24.00"
-  const own = ends.filter(index => list[index]!.sub || SUB.test(list[index]!.words)), beside = ends.filter(index => SUB.test(near(index)));
-  if (beside.length) pairs.push({ net: whole / 100, tax: null, signs: { equal: true, rival: labeled.some(value => !places.has(whole - value)), subOwn: own.length > 0, subNear: true, netTwice: ends.length > 1, mixed: ends.some(index => !beside.includes(index)) } });
+  const same = ends.filter(index => list[index]!.sub || SUB.test(list[index]!.words)), beside = ends.filter(index => SUB.test(near(index)));
+  if (beside.length) pairs.push({ net: whole / 100, tax: null, signs: { equal: true, rival: labeled.some(value => !places.has(whole - value)), subOwn: same.length > 0, subNear: true, netTwice: ends.length > 1, mixed: ends.some(index => !beside.includes(index)) } });
   return pairs;
 }

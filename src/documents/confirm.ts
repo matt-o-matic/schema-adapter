@@ -1,7 +1,7 @@
 // Asks the model a second time about the values that did not pass the checks, and compares the answers. The second question does
 // not show the first answer. Two equal answers show what an unknown label means, or which word OCR misread. The lines get the
 // known label or the correct word, and then all checks run again: the other amounts, the columns and the sums must still agree.
-import { distance, looksSame, withLetters } from './lookalike.js';
+import { distance, hasSameForm, looksSame, withLetters } from './lookalike.js';
 import { amountsIn, codeSpots, conceptOf, datesIn, labelIn, remembering, withoutWeekday, type Kind } from './labels.js';
 import { throwIfAborted } from '../errors.js';
 import { normalizeName } from '../names.js';
@@ -129,7 +129,7 @@ function isLabel(text: string, label: string, scanned: boolean): boolean {
   const [have, wanted] = [signs(text), signs(label)];
   if (!have || !wanted) return false;
   if (have === wanted || (wanted.length >= 4 && have.endsWith(wanted))) return true;
-  return scanned && ((have.length === wanted.length + 1 && have.startsWith(wanted)) || (wanted.length >= 5 && distance(have, wanted) * 5 <= wanted.length) || (wanted.length === 4 && have.length === 4 && distance(have, wanted) === 1));
+  return scanned && (hasSameForm(have, wanted) || (have.length === wanted.length + 1 && have.startsWith(wanted)) || (wanted.length >= 5 && distance(have, wanted) * 5 <= wanted.length) || (wanted.length === 4 && have.length === 4 && distance(have, wanted) === 1));
 }
 
 /** The printed words that name a value, beside it or above it. Null if they stand in no such place. */
@@ -163,7 +163,9 @@ function relabel(lines: Line[], spot: Spot, label: string, kind: Kind, concept: 
   // "Balance due" is an accepted label of the total, and it names the balance too, so it stays.
   const shared = labelIn(label, kind)?.concept;
   const stays = kind === 'money' && (shared === 'balance' || (shared === 'due' && !/\bnet\b/i.test(label))) && shared !== concept && (ACCEPTED[concept ?? ''] ?? []).includes(shared);
-  const names = (text: string): boolean => isLabel(text, label, Boolean(fromImage)) && !(stays && signs(text) === signs(label));
+  // "Date" is not the label in "Ship Date".
+  const longer = (text: string): boolean => signs(text) !== signs(label) && labelIn(text, kind) !== null && isOther(text, kind, concept, lines, meanings);
+  const names = (text: string): boolean => isLabel(text, label, Boolean(fromImage)) && !(stays && signs(text) === signs(label)) && !longer(text);
   const place = placeOfLabel(lines, spot, kind, names);
   if (!place) return null;
   if (kind !== 'cell') return withLabel(lines, place, known, spot);
@@ -186,9 +188,9 @@ function unknownLabel({ kind, child }: Target, { value, label }: Look, item: Rea
   return place ? { lines: item.lines, label: { kind: labels, text: label, ...place } } : { lines: [line], label: { kind: labels, text: label, index: 0, segment: 0, start: 0, end: label.length } };
 }
 
-/** The lines without the cells in front of the name of the vendor, for example a title such as "Work Statement". Null if the name is not in the first lines. */
+/** The lines without the cells in front of the name of the vendor, for example a title such as "Work Statement". Null if the name is not in the first lines, or if a label such as "Job Site:" stands in front of it. */
 function withoutFront(lines: Line[], { index, segment, start }: Spot): Line[] | null {
-  if (!segment || start || index >= 5) return null;
+  if (!segment || start || index >= 5 || lines[index]!.segments.slice(0, segment).some(({ text }) => labelIn(text, 'party'))) return null;
   return lines.map((line, at) => { if (at !== index) return line; const segments = line.segments.slice(segment); return { ...line, segments, text: segments.map(item => item.text).join('  ') }; });
 }
 
@@ -491,6 +493,9 @@ function settle({ target, look: answer, meanings }: Answered, item: Reading, pag
     const named = (part: string, { segments }: Line): boolean => segments.flatMap(({ text }) => amountsIn(text)).length === 1
       && segments.some(({ text }) => (look.label && isLabel(text.replace(part, ''), look.label, true)) || labelIn(text, 'money')?.concept === concept);
     const other = nearestSpot(look.value, lines, within, 1 / 2, (part, line) => signs(part) !== signs(look.value) && Math.abs(digits(part).length - digits(look.value).length) <= 1 && named(part, line));
+    // "Subtotal 100.45, Rounding 0.02, Total 100.47": a printed amount explains the difference, so OCR read the total right.
+    const cents = (text: string): number => Number(digits(text)), gap = other ? Math.abs(cents(textAt(lines, other)) - cents(look.value)) : 0;
+    if (gap && lines.some(({ segments }) => segments.some(({ text }) => amountsIn(text).some(({ number, money }) => money && cents(number) === gap)))) return [];
     const corrected = other && withText(lines, other, first!);
     return corrected ? [{ raw, lines: corrected }, ...labeled(raw, true, corrected)].map(change => ({ ...change, proofs: [column.name] })) : [];
   }
@@ -498,7 +503,7 @@ function settle({ target, look: answer, meanings }: Answered, item: Reading, pag
   function labeled(values: RawRecord, allowed: boolean, text = lines): Change[] {
     if (!allowed || !labels) return [];
     return placesOf(text).flatMap(spot => {
-      if (kind === 'party' && (!look.label || concept !== 'customer')) { const changed = withoutFront(text, spot); return changed ? [{ raw: values, lines: changed, ...number }] : []; }
+      if (kind === 'party' && (!look.label || (concept !== 'customer' && labelIn(look.label, 'party')?.concept !== 'vendor'))) { const changed = concept === 'customer' ? null : withoutFront(text, spot); return changed ? [{ raw: values, lines: changed, ...number }] : []; }
       if (!look.label) return [];
       const named = (from: Line[], at: Spot): Line[] | null => relabel(from, at, look.label!, labels, concept, column.name, meanings);
       const cells = kind === 'party' ? null : isolated(text, spot, look.label, labels);

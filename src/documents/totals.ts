@@ -1,7 +1,7 @@
 // Finds the total of a receipt from its amounts. A label can be damaged, missing, or printed one
 // line away from its amount. The arithmetic does not depend on the labels: a subtotal and its tax
 // add up to the total, cash less change is the total, and a card pays the total.
-import { amountsIn, labelAt, plainNumber, readsWhole } from './labels.js';
+import { amountsIn, cellsAt, labelAt, labelIn, plainNumber, readsWhole } from './labels.js';
 import type { Line } from './pages.js';
 
 const word = (...words: string[]): RegExp => new RegExp(`(?<!\\p{L})(?:${words.join('|')})(?!\\p{L})`, 'iu');
@@ -21,7 +21,8 @@ const REGISTERED = /\bcap(?:ital|\.)|\bc\.?\s?r\.?\s?c\b|matr[ií]c|regist[or]|\
 /** "Tota", "otal" and "Toral": the word with one letter that is wrong or missing. */
 const DAMAGED = /(?<!\p{L})(?:\p{L}?otal|t\p{L}?tal|to\p{L}?al|tot\p{L}?l|tota\p{L}?)(?!\p{L})/iu;
 const EXCLUDED = /\b(?:excl\w*|ex|before|without|net\s*sales?|vatable|taxable|ohne|hors|sin|h\.?t)\b/i;
-const SUB = /s[uo][bdh][\s.-]{0,2}t[ot]|\bsubt/i;
+/** "Total net 100.00" comes before the tax. "Total net to pay" does not. */
+const SUB = /s[uo][bdh][\s.-]{0,2}t[ot]|\bsubt|\btotal\s*[(-]?\s*nett?\b(?!\s+(?:to\s+pay|pay|due|payable))/i;
 const TIP = /tips?\b|gratuity|gorjeta|trinkgeld|propina|pourboire|mancia/i;
 const ROUND = /round|\bound|\brnd\b|\badj/i;
 const TOTALS = new Set(['total', 'due']);
@@ -45,7 +46,7 @@ const MOST = 400;
 const REACH = 9;
 
 /** All values are whole cents. */
-export interface Amount { words: string; line: number; value: number; concept: string | null; bare: boolean; total: boolean; sub: boolean; saved: boolean; excluded: boolean; change: boolean; shifted: boolean; due: boolean; cash: boolean; card: boolean; round: boolean; near: boolean; amount: boolean; unit: boolean; tip: boolean; paid: boolean; given: boolean; above: boolean }
+export interface Amount { words: string; /** The cell above the amount, in a row of amounts below a row of labels. */ head: string; line: number; value: number; concept: string | null; bare: boolean; total: boolean; sub: boolean; saved: boolean; excluded: boolean; change: boolean; shifted: boolean; due: boolean; cash: boolean; card: boolean; round: boolean; near: boolean; amount: boolean; unit: boolean; tip: boolean; paid: boolean; given: boolean; above: boolean }
 interface Payment { cash: boolean; given: number; back: number; total: number; at: number; from: number }
 
 export interface Candidate {
@@ -70,6 +71,9 @@ export interface Candidate {
 
 /** True for a label in the header of a column, above an item with its own words and numbers. */
 function farLabel(lines: Line[], index: number, label: number): boolean {
+  // "Net | VAT | Total" above "100.00 | 20.00 | 120.00" is a row of sums. "Qty | Price | Total" is the header of the items.
+  const [titles, row] = [lines[label]!.segments, lines[index]!.segments];
+  if (index - label === 1 && titles.length > 1 && titles.length === row.length && !titles.some(({ text }) => ['description', 'quantity', 'price', 'code'].includes(labelIn(text, 'cell')?.concept ?? ''))) return false;
   return Math.abs(label - index) > 1 || (label < index && (/\p{L}{3}/u.test(lines[index]!.text) || (lines[index]!.text.match(/\d+(?:[.,]\d+)*/g)?.length ?? 0) > 2));
 }
 
@@ -86,13 +90,15 @@ export function amountsOf(lines: Line[], mark: '.' | ',' | 'mixed' | null): Amou
         // "Change 500" on a receipt that prints "19,500".
         const last = !/\d/.test(text.slice(amount.end)) && !line.segments.slice(segment + 1).some(item => /\d/.test(item.text));
         const concept = (): string => labelAt(lines, index, segment, amount.start, 'money')?.concept ?? '';
-        const small = !amount.money && last && ((/^\d{1,3}$/.test(amount.number) && readsWhole() && (CHANGE.test(words) || SMALL.has(concept())))
+        // "Please pay within 30 days" has no amount.
+        const small = !amount.money && last && !/^\s*(?:(?:business|working|calendar)\s+)?(?:days?|weeks?|months?)\b/i.test(text.slice(amount.end)) && ((/^\d{1,3}$/.test(amount.number) && readsWhole() && (CHANGE.test(words) || SMALL.has(concept())))
           || (/^\d{2,7}$/.test(amount.number) && WHOLE_LABEL.has(concept()) && !COUNTED.test(words)) || (/^\d{3,7}$/.test(amount.number) && bareDocument));
         const plain = amount.money || small ? plainNumber(amount.number, mark) : null;
         if (plain === null) { from = `${words} `; return []; }
         // The digits of a code or of a payment slip.
         if (REGISTERED.test(words) || /^\d{8,}/.test(plain)) return [];
-        return [{ line: index, value: Math.round(Number(plain) * 100) * (amount.negative ? -1 : 1), concept: labelAt(lines, index, segment, amount.start, 'money')?.concept ?? null, words, behind: text.slice(amount.end, amount.end + 60), cents: /[.,]\d{2}$/.test(amount.number), bare: !/\p{L}{2}|%/u.test(words), far: farLabel(lines, index, labelAt(lines, index, segment, amount.start, 'money')?.index ?? index), unit: UNIT.test(words) || /\.\d{3}$/.test(plain) }];
+        const titles = lines[index - 1], head = titles && titles.page === line.page && titles.segments.length > 1 && line.segments.length > 1 && !titles.segments.some(item => amountsIn(item.text).some(({ money }) => money)) ? cellsAt(lines, index - 1, line.segments[segment]!, line.page) : [];
+        return [{ head: head.length === 1 ? head[0]! : '', line: index, value: Math.round(Number(plain) * 100) * (amount.negative ? -1 : 1), concept: labelAt(lines, index, segment, amount.start, 'money')?.concept ?? null, words, behind: text.slice(amount.end, amount.end + 60), cents: /[.,]\d{2}$/.test(amount.number), bare: !/\p{L}{2}|%/u.test(words), far: farLabel(lines, index, labelAt(lines, index, segment, amount.start, 'money')?.index ?? index), unit: UNIT.test(words) || /\.\d{3}$/.test(plain) }];
       });
       from += ` ${text.slice(at)}`;
       return amounts;
@@ -105,15 +111,15 @@ export function amountsOf(lines: Line[], mark: '.' | ',' | 'mixed' | null): Amou
   const wordsAt = (index: number): string => lines[index] && !used.has(index) ? lines[index]!.text : '';
   const list = found.map(({ words, behind, cents, ...item }) => {
     // An amount that stands alone can have its words on the line above it or below it.
-    const around = item.bare ? [wordsAt(item.line - 1), wordsAt(item.line + 1)] : [words];
-    const saved = SAVED.test(words) || PRIZE.test(behind) || (item.bare && item.concept !== null && SAVED.test(wordsAt(item.line - 1)));
+    const around = item.bare && item.head ? [item.head] : item.bare ? [wordsAt(item.line - 1), wordsAt(item.line + 1)] : [words];
+    const saved = SAVED.test(words) || PRIZE.test(behind) || (item.bare && item.concept !== null && SAVED.test(item.head || wordsAt(item.line - 1)));
     const [excluded, sub] = [EXCLUDED.test(words), SUB.test(words)];
     return {
       ...item, words, saved, excluded, sub,
       total: (TOTALS.has(item.concept ?? '') && !item.far && !saved && !excluded && !sub && !GIVEN.test(words)) || (!saved && !excluded && !sub && item.concept === null && DAMAGED.test(words)) || (item.concept === 'count' && cents && /total/i.test(words) && !saved && !excluded) || /^\W*due\W*$/i.test(words) || (/\b(?:amount|amt)\b.*\bincl/i.test(words) && !/\btax\s*amount/i.test(words)) || DUE.test(words),
       amount: AMOUNT.test(words) && !/tax|gst|vat|change|tip|discount|cash/i.test(words), near: item.bare && item.concept === null && around.some(text => /total|amount|due/i.test(text) && !SUB.test(text) && !SAVED.test(text)),
       change: around.some(text => CHANGE.test(text)), shifted: CASH.test(words) && CHANGE.test(wordsAt(item.line + 1)), due: /\b(?:due|payable|a\s+pa\p{L}ar|da\s+pagare|[àa]\s+payer|zu\s+zahlen|te\s+betalen)(?!\p{L})/iu.test(words) || DUE.test(words), cash: around.some(text => CASH.test(text)), card: !saved && around.some(text => CARD.test(text)),
-      tip: TIP.test(words) || (item.concept === 'tip' && !/servi[cs]/i.test(words)), paid: PAID.test(words), given: /total/i.test(words) && GIVEN.test(words) && !saved && !excluded && !sub, above: ONLY_TOTAL.test(wordsAt(item.line + 1)) && !(used.has(item.line + 2) && !/\p{L}{3}/u.test(lines[item.line + 2]!.text)), round: ROUND.test(words) || ROUND.test(wordsAt(item.line - 1))
+      tip: TIP.test(words) || (item.concept === 'tip' && !/servi[cs]/i.test(words)), paid: PAID.test(words), given: /total/i.test(words) && GIVEN.test(words) && !saved && !excluded && !sub, above: ONLY_TOTAL.test(wordsAt(item.line + 1)) && !(used.has(item.line + 2) && !/\p{L}{3}/u.test(lines[item.line + 2]!.text)), round: ROUND.test(words) || ROUND.test(item.bare && item.head ? item.head : wordsAt(item.line - 1))
     };
   });
   const values = new Set(list.map(item => item.value));
@@ -143,6 +149,10 @@ function paymentsOf(list: Amount[]): Payment[] {
       const first = changes === 0;
       if (back.change) changes++;
       if (given.value <= 0 || paid <= 0 || back.value === 0 || (PARTS.has(back.concept ?? '') && !back.change && !back.shifted)) continue;
+      const next = list[at + 1];
+      if (!back.change && next && next.line === back.line && Math.abs(back.value) + Math.abs(next.value) === given.value) continue;
+      // "Net 100.00, VAT 20.00, Amount 120.00", and below it the table "20% | 100.00 | 20.00".
+      if (!back.change && Math.abs(back.value) !== paid && list.slice(Math.max(0, from - REACH), from).some(item => Math.abs(item.value) === Math.abs(back.value))) continue;
       const beside = at === from + 1 && back.bare;
       // "17.70 / Total 20.00 / Cash 2.30 / Change": each label is one line above its amount.
       const before = from > 0 && list[from - 1]!.value === paid;
@@ -212,7 +222,12 @@ export function rankTotals(lines: Line[], mark: '.' | ',' | 'mixed' | null): Can
   const refund = list.filter(item => item.value < 0).length * 2 > list.filter(item => item.value !== 0).length;
   const summary = list.findIndex(item => item.total || item.sub || (!item.saved && ['tax', 'subtotal', 'change', 'tendered'].includes(item.concept ?? '')));
   // "Total 75.00, Deposit 30.00, Amount due 45.00": the last amount is the rest after a payment.
-  const rests = new Set(list.flatMap((item, at) => item.total && item.value > 0 ? list.slice(at + 1, at + REACH).filter(other => other.value !== 0 && (other.cash || other.card || ['paid', 'tendered', 'previous'].includes(other.concept ?? ''))).map(other => item.value - Math.abs(other.value)) : []));
+  // "Current charges 75.00, Previous balance 50.00, Payments -50.00, Balance due 75.00": the same with an earlier balance.
+  const rests = new Set(list.flatMap((item, at) => {
+    if (!item.total || item.value <= 0) return [];
+    const after = list.slice(at + 1, at + REACH).filter(other => other.value !== 0), paid = after.filter(other => other.cash || other.card || ['paid', 'tendered', 'previous'].includes(other.concept ?? '')).map(other => Math.abs(other.value));
+    return [...paid.map(value => item.value - value), ...list.slice(Math.max(0, at - REACH), at + REACH).filter(other => other.concept === 'previous' && other.value !== 0).flatMap(other => [0, ...paid].map(value => item.value + other.value - value))];
+  }));
   const tips = list.filter(item => item.tip && item.value > 0).map(item => item.value);
   // The total stands directly above its subtotal, and the parts below the subtotal add up to it.
   const reversed = new Map<number, number>();
@@ -242,7 +257,7 @@ export function rankTotals(lines: Line[], mark: '.' | ',' | 'mixed' | null): Can
         // "Subtotal 37.20, Discount 37.20, Total 0.00"
         if (next.value === 0 && (next.total || next.sub) && value > 0 && list.slice(i + 1, to).some(item => !item.cash && !item.card && Math.abs(item.value) === value && (item.value < 0 || item.concept === 'discount' || item.saved))) result.less = true;
         if (next.value <= 0) continue;
-        if (value > 0 && next.value > value + 5 && !paid.some(item => item.given === next.value) && leads(list, i, to, next.value)) result.leads = true;
+        if (value > 0 && next.value > value + 5 && !paid.some(item => item.given === next.value) && !(list[i]!.total && list.slice(i + 1, to).some(item => item.concept === 'previous')) && leads(list, i, to, next.value)) result.leads = true;
         // "Total 25.95, Discount 1.30-, Net 24.65"
         if (next.value < value - 5 && list.slice(i + 1, to).some(item => !item.cash && !item.card && (item.value < 0 || item.concept === 'discount' || item.concept === 'savings' || item.saved) && value - Math.abs(item.value) === next.value)) result.less = true;
         // "Total 12.98, Savings 1.00, To pay 11.98": the labels show it too, if a digit of the savings is not readable.

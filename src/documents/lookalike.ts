@@ -64,3 +64,9 @@ export function looksSame(model: string, ocr: string): boolean {
 /** True for "2210912025" as the reading of "22/09/2025". OCR reads a slash as a thin sign, and all digits of the date agree. */
 export const isDateWithoutSlashes = (date: string, ocr: string): boolean => date.length === ocr.length && /^\d{1,4}\/\d{1,2}\/\d{2,4}$/.test(date)
   && [...date].every((sign, at) => sign === ocr[at] || (sign === '/' && /[1lI|7]/.test(ocr[at]!)));
+
+/** Letters that OCR takes for each other in small or worn print. */
+const SAME_FORM: [RegExp, string][] = [[/rn/g, 'm'], [/cl/g, 'd'], [/vv/g, 'w'], [/[l1tfj]/g, 'i'], [/[0cea]/g, 'o'], [/v/g, 'u'], [/[rh]/g, 'n'], [/5/g, 's'], [/8/g, 'b'], [/2/g, 'z']];
+export const formOfWord = (text: string): string => SAME_FORM.reduce((all, [letters, form]) => all.replace(letters, form), text.toLowerCase());
+/** True if a word can be a misread form of the other one: "VAI" for "VAT", "Io" for "To" and "Paicl" for "Paid". Use it only for a word that something else shows too. */
+export const hasSameForm = (a: string, b: string): boolean => formOfWord(a) === formOfWord(b);

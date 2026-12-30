@@ -1,5 +1,6 @@
 // Prepares the lines and the answers of a record for the checks. The model and the sources keep the printed lines.
-import { conceptOf, datesIn, type Header } from './labels.js';
+import { amountsIn, conceptOf, datesIn, labelIn, type Header } from './labels.js';
+import { labelWithDigits, misreadLabel } from './label-names.js';
 import { tableHeader } from './table-header.js';
 import type { TableSchema } from '../types.js';
 import type { Line } from './pages.js';
@@ -10,7 +11,7 @@ const PAGE_NUMBER = /^\W*page\W*\d+\s*(?:of|\/)\s*\d+\W*$|^\W*\d{1,3}\s+of\s+\d{
 const MISREAD_PAGE_NUMBER = /^\W*(?:page\W*)?[\dlI|]{1,3}\s*[o0]\s?f\s*[\dlI|]{1,3}\W*$/i;
 const isPageNumber = ({ text, fromImage }: Line): boolean => PAGE_NUMBER.test(text) || Boolean(fromImage && MISREAD_PAGE_NUMBER.test(text));
 /** Leaves out the lines that hold only a page number, such as "Page 1 of 2", and the column of row numbers. A quantity and its unit get their own cells. */
-export const tidyLines = (lines: Line[]): Line[] => withoutRowNumbers(withUnitsApart(withOneSign(withoutRates(withNamesApart(withUsualSigns(withoutSpots(lines.filter(line => !isPageNumber(line)))))))));
+export const tidyLines = (lines: Line[]): Line[] => withoutRowNumbers(withUnitsApart(withOneSign(withoutRates(withNamesApart(withUsualSigns(withRowsJoined(withLabelsOfLetters(withoutSpots(lines.filter(line => !isPageNumber(line)))))))))));
 
 /**
  * Two names of columns can touch: "Customer Order RefVendor ID" above "10-3685 | 42350-7". The line below then has more cells, and
@@ -30,11 +31,99 @@ const withNamesApart = (lines: Line[]): Line[] => lines.map((line, index) => {
   return { ...line, segments, text: segments.map(({ text }) => text).join('  ') };
 });
 
-/** OCR reads a dark spot between two cells as "oo". The label and its value then stand beside each other again. */
-const withoutSpots = (lines: Line[]): Line[] => lines.map(line => {
-  const segments = line.fromImage && /(?:^|\s)[oO]{2,3}(?:\s|$)/.test(line.text) ? line.segments.filter(({ text }) => !/^\s*[oO]{2,3}\s*$/.test(text)) : line.segments;
-  return segments.length && segments.length < line.segments.length ? { ...line, segments, text: segments.map(({ text }) => text).join('  ') } : line;
+/** A cell or a line of dirt: ".", "|", "' ." or "~". A dash, a bracket and the sign of a currency can belong to an amount. */
+const isDirt = (text: string): boolean => /^[\s.,|~_'"`´‘’“”…]+$/.test(text);
+/**
+ * OCR reads a dark spot between two cells as "oo" or ".", and the edge of the paper as "i" or "-". The label and its value then stand
+ * beside each other again. A dash is the sign of an amount only near it. In a column of a ledger it can stand at the left edge of the column.
+ */
+function withoutSpots(lines: Line[]): Line[] {
+  const edges = new Map<number, { left: number; right: number }>();
+  for (const { fromImage, page, segments } of lines) if (fromImage) for (const { text, x0, x1 } of segments) if (/[\p{L}\p{N}](?:.*[\p{L}\p{N}]){2}/u.test(text)) {
+    const edge = edges.get(page);
+    edges.set(page, { left: Math.min(edge?.left ?? x0, x0), right: Math.max(edge?.right ?? x1, x1) });
+  }
+  const isFar = (segments: Line['segments'], at: number): boolean => {
+    const { x0, x1 } = segments[at]!, wide = (item: Line['segments'][number] | undefined): number => item ? (item.x1 - item.x0) / Math.max(1, item.text.length) : 0;
+    const [before, after] = [segments[at - 1], segments[at + 1]];
+    return (!before || x0 - before.x1 > 8 * wide(before)) && (!after || after.x0 - x1 > 25 * wide(after));
+  };
+  /** A dash between a label and a number or a date. In front of an amount it can be the sign. */
+  const isBetween = (segments: Line['segments'], at: number): boolean => at > 0 && at + 1 < segments.length && /\d/.test(segments[at + 1]!.text) && !amountsIn(segments[at + 1]!.text).some(({ money }) => money) && (['code', 'date'] as const).some(kind => labelIn(segments[at - 1]!.text, kind) !== null);
+  // A dash behind each amount, or several in one column, are the signs of a refund.
+  const dashes = new Map<number, number[]>(), sums = new Map<number, number>();
+  for (const { fromImage, page, segments } of lines) if (fromImage) {
+    const found = segments.filter(({ text }) => /^\s*[-–—_]\s*$/.test(text)).map(({ x0 }) => x0);
+    if (found.length) dashes.set(page, [...dashes.get(page) ?? [], ...found]);
+  }
+  for (const { page, segments } of lines) if (dashes.has(page) && segments.some(({ text }) => amountsIn(text).some(({ money }) => money))) sums.set(page, (sums.get(page) ?? 0) + 1);
+  const isColumn = ({ page, segments }: Line, at: number): boolean => { const all = dashes.get(page) ?? []; return all.length * 2 > (sums.get(page) ?? 0) || all.filter(x0 => Math.abs(x0 - segments[at]!.x0) < 12).length > 1; };
+  return lines.flatMap(line => {
+    if (!line.fromImage) return [line];
+    const edge = edges.get(line.page);
+    const isSpot = (at: number): boolean => { const { text, x0, x1 } = line.segments[at]!; return /^\s*[oO]{2,3}\s*$/.test(text) || isDirt(text) || (/^\s*[-–—_]\s*$/.test(text) && ((isFar(line.segments, at) && !isColumn(line, at)) || isBetween(line.segments, at))) || (edge !== undefined && /^\W*\p{L}?\W*$/u.test(text) && !/[()\p{Sc}]/u.test(text) && (x0 > edge.right || x1 < edge.left) && !(/[-–—_]/.test(text) && isColumn(line, at))); };
+    const segments = line.segments.filter((_, at) => !isSpot(at));
+    if (segments.length === line.segments.length) return [line];
+    return segments.length ? [{ ...line, segments, text: segments.map(({ text }) => text).join('  ') }] : line.segments.every(({ text }) => isDirt(text)) ? [] : [line];
+  });
+}
+
+const labelIsKnown = (text: string): boolean => (['party', 'money', 'date', 'code'] as const).some(kind => { const found = labelIn(text, kind); return found !== null && !/\p{L}/u.test(text.slice(0, found.start) + text.slice(found.end)); });
+/** "Tota1: 45.00", "8ill From" and "Dve on:": OCR read letters of a label wrong. */
+const withLabelsOfLetters = (lines: Line[]): Line[] => lines.map(line => {
+  if (!line.fromImage) return line;
+  const renamed: [string, string][] = [];
+  const segments = line.segments.map(segment => {
+    const head = /^[^:]*/.exec(segment.text)![0].trimEnd(), form = misreadLabel(head, /^\s*:/.test(segment.text.slice(head.length)) || /\s\.$/.test(head)), read = labelWithDigits(head) ?? (form && !labelIsKnown(head) ? form : null);
+    if (read) renamed.push([read, head]);
+    return read ? { ...segment, text: read + segment.text.slice(head.length) } : segment;
+  });
+  return renamed.length ? { ...line, segments, text: segments.map(({ text }) => text).join('  '), renamed: [...line.renamed ?? [], ...renamed] } : line;
 });
+
+/** The lines with their labels as they are printed. */
+export const asPrinted = (lines: Line[]): Line[] => lines.map(line => {
+  if (!line.renamed) return line;
+  const segments = line.segments.map(segment => { const known = line.renamed!.find(([now]) => segment.text.startsWith(now)); return known ? { ...segment, text: known[1] + segment.text.slice(known[0].length) } : segment; });
+  return { ...line, segments, text: segments.map(({ text }) => text).join('  ') };
+});
+
+/**
+ * OCR reads the end of a row as a line of its own if the page is not straight: "2 | Copper pipe | 10.00" and then "20.00", or
+ * "Subtotal" and then "35.00" far to the right of it. The amounts fill the empty columns of the row, and the value belongs to its label.
+ */
+function withRowsJoined(lines: Line[]): Line[] {
+  let header: Header[] | null = null, page = 0;
+  const out: Line[] = [];
+  const over = (one: { x0: number; x1: number }, two: { x0: number; x1: number }, more = 0): boolean => one.x0 < two.x1 + more && one.x1 > two.x0 - more;
+  const joined = (line: Line, cells: Line['segments']): Line => { const segments = [...line.segments, ...cells].sort((a, b) => a.x0 - b.x0); return { ...line, segments, text: segments.map(({ text }) => text).join('  ') }; };
+  /** A row of items without a value in the columns of these cells. "10 ft" can be the end of a description, and it belongs to no row of sums. */
+  const isRow = (line: Line | undefined, cells: Line['segments']): boolean => Boolean(line && header && line.fromImage && line.page === page && !tableHeader(line) && line.segments.length > 1 && /\d/.test(line.text) && !line.segments.some(({ text }) => /\p{L}:\s*\S/u.test(text) || labelIn(text, 'money'))
+    && cells.every(cell => { const column = header!.find(item => over(item, cell, 6)); return column !== undefined && column.concept !== 'description' && line.segments.every(own => !over(own, cell) && !over(own, column)); }));
+  /** A label without its value. Another label above the value would name it. */
+  const isLabel = (line: Line | undefined, [cell, more]: Line['segments'], above: Line | undefined): boolean => {
+    const last = line?.segments.at(-1);
+    if (!cell || more || !line?.fromImage || line.page !== page || !last || last.x1 >= cell.x0 || /\d/.test(last.text.replace(/\d[\d.,]*\s?%/, ' '))) return false;
+    const label = (['money', 'date', 'code'] as const).map(kind => labelIn(last.text, kind)).find(Boolean);
+    return Boolean(label && !/[\p{L}\p{N}]/u.test(last.text.slice(0, label.start) + last.text.slice(label.end))) && !above?.segments.some(item => over(item, cell) && /\p{L}{2}/u.test(item.text) && !/\d/.test(item.text));
+  };
+  /** One amount, date or number alone on a line, or two amounts. */
+  const isEnd = (line: Line | undefined): boolean => Boolean(line?.fromImage && line.page === page && line.segments.length < 3 && line.segments.every(({ text }) => /^[^\p{L}]*\d[\d.,]*[^\p{L}\d]*$/u.test(text) || (line.segments.length === 1 && (datesIn(text).length === 1 || /^\S*\d\S*$/.test(text) || amountsIn(text).some(({ money }) => money)))));
+  let waiting: Line['segments'] | null = null;
+  for (const [index, line] of lines.entries()) {
+    const own = line.fromImage ? tableHeader(line) : null;
+    if (own || line.page !== page) { header = own; page = line.page; out.push(line); continue; }
+    if (waiting) { out.push(joined(line, waiting)); waiting = null; continue; }
+    const last = out.at(-1), next = lines[index + 1], cells = line.segments;
+    if (isEnd(line)) {
+      const before = isRow(last, cells) || isLabel(last, cells, out.at(-2)), after = (isRow(next, cells) || isLabel(next, cells, last)) && !(before && isEnd(lines[index + 2]));
+      if (before && !after) { out[out.length - 1] = joined(last!, cells); continue; }
+      if (after && !before) { waiting = cells; continue; }
+    }
+    out.push(line);
+  }
+  return out;
+}
 
 /** A dark spot in a name looks like a period: "Month end close.and review". If at least three other lines have the name without it, the spot is dirt. */
 function withUsualSigns(lines: Line[]): Line[] {
@@ -233,6 +322,7 @@ function withoutRowNumbers(lines: Line[]): Line[] {
     }
     if (tableHeader(line)) edge = null;
     // OCR can read "1" as "al" or "7" as "T", so the place of the cell counts and not its text.
-    return edge !== null && line.page === page && first.x1 < edge && first.text.length <= 4 && second.x0 > first.x1 && Math.abs(second.x0 - edge) <= Math.abs(second.x0 - first.x0) ? rest : line;
+    // "VAT" and "S&H" below the table are labels.
+    return edge !== null && line.page === page && first.x1 < edge && first.text.length <= 4 && !/\p{L}{3}/u.test(first.text) && !labelIn(first.text, 'money') && second.x0 > first.x1 && Math.abs(second.x0 - edge) <= Math.abs(second.x0 - first.x0) ? rest : line;
   });
 }
