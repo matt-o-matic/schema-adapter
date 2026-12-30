@@ -122,6 +122,21 @@ test('a report with a row for the article and rows for its stores gives one reco
   assert.ok(report.notes.some(note => /The text in D5 belongs to a row that names a thing/.test(note)), report.notes.join());
 });
 
+test('a row that repeats the names can name the group of the rows below it', async () => {
+  const rows = [['Ferns', 'Size', 'Price'], ['Lady fern', '2 inch', 4], ['Tree fern', '3 inch', 9], ['Palms', 'Size', 'Price'], ['Date palm', '3 inch', 28], ['Fan palm', '4 inch', 25], ['Moss', 'Size', 'Price'], ['Star moss', 'Tray', 12]];
+  const layout = { columns: ['A =Plant', 'B B1 B4 B7', 'C C1 C4 C7'], records: '2-8' }, right = sheet({ ...layout, titles: 'A1 A4 A7' });
+  const expected = [[2, 'Lady fern', '2 inch', 4, 'Ferns'], [3, 'Tree fern', '3 inch', 9, 'Ferns'], [5, 'Date palm', '3 inch', 28, 'Palms'], [6, 'Fan palm', '4 inch', 25, 'Palms'], [8, 'Star moss', 'Tray', 12, 'Moss']];
+  const sure = model(right), { tables: [table] } = await read(workbook({ Plants: rows }), sure);
+  assert.deepEqual([table.columns, good(table)], [['Plant', 'Size', 'Price', 'Section'], expected]);
+  assert.ok(sure.seen.every(({ input }) => !/other values too/.test(input)));
+  // An answer that only says that the names come again would lose the group.
+  const asked = model(sheet({ ...layout, leftOut: { names: '4, 7' } }), right);
+  assert.deepEqual(good((await read(workbook({ Plants: rows }), asked)).tables[0]), expected);
+  assert.match(asked.seen[1].input, /rows 4, 7 repeat the names of the columns, but they have another text too: A4 "Palms", A7 "Moss"/);
+  const { tables: [kept] } = await read(workbook({ Plants: rows }), model(sheet({ ...layout, leftOut: { names: '4, 7' } })));
+  assert.deepEqual(held(kept).map(([row]) => row), [4, 7]);
+});
+
 test('two tables below each other can share the row of names', async () => {
   const rows = [['Article', 'Price', 'Length'], ['Rope', 4, 10], ['Cord', 3, 20], ['Sold by weight'], ['Nails', 9, null, 1.5], ['Screws', 11, null, 2.5]];
   const provider = model(sheet([{ columns: ['A A1', 'B B1', 'C C1'], records: '2-3' }, { title: 'A4', columns: ['A A1', 'B B1', 'D =Weight'], records: '5-6' }])), { tables } = await read(workbook({ Shop: rows }), provider);

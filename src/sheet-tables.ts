@@ -428,7 +428,8 @@ export function placeTables(answer: SheetAnswer, view: View): Checked {
     for (const column of columns) {
       const above = column.cells.filter(({ row }) => row < first), below = column.cells.filter(({ row }) => row >= first);
       if (!above.length || !below.length || !below.every(cell => above.some(other => textAt(other) === textAt(cell)))) continue;
-      for (const { row } of below) roles.set(row, 'names');
+      // Such a row can also name the group of the records below it: "Ferns | Size | Price".
+      for (const { row } of below) if (!titles.has(row)) roles.set(row, 'names');
       Object.assign(column, { cells: above, text: joinNames(above.map(textAt)) });
     }
     const names = [...columns, ...(spread ? [...spread.values, spread.of] : [])].flatMap(({ cells }) => cells), labels = spread ? read.cells(table.spread.options.map(({ label }) => label).join(' '), `${place}.spread.options`) : [];
@@ -644,6 +645,8 @@ function doubtsOf(table: Placed, number: number, { sheet, shown }: View, kinds: 
     const apart = pairs.filter(isApart);
     if (apart.length >= 3 && shareOf(kinds, apart) >= shareOf(kinds, pairs) * 0.8) doubts.push(`${place}: ${list(apart)} are records, but the rows below them, such as row ${nameRow(apart[0]! + 1)}, have their values in other columns. If such a row only names the thing for the rows below it, it is a head and no record, also if it holds a sum over these rows. Then name all rows of this kind in heads.`);
   }
+  const named = of('names').filter(row => otherTexts(table, rows[row]!, row).length);
+  if (named.length) doubts.push(`${place}: ${list(named)} ${named.length === 1 ? 'repeats' : 'repeat'} the names of the columns, but ${named.length === 1 ? 'it has' : 'they have'} another text too: ${named.slice(0, 6).map(row => show({ row, column: otherTexts(table, rows[row]!, row)[0]! })).join(', ')}. If it names the group of the records below it, name the cell in titles too.`);
   const bare = of('title').filter(row => next(row) === undefined);
   if (bare.length) doubts.push(`${place}: ${list(bare)} ${bare.length === 1 ? 'is a title' : 'are titles'} without a record below.`);
   const beside = (row: number): number[] => { const labels = table.spread && (row <= table.namesAt || table.spread.labels.has(row)) ? new Set(table.spread.options.flatMap(({ columns }) => columns)) : null; return labels ? filled(row).filter(column => !labels.has(column)) : filled(row); };
@@ -652,7 +655,13 @@ function doubtsOf(table: Placed, number: number, { sheet, shown }: View, kinds: 
   return doubts;
 }
 
-const titleTakesAll = (table: Placed, cells: Cell[], row: number, filled: number[]): boolean => filled.every(column => table.titles.get(row)!.includes(plain(cells[column])) || plain(cells[column]) === '0');
+const titleTakesAll = (table: Placed, cells: Cell[], row: number, filled: number[]): boolean => filled.every(column => table.titles.get(row)!.includes(plain(cells[column])) || plain(cells[column]) === '0' || isName(table, column, cells[column]));
+
+/** True if the cell holds a name of its column, as it stands above the first record. */
+const isName = (table: Placed, column: number, cell: Cell | undefined): boolean => { const name = table.columns.find(({ at }) => at === column); return name !== undefined && name.cells.length > 0 && name.text.includes(plain(cell)); };
+
+/** The columns where a row that repeats the names has another text, such as the name of a group. Nobody would see that it is left out. */
+const otherTexts = (table: Placed, cells: Cell[], row: number): number[] => row <= table.namesAt || table.spread?.labels.has(row) ? [] : table.columns.map(({ at }) => at).filter(at => !isBlank(cells[at]) && !isName(table, at, cells[at]));
 
 const REASONS: Record<Why, string> = {
   total: 'The row holds a total and not a record',
@@ -740,7 +749,11 @@ export function toRawTable(table: Placed, sheet: Sheet, place: string, count: nu
   for (let index = table.from; index <= table.to; index++) {
     const role = table.roles.get(index), aside = table.apart.get(index), source = aside ? rows[index]!.map((cell, at) => aside.has(at) ? null : cell) : rows[index]!, own = all.map(at => source[at] ?? null), values = options.map(option => option.columns.map(at => source[at] ?? null));
     labels = spread?.labels.get(index) ?? labels;
-    if (role === 'names') { if (index > table.namesAt) again += 1; continue; }
+    if (role === 'names') {
+      if (index > table.namesAt) again += 1;
+      if (otherTexts(table, rows[index]!, index).length) lines.push({ index, own, options: [], problem: REASONS.names, sections: [null, null] });
+      continue;
+    }
     // A warning names the rows outside of the tables.
     if (!role && table.away.has(index)) continue;
     if (role === 'title' || role === 'subtitle') {
