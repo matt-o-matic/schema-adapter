@@ -54,6 +54,22 @@ test('a header on three lines gives the names of all columns', async () => {
   assert.deepEqual([record.children.lines.map(line => [line.description, line.quantity]), record.review], [[['Copper pipe', 2], ['Pump seal kit', 3]], []]);
 });
 
+test('a name over two lines of a header can stand in one cell with the names beside it', async () => {
+  const place = (id, ...cells) => ({ id, page: 1, fromImage: false, segments: cells.map(([text, x0, x1]) => ({ text, x0, x1 })), text: cells.map(([text]) => text).join('  ') });
+  const row = (id, code, name, price, amount) => place(id, ['2', 144, 153], ['2', 243, 252], ['EA', 285, 307], [code, 339, 390], [name, 485, 660], [price, 1086, 1131], [amount, 1314, 1358]);
+  const lines = [...['Alder Electric', 'Invoice No: A-1', 'Date: 2026-02-03'].map((text, at) => place(at + 1, [text, 60, 60 + text.length * 7])),
+    place(4, ['Qty', 126, 154], ['Qty UM Item', 224, 371], ['Description', 482, 574], ['Unit', 1099, 1131], ['Extended', 1282, 1360]), place(5, ['ordered', 93, 153], ['shipped', 190, 252], ['price', 1093, 1131], ['price', 1320, 1358]),
+    row(6, 'PP42', 'Copper pipe', '10.00', '20.00'), row(7, 'SP1826', 'Pump seal kit', '7.50', '15.00'), place(8, ['Total', 1040, 1110], ['$35.00', 1304, 1360])];
+  const provider = { name: 'fake', async complete({ task, responseSchema }) {
+    if (task === 'split') return { output: { pages: [{ page: 1, segments: [start(null)] }] } };
+    if (task !== 'extract') return { output: { answers: [] } };
+    const all = { ...facts, rows: [{ line: 6, description: 'PP42 Copper pipe', quantity: '2', unit_price: '10.00', amount: '20.00' }, { line: 7, description: 'Pump seal kit', quantity: '2', unit_price: '7.50', amount: '15.00' }] };
+    return { output: Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type, items: of }]) => [key, type === 'object' ? { value: all[key] ?? null, line: null } : all.rows.map(row => ({ ...Object.fromEntries(Object.keys(of.properties).map(name => [name, null])), ...row }))])) };
+  } };
+  const [record] = (await extractPages([{ page: 1, lines }], { schema: invoice, provider, assume: { dollar: 'USD' }, concurrency: 1 })).records;
+  assert.deepEqual([record.children.lines.map(({ description }) => description), record.review], [['Copper pipe', 'Pump seal kit'], []]);
+});
+
 test('a year with two digits needs the century, and a proof of the order of the date', async () => {
   const dates = async (printed, due, extra = {}, assume = {}) => { const record = await read(invoiceWith(due ? `Due date: ${due}` : '').replace('2026-02-03', printed), { issue_date: printed, due_date: due, ...extra }, { assume }); return [record.data.issue_date, record.data.due_date, record.review.map(entry => entry.reason)]; };
   // "8/17/25" cannot start with the day or the year.
@@ -187,7 +203,80 @@ test('a name with wide spaces between its letters is written as it is printed', 
   const names = ['Atelier Beaumarais', 'Atelier Beaumarais', 'Atelier Beaumarais'];
   const vendor = (given, printed = names) => batch(printed.map((name, index) => sheet(`A-100${index}`, { vendor: name })), { split: page => ({ number: `A-100${page - 1}` }), values: text => ({ ...valuesIn(text), ...(numberIn(text) === 'A-1001' ? { vendor: given } : {}) }) });
   assert.deepEqual((await vendor('Atelier Beaum ar ais')).records.map(record => [record.data.vendor, record.review.length]), [['Atelier Beaumarais', 0], ['Atelier Beaumarais', 0], ['Atelier Beaumarais', 0]]);
-  // OCR can lose a space too: the model reads "Atelier Beau marais" from the image, and no other document proves the printed form.
-  const lost = await vendor('Atelier Beau marais', ['Alder Electric', 'Atelier Beaumarais', 'Alder Electric']);
-  assert.equal(lost.records[1].data.vendor, 'Atelier Beau marais');
+  // A word that begins with a small letter and is no "de" or "of" is a piece of a word, also if no other document has the name.
+  const one = async given => (await vendor(given, ['Alder Electric', 'Atelier Beaumarais', 'Alder Electric'])).records[1].data.vendor;
+  assert.equal(await one('Atelier Beau marais'), 'Atelier Beaumarais');
+  // OCR can lose a space too: "Beau Marais" can be two words.
+  assert.notEqual(await one('Atelier Beau Marais'), 'Atelier Beaumarais');
+});
+
+test('a table and labels in another language of Europe are known', async () => {
+  const german = 'Pos. | Bezeichnung | Menge | Einheit | Einzelpreis | Gesamtpreis\n1 | Kabel | 2,00 | Ring | 51,20 € | 102,40 €\n2 | Strahler | 4,00 | Stk | 21,70 € | 86,80 €\nZwischensumme netto | | | | | 189,20 €\nzzgl. 19% MwSt. | | | | | 35,95 €\nGesamtbetrag | | | | | 225,15 €';
+  const rows = [{ description: 'Kabel', quantity: '2,00', unit_price: '51,20 €', amount: '102,40 €' }, { description: 'Strahler', quantity: '4,00', unit_price: '21,70 €', amount: '86,80 €' }];
+  const record = await read(`Lindner GmbH\nRechnungsnummer: | RE-24817\nRechnungsdatum: | 08.11.2026\nFällig am: | 08.12.2026\n${german}`,
+    { vendor: 'Lindner GmbH', invoice_number: 'RE-24817', issue_date: '08.11.2026', due_date: '08.12.2026', subtotal: '189,20 €', tax: '35,95 €', total: '225,15 €', currency: '€', rows }, { assume: { dateOrder: 'DMY' } });
+  assert.deepEqual([record.data.due_date, record.data.total, record.children.lines.map(line => line.unit_price), record.review], ['2026-12-08', 225.15, [51.2, 21.7], []]);
+  // A name counts only if it is the complete label, and the date of the delivery is not the date to pay.
+  assert.deepEqual(['Fällig am', 'Lieferdatum', 'Vervaldag', 'Vervaldag week'].map(text => labelIn(text, 'date')?.concept ?? null), ['due', 'ship', 'due', null]);
+  assert.deepEqual(['Purchase order / Bestell-Nr.', 'Kunden-Nr.', 'Kundennummern im Ort'].map(text => labelIn(text, 'code')?.concept ?? null), ['order', 'customer', null]);
+});
+
+/** The extraction with a provider that also answers the second look and the questions about labels. */
+async function readWithLooks(content, rows, look, means) {
+  let id = 0;
+  const lines = content.split('\n').map(line => { const segments = line.split('|').map((cell, at) => ({ text: cell.trim(), x0: at * 100, x1: at * 100 + 80 })).filter(({ text }) => text); return { id: ++id, page: 1, segments, text: segments.map(({ text }) => text).join('  '), fromImage: false }; });
+  const provider = { name: 'fake', async complete({ task, input, responseSchema }) {
+    if (task === 'split') return { output: { pages: [{ page: 1, segments: [start(null)] }] } };
+    if (task === 'look') return { output: { answers: input.split('\n').flatMap(line => { const [, question, words] = /^(\d+)\. (.*)$/.exec(line) ?? []; return question ? [{ question: +question, value: null, label: null, ...look(words) }] : []; }) } };
+    if (task === 'label') return { output: { answers: [...input.matchAll(/^(\d+)\. The label (".*") names/gm)].map(([, question, label]) => ({ question: +question, meaning: means[JSON.parse(label)] ?? 'something else' })) } };
+    const answers = { ...facts, rows };
+    return { output: Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type, items }]) => [key, type === 'object' ? { value: answers[key] ?? null, line: null } : answers.rows.map((row, at) => ({ ...Object.fromEntries(Object.keys(items.properties).map(name => [name, null])), line: lines.findIndex(({ text }) => text.includes(row.description)) + 1 || at, ...row }))])) };
+  } };
+  return (await extractPages([{ page: 1, lines }], { schema: invoice, provider, assume: { dollar: 'USD' }, concurrency: 1 })).records[0];
+}
+
+test('the model explains the columns of a table in which this package knows no name', async () => {
+  // "2.00" can be a price too, so the sums alone do not show which column is the quantity.
+  const content = invoiceWith('', 'Seira | Nomos | Posos | Metro | Timion | Synolon\n1 | Copper pipe | 2.00 | pc | 10.00 | 20.00\n2 | Pump seal kit | 3.00 | pc | 5.00 | 15.00\nTotal | | | | | $35.00');
+  const counted = items.map(item => ({ ...item, quantity: `${item.quantity}.00` }));
+  const look = words => { const row = counted.find(({ description }) => words.includes(description)); return !row ? {} : /quantity/.test(words) ? { value: row.quantity, label: 'Posos' } : /unit price/.test(words) ? { value: row.unit_price, label: 'Timion' } : /amount/.test(words) ? { value: row.amount, label: 'Synolon' } : {}; };
+  const known = await readWithLooks(content, counted, look, { Posos: 'quantity', Timion: 'unit price', Synolon: 'line amount' });
+  assert.deepEqual([known.children.lines.map(({ quantity, unit_price }) => [quantity, unit_price]), known.review], [[[2, 10], [3, 5]], []]);
+  // If the model does not know the columns, or if they mean something else, a person must look.
+  for (const means of [{}, { Posos: 'discount', Timion: 'tax' }]) {
+    const open = await readWithLooks(content, counted, look, means);
+    assert.ok(open.review.some(({ path }) => /quantity|unit_price/.test(path ?? '')), JSON.stringify(means));
+  }
+});
+
+test('a narrow panel at the left of the table gives each label its own value', async () => {
+  const place = (id, ...cells) => ({ id, page: 1, fromImage: false, segments: cells.map(([text, x0]) => ({ text, x0, x1: x0 + text.length * 4 })), text: cells.map(([text]) => text).join('  ') });
+  const panel = (first, second) => [place(1, ['What we did', 196], ['Units', 388], ['Each', 464], ['Amount', 546]), place(2, [first, 28], ['Brand guide', 196], ['1', 403], ['1,065.28', 451], ['1,065.28', 545]),
+    place(3, ['May 19, 2026', 28], ['copy edit', 196]), place(4, [second, 28]), place(5, ['June 2, 2026', 28], ['Subtotal', 360], ['1,065.28', 541])];
+  const texts = lines => tidyLines(lines).map(({ text }) => text);
+  assert.deepEqual(texts(panel('Issued', 'Pay by')), ['Issued', 'May 19, 2026', 'Pay by', 'June 2, 2026', 'What we did  Units  Each  Amount', 'Brand guide  1  1,065.28  1,065.28', 'copy edit', 'Subtotal  1,065.28']);
+  // Without known labels, the cells at the left can belong to the rows, such as a code or a day of work.
+  assert.equal(texts(panel('Atlas', 'Birch'))[1], 'Atlas  Brand guide  1  1,065.28  1,065.28');
+});
+
+test('the name in the box of the salesperson is no order number', async () => {
+  const boxes = order => { const cells = [['Customer No.', 40, '7680'], ['Customer P.O.', 116, order], ['Salesperson', 208, 'R. Vogel'], ['Terms', 380, 'Net 45'], ['Due date', 480, '2026-04-05']]; return cells; };
+  const make = async (order, answer) => {
+    const own = (id, cells) => ({ id, page: 1, fromImage: false, segments: cells.map(([text, x0]) => ({ text, x0, x1: x0 + text.length * 4 })), text: cells.map(([text]) => text).join('  ') });
+    const top = facts => facts.map((text, at) => own(at + 1, [[text, 40]]));
+    const grid = table.split('\n').map((line, at) => own(at + 10, line.split('|').flatMap((cell, place) => cell.trim() ? [[cell.trim(), 40 + place * 130]] : [])));
+    const lines = [...top(['Alder Electric', 'Invoice No: A-1', 'Date: 2026-02-03']), own(4, boxes(order).map(([name, x0]) => [name, x0])), own(5, boxes(order).flatMap(([, x0, value]) => value ? [[value, x0]] : [])), ...grid];
+    const provider = { name: 'fake', async complete({ task, responseSchema }) {
+      if (task === 'split') return { output: { pages: [{ page: 1, segments: [start(null)] }] } };
+      if (task !== 'extract') return { output: { answers: [] } };
+      const all = { ...facts, po_number: answer };
+      return { output: Object.fromEntries(Object.entries(responseSchema.properties).map(([key, { type, items: of }]) => [key, type === 'object' ? { value: all[key] ?? null, line: null } : items.map((row, at) => ({ ...Object.fromEntries(Object.keys(of.properties).map(name => [name, null])), line: 11 + at, ...row }))])) };
+    } };
+    return (await extractPages([{ page: 1, lines }], { schema: invoice, provider, assume: { dollar: 'USD' }, concurrency: 1 })).records[0];
+  };
+  const empty = await make('', 'R. Vogel');
+  assert.deepEqual([empty.data.po_number, reasons(empty, 'po_number')], [null, []]);
+  // If the box has a number, the wrong answer needs a person.
+  const full = await make('45117', 'R. Vogel');
+  assert.ok(reasons(full, 'po_number').length > 0);
 });

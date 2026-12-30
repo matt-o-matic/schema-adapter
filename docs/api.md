@@ -30,7 +30,7 @@ A file is a path, or `{ bytes, fileName, contentType? }` with `bytes` as a `Uint
 | `aliases`, `description` | They help the suggestion. They do not change the result of an approved mapping. `extractRecords` also uses the aliases to find the meaning of a field. |
 | `requireOneOf` | Groups of columns. A row needs a value in at least one column of each group. |
 | `children` | The line items of a document. Only `extractRecords` uses them. |
-| `checks` | Totals that must agree. `-discount` reduces the sum. Without `checks`, the library uses the usual names: `subtotal`, `tax`, `shipping`, `discount`, `total`. Only `extractRecords` uses them. |
+| `checks` | Totals that must agree. `-discount` reduces the sum. Without `checks`, the library uses the usual names: `subtotal`, `tax`, `shipping`, `discount`, `total`. A trip charge or a fuel surcharge counts as shipping if the document has no other amount for it. Only `extractRecords` uses them. |
 
 `validateSchema(value)` returns a list of problems, `{ path, message }[]`. `COLUMN_TYPES` lists the types.
 

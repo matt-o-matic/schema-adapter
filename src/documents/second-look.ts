@@ -153,9 +153,10 @@ export async function lookAgain(schema: TableSchema, found: (Reading | null)[], 
     attempt(item, item.lines);
     for (const way of ['page', 'parts', 'both'] as const) {
       if (!item.checked.review.length) break;
-      const lines = await readAgain(item, pages, way, signal);
+      const lines = await readAgain(item, pages, way, signal), before = item.lines;
       if (!lines) continue;
       attempt(item, lines);
+      attemptLines(item, item.lines === before ? lines : before, attempt);
       // A new reading can be better on one page and worse on another one, so each open page has its own turn.
       const open = openPages(item), numbers = item.numbers.filter(number => !open || open.has(number));
       if (item.numbers.length > 1) for (const number of numbers.slice(0, MOST_PAGES)) {
@@ -164,6 +165,14 @@ export async function lookAgain(schema: TableSchema, found: (Reading | null)[], 
       }
     }
   }
+}
+/** The number of lines that are tried one by one. */
+const MOST_LINES = 40;
+/** A new reading can repair one line and damage another one: "Toggle bolt 3/16 x 3" becomes "Toggle isin bolt 3/16 de 3". So each line that is not the same in the `other` reading gets its text from there, if fewer values need a review then. */
+function attemptLines(item: Reading, other: Line[], attempt: (item: Reading, lines: Line[]) => void): void {
+  const texts = new Map(other.map(line => [line.id, line])), changed = item.lines.filter(line => { const own = texts.get(line.id); return own && own.text !== line.text; });
+  if (changed.length > MOST_LINES) return;
+  for (const { id } of changed) if (item.checked.review.length) attempt(item, item.lines.map(line => line.id === id ? texts.get(id)! : line));
 }
 /** True if the model left a value out that OCR read before, and the new reading only lost the value or the label of it. */
 function losesValue(schema: TableSchema, { checked: { review }, lines: before }: Reading, { data }: CheckedRecord, after: Line[]): boolean {

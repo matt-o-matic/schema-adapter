@@ -1,5 +1,6 @@
 // OCR words of a scanned page: puts them on their printed lines, and joins two readings of one image.
 import { CURRENCIES } from './labels.js';
+import { distance } from './lookalike.js';
 import type { Segment } from './pages.js';
 
 export interface Word { text: string; x0: number; x1: number; y0: number; y1: number; confidence?: number }
@@ -9,6 +10,15 @@ type Row = Word[];
 const STROKES = /^[~_|¬«»‹›]+$/u;
 /** The size of a spot, as a part of the height of the text. */
 const SPOT = 0.2;
+
+/**
+ * OCR reads a dark strip, a ruled line or a row of dots as letters: "TT" is then 207 pixels wide and 4 high. Printed letters are never so flat.
+ * `height` is the height of the text of the page.
+ */
+const isFlat = ({ text, x0, x1, y0, y1, confidence }: Word, height: number): boolean => {
+  const tall = Math.max(1, y1 - y0), wide = (x1 - x0) / text.length / tall;
+  return /[\p{L}\p{N}]/u.test(text) && (tall < height * 0.35 || wide > 3 || (wide > 1.5 && (confidence ?? 100) < 50));
+};
 
 const middle = (values: number[]): number => [...values].sort((a, b) => a - b)[values.length >> 1] ?? 0;
 export const heightOf = (words: Word[]): number => middle(words.map(word => word.y1 - word.y0)) || 10;
@@ -27,7 +37,7 @@ export function rowsOf(ocrLines: { words: Word[] }[], known?: number): { rows: R
   const slope = known ?? slopeOf(ocrLines);
   const height = heightOf(read);
   // OCR reads a spot of dirt as "i", ")" or "¢". A dot is part of a word, and a dash is wider.
-  const words = read.filter(word => word.y1 - word.y0 >= height * SPOT || word.x1 - word.x0 >= height * SPOT);
+  const words = read.filter(word => (word.y1 - word.y0 >= height * SPOT || word.x1 - word.x0 >= height * SPOT) && !isFlat(word, height));
   const titles = levelsOfTitles(ocrLines, slope, height);
   const placed = words.map(word => ({ word, y: titles.get(word) ?? levelOf(word, slope) })).sort((a, b) => a.y - b.y);
   const rows: Row[] = [];
@@ -198,6 +208,8 @@ function joinRows(one: Row, two: Row, wanted: (word: Word) => boolean): Row {
 /** A part of a page, and the words that OCR read when the part stood alone. */
 export interface AloneReading { left: number; right: number; top: number; bottom: number; words: Word[] }
 const within = ({ left, right, top, bottom }: AloneReading, { x0, x1, y0, y1 }: Word): boolean => { const [x, y] = [(x0 + x1) / 2, (y0 + y1) / 2]; return x >= left && x <= right && y >= top && y <= bottom; };
+/** A word of dirt can reach over two parts. */
+const covers = (part: AloneReading, word: Word): boolean => within(part, word) || Math.max(0, Math.min(part.right, word.x1) - Math.max(part.left, word.x0)) * Math.max(0, Math.min(part.bottom, word.y1) - Math.max(part.top, word.y0)) > (word.x1 - word.x0) * (word.y1 - word.y0) / 4;
 /** The letters of the words of a part in the order of reading. Two readings with the same letters agree. */
 export const lettersIn = (part: AloneReading, ocrLines: { words: Word[] }[]): string => ocrLines.map(line => line.words.filter(word => within(part, word)).map(word => word.text).join('')).join('').replace(/[^\p{L}\p{N}]/gu, '');
 
@@ -218,8 +230,6 @@ export function withParts(first: { words: Word[] }[], parts: AloneReading[], wan
   const known = (words: Word[]): number => words.reduce((sum, word) => sum + (wanted(word) ? plain(word.text).length : 0), 0);
   const sure = (words: Word[]): number => words.reduce((sum, word) => sum + (word.confidence ?? 0) * word.text.length, 0) / Math.max(1, words.reduce((sum, word) => sum + word.text.length, 0));
   const old = rowsOf(order), base = first.map(line => ({ words: [...line.words] }));
-  // A word of dirt can reach over two parts.
-  const covers = (part: AloneReading, word: Word): boolean => within(part, word) || Math.max(0, Math.min(part.right, word.x1) - Math.max(part.left, word.x0)) * Math.max(0, Math.min(part.bottom, word.y1) - Math.max(part.top, word.y0)) > (word.x1 - word.x0) * (word.y1 - word.y0) / 4;
   for (const part of parts) {
     const have = base.flatMap(line => line.words.filter(word => covers(part, word)));
     if (!part.words.length || known(part.words) < known(have) || (known(part.words) === known(have) && !isFuller(part.words, have) && sure(part.words) < sure(have) - 3)) continue;
@@ -245,4 +255,38 @@ export function withParts(first: { words: Word[] }[], parts: AloneReading[], wan
     while (near + 1 < levels.length && Math.abs(levels[near + 1]! - at) <= Math.abs(levels[near]! - at)) near += 1;
     return { from: near, segments: segmentsOf(row, height) };
   });
+}
+
+/** Below this confidence, OCR is often wrong about a word. */
+const WEAK = 70;
+/** True for a part of the page with a word that OCR is not sure of, or with ink and no word at all. */
+export const isWeak = (ocrLines: { words: Word[] }[]): ((part: AloneReading) => boolean) => {
+  const words = ocrLines.flatMap(line => line.words);
+  return part => { const own = words.filter(word => touches(part, word)); return !own.length || own.some(({ text, confidence }) => (confidence ?? 100) < WEAK && !STROKES.test(text)); };
+};
+const touches = ({ left, right, top, bottom }: AloneReading, { x0, x1, y0, y1 }: Word): boolean => x0 < right && x1 > left && y0 < bottom && y1 > top;
+
+/**
+ * Puts a line of a part that was read alone in the place of the first reading, if OCR is clearly surer of it. A line beside other lines that
+ * stand a little higher or lower confuses OCR: "No. 9917-T" becomes "Ne, eit". No word that OCR was sure of can go, and the model has no say here.
+ */
+export function withClearLines(first: { words: Word[] }[], parts: AloneReading[]): { words: Word[] }[] {
+  const base = first.map(line => ({ words: [...line.words] })), slope = slopeOf(first), added: { words: Word[] }[] = [];
+  const sure = (words: Word[]): number => words.reduce((sum, word) => sum + (word.confidence ?? 0) * word.text.length, 0) / Math.max(1, words.reduce((sum, word) => sum + word.text.length, 0));
+  const height = heightOf(first.flatMap(({ words }) => words));
+  for (const part of parts.filter(({ words }) => words.length)) {
+    const rows = rowsOf([{ words: part.words }], slope).rows, levels = rows.map(row => row.reduce((sum, word) => sum + levelOf(word, slope), 0) / row.length);
+    const old = base.flatMap(({ words }) => words.filter(word => covers(part, word)));
+    // The first reading can put a word some pixels higher or lower, so each word belongs to the nearest line.
+    const rowOf = new Map(old.map(word => { const far = levels.map(level => Math.abs(level - levelOf(word, slope))), at = far.indexOf(Math.min(...far)); return [word, far[at]! < height ? at : -1]; }));
+    rows.forEach((words, at) => {
+      const have = old.filter(word => rowOf.get(word) === at);
+      const kept = have.every(({ text, confidence }) => (confidence ?? 0) < SURE || plain(text).length < 2 || words.some(word => distance(plain(word.text), plain(text), 2) * 4 <= plain(text).length));
+      const isClear = have.length ? kept && sure(words) > sure(have) + 5 : words.every(({ confidence }) => (confidence ?? 0) >= SURE) && plain(words.map(({ text }) => text).join('')).length > 1;
+      if (!isClear) return;
+      for (const line of base) line.words = line.words.filter(word => !have.includes(word));
+      added.push({ words });
+    });
+  }
+  return [...base.filter(line => line.words.length), ...added];
 }

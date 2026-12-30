@@ -106,9 +106,12 @@ class Growing {
   }
 }
 const amountLines = (lines: Line[]): number => lines.filter(line => line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money))).length;
+/** A stamp on a second print of the document. */
+const STAMP = /^\W*(?:(?:this\s+is\s+a\s+)?(?:(?:file|office|customer|client|accounts?)\s+)?copy|duplicate(?:\s+copy)?|kopie|duplikat|duplicata|copie|copia|duplicado|kopia)\W*$/i;
 /** The text of a record, prepared once for all comparisons with other records. */
 interface Content { lines: Line[]; whole: string; words: string[]; counts: Map<string, number> }
-function contentOf(lines: Line[]): Content {
+function contentOf(printed: Line[]): Content {
+  const lines = printed.filter(({ text }) => !STAMP.test(text));
   const words = wordsOf(lines);
   const counts = new Map<string, number>();
   for (const word of words) counts.set(word, (counts.get(word) ?? 0) + 1);
@@ -205,10 +208,15 @@ function isPageAgain(a: Segment, b: Segment): boolean {
 const bareText = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 /** OCR reads dirt as a sign between two digits: "3,57%,00" for "3,575.00". */
 const DAMAGED = /\d[.,]?[%&*?!{}[\]|~^_=+<>@"\\]+[.,]?\d/;
+/** "11575" and "12,2" for "115.75" and "12.2": OCR lost or changed the point in one of the scans. */
+const hasOtherPoint = (word: string, wanted: string): boolean => [word, wanted].every(text => /^\d[\d.,]*\d$/.test(text)) && word.replace(/\D/g, '') === wanted.replace(/\D/g, '');
 /** True for two scans of one document. `values` are the values that the model read in both and that passed all checks. OCR can misread such a value in one of them. */
 export function areScansOfOne(left: Line[], right: Line[], values: string[]): boolean {
+  // The dots between a label and its value and the stars beside a title look different in each scan: "* kk INVOICE * kk".
+  const plain = (text: string): string => text.replace(/\s*[.…·]{3,}\s*/g, ' ').replace(/(?:^|\s)\*+(?:\s\p{Ll}{1,3}(?!\p{L}))?(?=\s|$)/gu, ' ').trim();
   // A spot of dirt can look like a line with one letter.
-  const [a, b] = [left, right].map(lines => lines.filter(({ text }) => bareText(text).length > 1 || /\d/.test(text))) as [Line[], Line[]];
+  const [a, b] = [left, right].map(lines => lines.filter(({ text }) => !STAMP.test(text) && (bareText(text).length > 1 || /\d/.test(text)))
+    .map(line => plain(line.text) === line.text ? line : { ...line, text: plain(line.text), segments: line.segments.map(cell => ({ ...cell, text: plain(cell.text) })).filter(({ text }) => text) })) as [Line[], Line[]];
   if (!a[0]?.fromImage || !b[0]?.fromImage || a.length !== b.length) return false;
   const proven = new Set(values.flatMap(value => value.split(/\s+/)));
   // "5 1b" and "5 Ib" are two readings of the value "5 lb".
@@ -216,7 +224,7 @@ export function areScansOfOne(left: Line[], right: Line[], values: string[]): bo
   const misreadBoth = (word: string, wanted: string): boolean => shapes.has(shape(word)) && shape(word) === shape(wanted);
   // "P.0." for "P.O." in a label.
   const isWord = (word: string, wanted: string): boolean => [word, wanted].every(text => /\p{L}/u.test(text)) && [word, wanted].some(text => !/\d/.test(text)) && looksSame(word, wanted);
-  const same = (word: string, wanted: string): boolean => misreadBoth(word, wanted) || isWord(word, wanted) || (proven.has(word) || proven.has(wanted)) && (looksSame(word, wanted) || ((DAMAGED.test(word) || DAMAGED.test(wanted)) && distance(word, wanted, 2) <= 2));
+  const same = (word: string, wanted: string): boolean => misreadBoth(word, wanted) || isWord(word, wanted) || (proven.has(word) || proven.has(wanted)) && (looksSame(word, wanted) || hasOtherPoint(word, wanted) || ((DAMAGED.test(word) || DAMAGED.test(wanted)) && distance(word, wanted, 2) <= 2));
   // Dirt can cover a part of a name, and the model read the same name in both: "Filter, MERV x Gu" for "Filter, MERV 11".
   const names = new Set(values.filter(value => /\p{L}{3}/u.test(value)).map(bareText));
   const isName = (text: string, wanted: string): boolean => bareText(wanted).length >= 8 && names.has(bareText(wanted)) && distance(bareText(text), bareText(wanted), 6) * 4 <= bareText(wanted).length;
@@ -295,7 +303,7 @@ export async function splitPages(pages: Page[], { provider, concurrency, signal,
       const found = await askFor(window, before);
       for (const item of found) answers.set(item.page, item);
       // The model can give a page the answer for the page before it, and then all pages behind it are wrong too. A question about one page has no such mistake.
-      const wrong = window.findIndex((page, at) => { const own = found.find(item => item.page === page.page), last = window[at - 1] ?? before; return Boolean(own && last && isOfPageBefore(own, page, last)); });
+      const wrong = window.findIndex((page, at) => { const own = found.find(item => item.page === page.page), last = window[at - 1] ?? before; return Boolean(own && (isNotBlank(own, page) || (last && isOfPageBefore(own, page, last)))); });
       if (wrong >= 0) await Promise.all(window.slice(wrong).map(async (page, at) => {
         try { for (const item of await askFor([page], window[wrong + at - 1] ?? before)) answers.set(item.page, item); }
         // The first answer stays, and the number on the page shows that it is wrong.
@@ -314,12 +322,16 @@ export async function splitPages(pages: Page[], { provider, concurrency, signal,
 
 /** True if the first words or the number in the answer for a scanned page are not on this page, but on the page before it. */
 function isOfPageBefore({ segments: [segment, more] }: Answer['pages'][number], page: Page, last: Page): boolean {
-  if (!segment || more || !page.images || page.lines.length < 3) return false;
+  if (!segment || more || !page.images) return false;
   const words = bareText(segment.first_text ?? ''), number = normal(segment.number ?? '');
   const shows = (lines: Line[]): boolean => lines.some(({ text }) => { const own = bareText(text); return own.includes(words) || distance(own.slice(0, words.length), words, 9) * 4 <= words.length; });
   const has = (lines: Line[]): boolean => lines.some(({ text }) => normal(text).includes(number));
+  // An empty page has no number, and no first page of a document.
+  if (page.lines.length < 3) return ['start', 'continues'].includes(segment.role) && number.length > 4 && !has(page.lines) && has(last.lines);
   return (words.length > 7 && !shows(page.lines) && shows(last.lines)) || (segment.role === 'start' && number.length > 4 && !has(page.lines) && has(last.lines));
 }
+/** True for a scanned page full of words that the model called blank. */
+const isNotBlank = ({ segments }: Answer['pages'][number], page: Page): boolean => Boolean(page.images) && page.lines.length > 5 && segments.every(({ role }) => role === 'blank') && hasClearWords(page);
 
 /**
  * True for a page behind the last page of a document, for example "Page 46 of 46", that shows no part of it: no number, no page number
@@ -596,7 +608,7 @@ function join(pages: Page[], answers: Map<number, Answer['pages'][number]>, fail
       // The document has all its pages, most of them have their place, and this one has its number and no other page count.
       const isTwice = [index - 1, index + 1].some(at => record.segments[at] && !placed[at] && sameContent(contentOf(record.segments[at]!.lines), contentOf(segment.lines)) !== false);
       const only = positions.length === of && placed.filter(Boolean).length * 2 >= of && !isTwice && segment.number !== null && segment.number === record.number && segment.role === (index ? 'continues' : 'start') && !segment.lines.some(line => line.segments.length === 1 && looksLikeOther(line.text, { n: index + 1, of }));
-      if (!segment.position && segment.image && (only || segment.lines.some(line => line.segments.length === 1 && looksLikePage(line.text, { n: index + 1, of })))) positions[index] = segment.position = { n: index + 1, of };
+      if (!segment.position && (only || segment.image && segment.lines.some(line => line.segments.length === 1 && looksLikePage(line.text, { n: index + 1, of })))) positions[index] = segment.position = { n: index + 1, of };
     });
     const have = new Set(positions.map(position => position?.n));
     if (of) {

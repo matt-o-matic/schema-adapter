@@ -11,7 +11,36 @@ const PAGE_NUMBER = /^\W*page\W*\d+\s*(?:of|\/)\s*\d+\W*$|^\W*\d{1,3}\s+of\s+\d{
 const MISREAD_PAGE_NUMBER = /^\W*(?:page\W*)?[\dlI|]{1,3}\s*[o0]\s?f\s*[\dlI|]{1,3}\W*$/i;
 const isPageNumber = ({ text, fromImage }: Line): boolean => PAGE_NUMBER.test(text) || Boolean(fromImage && MISREAD_PAGE_NUMBER.test(text));
 /** Leaves out the lines that hold only a page number, such as "Page 1 of 2", and the column of row numbers. A quantity and its unit get their own cells. */
-export const tidyLines = (lines: Line[]): Line[] => withBoxes(withValuesApart(withoutRowNumbers(withNamesOfItemsApart(withAmountsApart(withUnitsApart(withHeadersApart(withOneSign(withoutRates(withNamesApart(withSumsApart(withUsualSigns(withRowsJoined(withLabelsOfLetters(withSeparators(withoutSpots(withLettersOfSigns(withColons(lines.filter(line => line.segments.length && !isPageNumber(line))))))))))))))))))));
+export const tidyLines = (lines: Line[]): Line[] => withBoxes(withValuesApart(withoutRowNumbers(withNamesOfItemsApart(withAmountsApart(withUnitsApart(withHeadersApart(withOneSign(withoutRates(withNamesApart(withSumsApart(withUsualSigns(withRowsJoined(withLabelsOfLetters(withSeparators(withoutSpots(withLettersOfSigns(withColons(withPanelApart(lines.filter(line => line.segments.length && !isPageNumber(line)))))))))))))))))))));
+
+/**
+ * A narrow panel at the left of the table, such as "Issued", "May 19, 2026", "Pay by", "June 2, 2026", stands on the same lines as the rows of
+ * items and the sums. Its cells get their own lines in front of the table, so that each label stands above its value. A panel is a column of cells
+ * that end before the first column of the table starts, with at least two complete labels, and without a name in the header.
+ */
+function withPanelApart(lines: Line[]): Line[] {
+  const out: Line[] = [];
+  let withTable: number | undefined;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!;
+    // The first cell of the header can belong to the panel: "PLS.2026.088 | What we did | Units | Each | Amount".
+    const names = line.segments.length < 3 || line.page === withTable ? [] : tableHeader(line) ? line.segments : line.segments.length > 3 && tableHeader({ ...line, segments: line.segments.slice(1) }) ? line.segments.slice(1) : [];
+    if (!names.length) { out.push(line); continue; }
+    withTable = line.page;
+    const wide = line.segments.reduce((sum, { x0, x1 }) => sum + x1 - x0, 0) / Math.max(1, line.segments.reduce((sum, { text }) => sum + text.length, 0));
+    const edge = names[0]!.x0 - wide;
+    const after = lines.slice(index).findIndex(other => other.page !== line.page), rows = lines.slice(index, after < 0 ? lines.length : index + after)
+      .map(row => row.fromImage && row.segments.some(({ text, x1 }) => x1 < edge && !/[\p{L}\p{N}]/u.test(text)) ? { ...row, segments: row.segments.filter(({ text, x1 }) => x1 >= edge || /[\p{L}\p{N}]/u.test(text)) } : row);
+    const [cell] = rows.flatMap(({ segments }) => segments.filter(({ x1 }) => x1 < edge));
+    const inPanel = ({ x0, x1 }: Line['segments'][number]): boolean => cell !== undefined && x1 < edge && Math.abs(x0 - cell.x0) < 2 * wide;
+    const panel = rows.flatMap(row => row.segments.filter(inPanel).map(segment => ({ ...row, segments: [segment], text: segment.text })));
+    const known = panel.filter(({ text }, at) => !/\d/.test(text) && isPanelLabel(text) && panel[at + 1] && !isPanelLabel(panel[at + 1]!.text));
+    if (known.length < 2 || rows.some(({ segments }) => segments.some(segment => segment.x1 < edge && !inPanel(segment)))) { out.push(line); continue; }
+    out.push(...panel, ...rows.flatMap(row => { const segments = row.segments.filter(segment => !inPanel(segment)); return !segments.length ? [] : segments.length === row.segments.length ? [row] : [{ ...row, segments, text: segments.map(({ text }) => text).join('  ') }]; }));
+    index += rows.length - 1;
+  }
+  return out;
+}
 
 /** ": NET 20 DAYS" above "1 5727-22" and "© 41625-T": OCR read the colon in front of a value as another sign. The other values of the column show it. */
 function withColons(lines: Line[]): Line[] {
@@ -191,7 +220,7 @@ const withValuesApart = (lines: Line[]): Line[] => lines.map((line, index) => {
 
 const KINDS = ['party', 'money', 'date', 'code'] as const;
 /** Names of boxes on a form that no field needs. */
-const OTHER_BOX = /^\W*(?:(?:(?:payment|pmt|credit|sales|delivery|shipping)\s+)?terms(?:\s+of\s+(?:payment|sale|delivery))?|ship(?:ping|ped)?\s+(?:via|by|method)|via|route|f\.?\s?o\.?\s?b\.?(?:\s+point)?|project(?:\s+name)?|contract(?:\s+no\.?)?|sales\s?(?:person|man|rep(?:resentative)?)|zone|carrier|dep(?:artmen)?t\.?|incoterms?)\W*$/i;
+export const OTHER_BOX = /^\W*(?:(?:(?:payment|pmt|credit|sales|delivery|shipping)\s+)?terms(?:\s+of\s+(?:payment|sale|delivery))?|ship(?:ping|ped)?\s+(?:via|by|method)|via|route|f\.?\s?o\.?\s?b\.?(?:\s+point)?|project(?:\s+name)?|contract(?:\s+no\.?)?|sales\s?(?:person|man|rep(?:resentative)?)|zone|carrier|dep(?:artmen)?t\.?|incoterms?)\W*$/i;
 interface Boxes { names: Line['segments']; cells: { cell: Line['segments'][number]; box: number; centered: boolean | null }[]; aligned?: boolean }
 /** The place of each value in a row of boxes, or null if the line is not a row of values below a row of labels. On a scan, a sign or two between the cells is dirt. */
 function boxesOf(labels: Line, values: Line | undefined): Boxes | null {
@@ -247,6 +276,7 @@ function withBoxes(printed: Line[]): Line[] {
   });
 }
 
+const isPanelLabel = (text: string): boolean => labelIsKnown(text) || OTHER_BOX.test(text);
 const labelIsKnown = (text: string): boolean => (['party', 'money', 'date', 'code'] as const).some(kind => { const found = labelIn(text, kind); return found !== null && !/\p{L}/u.test(text.slice(0, found.start) + text.slice(found.end)); });
 /** "Round of f" is "Round off" and "T otal Due" is "Total Due", if only the joined words are a label. */
 function labelOfParts(text: string): string | null {
@@ -478,8 +508,10 @@ export function withPrintedNames(schema: TableSchema, raw: RawRecord, lines: Lin
   const printed = new Map<string, string>();
   // Null if two printed names differ in their numbers only.
   const numbered = new Map<string, string | null>();
-  const show = (text: string): void => {
+  const show = (text: string, fromImage: boolean): void => {
     printed.set(bare(text), text);
+    // On a scan, a number of one digit can be a spot: "Water heater anode 1 rod". The name then goes to the checks as the model gave it.
+    if (fromImage && text.split(/\s+/).some(word => /^\W*\d\W*$/.test(word))) return;
     if (!/\d/.test(text) || !/\p{L}{3}/u.test(text)) return;
     const key = wordsOnly(text), known = numbered.get(key);
     numbered.set(key, known === undefined || (known !== null && bare(known) === bare(text)) ? text : null);
@@ -490,14 +522,14 @@ export function withPrintedNames(schema: TableSchema, raw: RawRecord, lines: Lin
   lines.forEach((line, index) => {
     for (const segment of line.segments) {
       let text = segment.text, complete: string | null = null;
-      show(text);
+      show(text, line.fromImage);
       for (const below of lines.slice(index + 1, index + NAME_LINES)) {
         const next = below.page === line.page ? below.segments.find(({ x0 }) => Math.abs(x0 - segment.x0) < 15) : undefined;
         if (!next) break;
         // A line with signs only is dirt.
         if (!bare(next.text)) continue;
         text += ` ${next.text}`;
-        show(text);
+        show(text, line.fromImage);
         if (given.has(bare(text))) complete = text;
       }
       const start = bare(segment.text), known = completed.get(start), next = lines[index + 1];

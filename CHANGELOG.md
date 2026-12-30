@@ -36,5 +36,13 @@ The first version.
 - Reads receipts, quotes and invoices, with many records in one file.
 - Checks the total of a receipt with the amounts around it: tax, tip, rounding, cash and change. The sums can also prove a total with a damaged label.
 - Reads the picture of a receipt up to three times. A value on which the readings differ goes to review.
+- Reads invoices from scans: cleans a page with a shadow, streaks, dark bands, punch holes or dot leaders before OCR, and reads each block alone again if OCR was not sure of a word in it. Labels, column names, page numbers and amounts that OCR damaged are read by their form and place, and the sums or a second look must prove them.
+- Reads forms with rows of boxes, a narrow panel beside the table, headers on several lines, and pages in the wrong order. The shipped quantity counts, and not the ordered one.
+- Checks sums with several taxes, tax inside the total, an earlier balance, fees, rounding and groups of items.
+- Knows about 1,900 usual names of labels in English, and the usual ones of invoices in 14 other languages of Europe. For another label or column name, it asks the model for the meaning and does not show the value.
+- Asks the model a second time about a value that did not pass the checks, and marks a record if the model left out items, a customer or a charge.
+- Takes a trip charge or a fuel surcharge as the shipping if the document has no other amount for it, and the sums prove it.
+- Finds a second scan of a document, also with a stamp such as COPY, and lists it as a duplicate.
+- Reads years with two digits if the application gives the century and the document proves the order of the date.
 - Reads steady lists in documents that have no table, as best effort.
 - Has a command line and a local review page.

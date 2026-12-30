@@ -5,7 +5,9 @@ import type { Header } from './labels.js';
 import type { Line } from './pages.js';
 
 /** "U/M", "UOM" and "U.M.": the unit of a quantity. No field takes its value from it. */
-const UNIT = /^\W*u[\s./]*(?:o[\s./]*)?m\W*$/i;
+const UNIT = /^\W*(?:u[\s./]*(?:o[\s./]*)?m|einheit|unité|unidade?|unità|eenheid|enhet|enhed|yksikkö|jednotka|jedn|egység|birim)\W*$/iu;
+/** "Pos." counts the rows. */
+const POSITION = /^\W*pos(?:ition)?\W*$/i;
 
 /** Names of columns that hold a word of another column: "Price/Unit" is not a quantity, and "Total price" is not the price of one. */
 const NAMES: [RegExp, string][] = [
@@ -28,7 +30,9 @@ function wholeName(text: string): string | null {
 }
 const ORDERED = /\bord(?:ered)?\b/i, SHIPPED = /\b(?:shp|shpd|ship|shipped|suppl|supplied|del|delivered)\b/i;
 /** The names of two columns that can stand in one cell. "Item Qty" and "Labour rate" can be one name each. */
-const PAIRS = new Set(['quantity price', 'price quantity', 'quantity amount', 'amount quantity', 'quantity description', 'price amount', 'price discount', 'price tax', 'date quantity', 'date description', 'discount amount', 'tax amount', 'code description', 'description quantity']);
+const PAIRS = new Set(['quantity price', 'price quantity', 'quantity amount', 'amount quantity', 'quantity description', 'price amount', 'price discount', 'price tax', 'date quantity', 'date description', 'discount amount', 'tax amount', 'code description', 'description quantity', 'quantity unit', 'position description', 'position code', 'position quantity']);
+/** The same as `wholeName`, and also the names of columns that no field uses. */
+const anyName = (text: string): string | null => wholeName(text) ?? (UNIT.test(text) || ONLY_UNIT.test(text) ? 'unit' : POSITION.test(text) ? 'position' : null);
 /** "Rate per Unit Qty Supplied" in one cell is the name of two columns that stand close together, and "Service Date Hours/Qty Particulars" of three. */
 function namesApart(line: Line): Line {
   return { ...line, segments: line.segments.flatMap(segment => {
@@ -38,11 +42,11 @@ function namesApart(line: Line): Line {
     if (words.length > 8) return [segment];
     /** The words as names of columns, each one with another meaning. */
     const parts = (from: number, had: string[]): string[] | null => {
-      if (from === words.length) return had.length > 2 || (had.length === 2 && (PAIRS.has(had.map(name => wholeName(name)).join(' ')) || had.some(name => LATER.test(name)))) ? had : null;
+      if (from === words.length) return had.length > 2 || (had.length === 2 && (PAIRS.has(had.map(anyName).join(' ')) || had.some(name => LATER.test(name)))) ? had : null;
       for (let to = words.length - (from ? 0 : 1); to > from; to--) {
-        const name = words.slice(from, to).join(' '), concept = wholeName(name);
+        const name = words.slice(from, to).join(' '), concept = anyName(name);
         // "Ordered Shipped Description" names two quantities.
-        if (!concept || had.some(other => wholeName(other) === concept && !(concept === 'quantity' && ORDERED.test(other) && SHIPPED.test(name)))) continue;
+        if (!concept || had.some(other => anyName(other) === concept && !(concept === 'quantity' && ORDERED.test(other) && SHIPPED.test(name)))) continue;
         const rest = parts(to, [...had, name]);
         if (rest) return rest;
       }
@@ -64,7 +68,7 @@ function withUsualNames(line: Line): Line {
   const slashed = (text: string): string => { const form = line.fromImage ? text.replace(/(?<=\p{Ll})[I|l!i](?=\p{Lu})/u, '/') : text; return form !== text && wholeName(form) ? form : text; };
   // "LineTotal" and "QtyOrdered" are two words each.
   const apart = (text: string): string => { const form = text.replace(/(?<=\p{Ll})(?=\p{Lu})/gu, ' '); return form !== text && !labelIn(text, 'cell') && wholeName(form) ? form : text; };
-  const names = line.segments.map(cell => ({ text: apart(slashed(cell.text)) })).map(({ text }) => LATER.test(text) ? 'Later' : NAMES.find(([pattern]) => pattern.test(text))?.[1] ?? (misread && !labelIn(text, 'cell') && !UNIT.test(text) ? USUAL[misreadColumn(text) ?? ''] : undefined) ?? text);
+  const names = line.segments.map(cell => ({ text: apart(slashed(cell.text)) })).map(({ text }) => LATER.test(text) ? 'Later' : NAMES.find(([pattern]) => pattern.test(text))?.[1] ?? (misread && !labelIn(text, 'cell') && !UNIT.test(text) && !POSITION.test(text) ? USUAL[misreadColumn(text) ?? ''] : undefined) ?? text);
   // "Unit" above "$": the sign alone names the price if other columns name the quantity and the amount.
   const last = names.length - 1, isPrice = (name: string): boolean => labelIn(name, 'cell')?.concept === 'price';
   if (!names.some(isPrice) && names.some(name => labelIn(name, 'cell')?.concept === 'quantity') && (names.some(name => labelIn(name, 'cell')?.concept === 'amount') || MONEY_NAME.test(names[last]!))) { const at = names.findIndex(name => /^\s*\p{Sc}\s*$/u.test(name)); if (at >= 0 && at < last) names[at] = 'Unit price'; }
@@ -100,8 +104,9 @@ function readHeader(printed: Line): Header[] | null {
   const cells = line.segments.map(({ text, x0, x1 }) => ({ concept: labelIn(text, 'cell')?.concept ?? (UNIT.test(text) ? 'unit' : 'unknown'), x0, x1 }));
   const has = (...concepts: string[]): boolean => cells.some(cell => concepts.includes(cell.concept));
   const unknown = cells.filter(cell => cell.concept === 'unknown').length;
-  // No other line of a document names a quantity and a price without a number.
-  if (unknown <= (has('amount') ? 3 : 2) && has('quantity') && has('price')) return cells;
+  // No other line of a document names a quantity and a price without a number. In a header in another language, the model can explain these two only.
+  const whole = (concept: string): boolean => line.segments.some(({ text }) => wholeName(text) === concept);
+  if (unknown <= (whole('quantity') && whole('price') ? 5 : has('amount') ? 3 : 2) && has('quantity') && has('price')) return cells;
   if (unknown > 2 || new Set(cells.map(cell => cell.concept)).size < (unknown === 2 ? 5 : 4)) return null;
   return (has('description', 'code') && has('quantity', 'price')) || (has('quantity') && has('price') && has('amount')) ? cells : null;
 }

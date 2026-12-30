@@ -1,7 +1,7 @@
 // Asks the model a second time about the values that did not pass the checks, and compares the answers. The second question does
 // not show the first answer. Two equal answers show what an unknown label means, or which word OCR misread. The lines get the
 // known label or the correct word, and then all checks run again: the other amounts, the columns and the sums must still agree.
-import { distance, fitsSeries, hasOtherDigits, hasSameForm, looksSame, shape, withLetters } from './lookalike.js';
+import { distance, fitsSeries, hasOtherDigits, hasSameForm, hasUnknownLetters, looksSame, shape, withLetters } from './lookalike.js';
 import { amountsIn, codeSpots, conceptOf, datesIn, labelIn, remembering, withoutWeekday, type Kind } from './labels.js';
 import { throwIfAborted } from '../errors.js';
 import { normalizeName } from '../names.js';
@@ -231,6 +231,15 @@ function isolated(lines: Line[], spot: Spot, label: string, kind: Kind): Line[] 
   return own;
 }
 
+/** The lines without a digit inside a name that no answer of the model has, if OCR is not sure of it: "Water heater anode 1 rod". */
+function withoutSpot(lines: Line[], within: number[], name: string, pages: Map<number, Page>): Line[] | null {
+  for (const index of within) for (const [segment, { text }] of lines[index]!.segments.entries()) {
+    const words = text.split(/\s+/), spot = words.findIndex((word, at) => at > 0 && at < words.length - 1 && /^\d$/.test(word));
+    if (spot > 0 && signs(words.toSpliced(spot, 1).join(' ')) === signs(name) && confidenceOf(pages.get(lines[index]!.page), lines[index]!, words[spot]!) < UNSURE) return withText(lines, { index, segment, start: 0, end: text.length }, name);
+  }
+  return null;
+}
+
 /** The confidence of OCR in the words of a line. */
 function confidenceOf(page: Page | undefined, line: Line, text: string): number {
   let at = 0;
@@ -308,7 +317,7 @@ function misreadSpot(kind: ValueKind, { value, label }: { value: string; label: 
     const confidence = confidenceOf(pages.get(line.page), line, part);
     return confidence < UNSURE && (kind !== 'code' && kind !== 'date' || digitsAgree(value, part) || (confidence > 0 && confidence < HARDLY_READ && (isInside(digits(value), digits(part)) || isInside(digits(part), digits(value)))));
   };
-  const found = nearestSpot(value, lines, within, 1 / 3, (part, line) => looksSame(value, part) || (kind === 'text' || kind === 'party' || kind === 'money' ? digits(part) === digits(value) : false) || (kind !== 'text' && kind !== 'party' && unsure(part, line)));
+  const found = nearestSpot(value, lines, within, 1 / 3, (part, line) => looksSame(value, part) || (kind === 'text' || kind === 'party' || kind === 'money' ? digits(part) === digits(value) || hasUnknownLetters(value, part) : false) || (kind !== 'text' && kind !== 'party' && unsure(part, line)));
   const own = found ?? (kind === 'code' ? nearestSpot(value, lines, within, 1 / 3, inSeries) : null);
   if (own || kind !== 'code' || !label) return own;
   // A number that OCR read worse must stand behind the label that the model returned, or below it.
@@ -505,7 +514,7 @@ function settle({ target, look: answer, meanings }: Answered, item: Reading, pag
   }
   // OCR misread the value.
   if (!lines.some(line => line.fromImage)) return [];
-  if (kind === 'text' && child) { const printed = withName(lines, within, first!); if (printed) return [{ raw, lines: printed }]; }
+  if (kind === 'text' && child) { const printed = withName(lines, within, first!) ?? withoutSpot(lines, within, first!, pages); if (printed) return [{ raw, lines: printed }]; }
   // Both answers say "012905-00", OCR says "912905-00", and all other numbers of the vendor start with "012".
   const inSeries = (part: string): boolean => NUMBERS.has(concept ?? '') && series.numbers.every(number => number !== compact(part)) && fitsSeries(compact(look.value), compact(part), series.numbers);
   // Both answers say "WIRE 500FT", OCR says "WIRE 560FT", and OCR reads "WIRE 500FT" in at least three other rows of the file.

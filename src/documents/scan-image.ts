@@ -108,6 +108,55 @@ export function withoutStreaks(pixels: Uint8Array, width: number, height: number
   return out ?? pixels;
 }
 
+/** The smallest number of dots that lead from a label to its value. An ellipsis has three. */
+const LEADERS = 5;
+/**
+ * Paints the dots white that lead from a label to its value: "TERMS ........ NET 30 DAYS". OCR reads them as "os ses semen", and it then
+ * misreads the value beside them. Such dots are equally small and stand at equal distances on one line, with nothing between them.
+ */
+export function withoutLeaders(pixels: Uint8Array, width: number, height: number): Uint8Array {
+  const most = Math.max(4, Math.round(Math.max(width, height) / 400));
+  const isDark = (at: number): boolean => pixels[at]! < DARK;
+  type Dot = { x: number; y: number; x0: number; x1: number; y0: number; y1: number };
+  const dots: Dot[] = [], state = new Uint8Array(pixels.length);
+  for (let start = 0; start < pixels.length; start++) {
+    if (state[start] || !isDark(start)) continue;
+    const open = [start], own = [start];
+    let [x0, x1, y0, y1, large] = [width, 0, height, 0, false];
+    state[start] = 1;
+    while (open.length && !large) {
+      const at = open.pop()!, x = at % width, y = Math.floor(at / width);
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      large = x1 - x0 >= most || y1 - y0 >= most;
+      for (const [next, inside] of [[at - 1, x > 0], [at + 1, x < width - 1], [at - width, y > 0], [at + width, y < height - 1]] as const) {
+        if (!inside || !isDark(next)) continue;
+        if (state[next] === 2) large = true;
+        else if (!state[next]) { state[next] = 1; open.push(next); own.push(next); }
+      }
+    }
+    // A part of a letter that is not looked at yet belongs to the letter too.
+    if (large) for (const at of own) state[at] = 2;
+    else dots.push({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, x0, x1, y0, y1 });
+  }
+  let out: Uint8Array | null = null;
+  const rows = new Map<number, Dot[]>();
+  for (const dot of dots) { const row = Math.round(dot.y); rows.set(row, [...rows.get(row) ?? [], dot]); }
+  const used = new Set<Dot>();
+  const nextOf = (dot: Dot, least: number, far: number): Dot | undefined => [-1, 0, 1].flatMap(step => rows.get(Math.round(dot.y) + step) ?? []).filter(({ x }) => x - dot.x >= least && x - dot.x <= far).sort((a, b) => a.x - b.x)[0];
+  for (const first of dots.sort((a, b) => a.x - b.x)) {
+    if (used.has(first)) continue;
+    const chain = [first], second = nextOf(first, 3, most * 6);
+    if (!second) continue;
+    const gap = second.x - first.x;
+    for (let next: Dot | undefined = second; next; next = nextOf(next, gap - 2, gap + 2)) chain.push(next);
+    const clear = chain.every((dot, at) => { const next = chain[at + 1]; if (!next) return true; for (let y = Math.max(0, dot.y0 - most * 2); y <= dot.y1; y++) for (let x = dot.x1 + 1; x < next.x0; x++) if (isDark(y * width + x) && state[y * width + x] === 2) return false; return true; });
+    if (chain.length < LEADERS || !clear) continue;
+    out ??= Uint8Array.from(pixels);
+    for (const dot of chain) { used.add(dot); for (let y = Math.max(0, dot.y0 - 1); y <= Math.min(height - 1, dot.y1 + 1); y++) out.fill(255, y * width + Math.max(0, dot.x0 - 1), y * width + Math.min(width, dot.x1 + 2)); }
+  }
+  return out ?? pixels;
+}
+
 /** The side of a tile in pixels, for the light on the page. */
 const TILE = 96;
 /**
@@ -311,7 +360,7 @@ export async function partsOfImage(png: Uint8Array, parts: { left: number; right
 export async function forOcr(png: Uint8Array): Promise<{ image: Uint8Array; scale: number }> {
   const { data, info: { width, height } } = await sharp(png).grayscale().raw().toBuffer({ resolveWithObject: true });
   const scale = Math.max(1, Math.min(MAX_SCALE, GOOD_SIDE / Math.max(width, height)));
-  const clean = sharp(withoutRules(withoutHoles(withoutShade(withoutDarkBands(withoutShadow(withoutStreaks(data, width, height), width, height), width, height), width, height), width, height), width, height), { raw: { width, height, channels: 1 } });
+  const clean = sharp(withoutLeaders(withoutRules(withoutHoles(withoutShade(withoutDarkBands(withoutShadow(withoutStreaks(data, width, height), width, height), width, height), width, height), width, height), width, height), width, height), { raw: { width, height, channels: 1 } });
   const image = await (scale > 1 ? clean.resize({ width: Math.round(width * scale), kernel: 'cubic' }) : clean).toColourspace('b-w').png({ compressionLevel: 1 }).toBuffer();
   return { image, scale };
 }
@@ -341,8 +390,7 @@ const STACK = 9000;
  * Finds the blocks of text in the image for OCR. Lines of small text beside a large amount confuse OCR, and it reads two lines as
  * one. A block that stands alone has no such neighbor. `size` is the height of the text on the page.
  */
-export async function blocksOf(png: Uint8Array, size: number): Promise<Blocks> {
-  const { image, scale } = await forOcr(png);
+export async function blocksOf({ image, scale }: { image: Uint8Array; scale: number }, size: number): Promise<Blocks> {
   const { data, info: { width, height } } = await sharp(image).grayscale().raw().toBuffer({ resolveWithObject: true });
   const [w, h] = [Math.ceil(width / CELL), Math.ceil(height / CELL)];
   const paper = commonest(data, null), most = paper * 0.88, counts = new Uint8Array(w * h);

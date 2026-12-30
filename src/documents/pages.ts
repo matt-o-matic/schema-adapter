@@ -7,8 +7,8 @@ import { AdapterError } from '../errors.js';
 import { eachPageImage } from '../page-images.js';
 import { runTask } from '../pool.js';
 import type { LoadedFile } from '../read.js';
-import { heightOf, visualLines, type AloneReading, type Word } from './reading.js';
-import { blocksOf, forOcr, withEvenLight } from './scan-image.js';
+import { heightOf, isWeak, visualLines, withClearLines, type AloneReading, type Word } from './reading.js';
+import { blocksOf, forOcr, withEvenLight, type Block, type Blocks } from './scan-image.js';
 import type { Limits } from '../types.js';
 
 export interface Segment { text: string; x0: number; x1: number }
@@ -64,6 +64,32 @@ export function foldLine(segments: Segment[]): Segment[][] {
 const SCAN_PIXELS = 600_000;
 const SPARSE_CHARACTERS = 200;
 
+type OcrTime = { deadline: number; signal: AbortSignal | undefined };
+/** Reads blocks of the page, each one alone. */
+async function readAlone(chosen: Block[], stack: Blocks['stack'], time: OcrTime): Promise<AloneReading[]> {
+  if (!chosen.length) return [];
+  const { image, placeOf } = await stack(chosen);
+  const parts = new Map(chosen.map(block => [block, { ...block, words: [] as Word[] }]));
+  const { lines } = await recognize(image, { ...time, layout: 'block' }) as { lines: OcrLine[] };
+  for (const word of lines.flatMap(line => line.words)) {
+    const [from, to] = [placeOf(word.x0, word.y0), placeOf(word.x1, word.y1)];
+    if (from && to && from.block === to.block) parts.get(from.block)!.words.push({ ...word, x0: from.x, y0: from.y, x1: to.x, y1: to.y });
+  }
+  return [...parts.values()];
+}
+/** Reads the blocks again in which OCR was not sure of a word, or found none. Without this reading, the first one stays. */
+async function readWeak(clean: { image: Uint8Array; scale: number }, first: OcrLine[], time: OcrTime): Promise<AloneReading[]> {
+  const words = first.flatMap(line => line.words);
+  if (!words.length) return [];
+  try {
+    const { blocks, stack } = await blocksOf(clean, heightOf(words)), weak = isWeak(first);
+    return await readAlone(blocks.filter(block => weak({ ...block, words: [] })), stack, time);
+  } catch (error) {
+    if (!(error instanceof AdapterError) || error.code !== 'OCR_FAILED') throw error;
+    return [];
+  }
+}
+
 export interface ReadPagesOptions { pages?: number[]; signal?: AbortSignal; onPage?: (done: number, total: number) => void }
 
 /** Decoded pixels are in memory for one page at a time. The compressed page images stay until the end. */
@@ -98,25 +124,18 @@ export async function readPages(file: LoadedFile, limits: Limits, { pages: wante
       page.words = [];
       page.reread = () => Promise.all(pngs.map(async png => (await recognize(await withEvenLight(png), { deadline: Date.now() + limits.timeoutMs, signal })).lines as OcrLine[]));
       page.readParts = async (at, open, alone = false) => {
-        const { blocks, stack } = await blocksOf(pngs[at]!, heightOf((page.words![at] ?? []).flatMap(line => line.words)));
+        const { blocks, stack } = await blocksOf(await forOcr(pngs[at]!), heightOf((page.words![at] ?? []).flatMap(line => line.words)));
         const named = blocks.filter(block => open({ ...block, words: [] }));
         // What confuses OCR on a line confuses it in all parts of the line, also where two readings agree.
         const chosen = alone ? named : blocks.filter(block => named.some(({ top, bottom }) => block.top < bottom && top < block.bottom));
-        if (!chosen.length) return [];
-        const { image, placeOf } = await stack(chosen);
-        const parts = new Map(chosen.map(block => [block, { ...block, words: [] as Word[] }]));
-        const { lines } = await recognize(image, { deadline: Date.now() + limits.timeoutMs, signal, layout: 'block' }) as { lines: OcrLine[] };
-        for (const word of lines.flatMap(line => line.words)) {
-          const [from, to] = [placeOf(word.x0, word.y0), placeOf(word.x1, word.y1)];
-          if (from && to && from.block === to.block) parts.get(from.block)!.words.push({ ...word, x0: from.x, y0: from.y, x1: to.x, y1: to.y });
-        }
-        return [...parts.values()];
+        return readAlone(chosen, stack, { deadline: Date.now() + limits.timeoutMs, signal });
       };
       for (const png of pngs) {
         try {
-          const { image, scale } = await forOcr(png);
-          const { lines } = await recognize(image, { deadline, signal, layout: 'block' }) as { lines: OcrLine[] };
-          const placed = lines.map(line => ({ words: line.words.map(word => ({ ...word, x0: word.x0 / scale, x1: word.x1 / scale, y0: word.y0 / scale, y1: word.y1 / scale })) }));
+          const clean = await forOcr(png), { scale } = clean;
+          const { lines } = await recognize(clean.image, { deadline, signal, layout: 'block' }) as { lines: OcrLine[] };
+          const first = lines.map(line => ({ words: line.words.map(word => ({ ...word, x0: word.x0 / scale, x1: word.x1 / scale, y0: word.y0 / scale, y1: word.y1 / scale })) }));
+          const placed = withClearLines(first, await readWeak(clean, first, { deadline, signal }));
           page.words.push(placed);
           page.segments.push(...visualLines(placed));
         } catch (error) {

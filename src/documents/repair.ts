@@ -1,7 +1,7 @@
 // Corrects words that OCR misread, before the checks run. The model reads the image and OCR reads the image, and the two
 // differ in one word. The word is corrected only if something else proves the reading of the model: the arithmetic of the
 // document, the form of the number, or the same value in another place. All labels and columns are checked after that.
-import { amountsIn, conceptOf, datesIn, labelIn, plainNumber } from './labels.js';
+import { TRANSPORT, amountsIn, conceptOf, datesIn, labelIn, plainNumber } from './labels.js';
 import type { Header } from './labels.js';
 import { distance, hasExtraLetter, hasThinSlash, isDateWithoutSlashes, looksSame, once, shape, withLetters, fitsSeries } from './lookalike.js';
 import { normalizeName } from '../names.js';
@@ -204,6 +204,8 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
     for (const column of child.columns.filter(item => !isNumeric(item))) {
       const value = row.cells[column.name];
       if (!value || out[index]!.segments.some(({ text }) => text.toLowerCase().includes(squash(value).toLowerCase()))) continue;
+      const usual = agreedName(squash(value), index);
+      if (usual) { row.cells[column.name] = usual; changed = true; continue; }
       if (!repairText(value, [index]) && !repairKnown(squash(value), index)) repairWrapped(squash(value), index);
     }
     const read = () => child.columns.filter(isNumeric).flatMap(column => {
@@ -286,6 +288,16 @@ export function repairLines(schema: TableSchema, answer: RawRecord, lines: Line[
       if (place) { change(index, segment, place.start, place.end, wanted); return true; }
     }
     return false;
+  }
+
+  /** "Monteurstunde" for the answer "Monteursstunde": the model can write another spelling of a word. OCR and the model agree on the printed one in another row of the file, and no row has the other one. */
+  function agreedName(value: string, index: number): string | null {
+    if (value.length < 8 || known.items?.has(value.toLowerCase())) return null;
+    for (const { text } of out[index]!.segments) {
+      const place = similarPart(value, text), part = place && text.slice(place.start, place.end);
+      if (part && known.items?.has(part.toLowerCase()) && digitsOf(part) === digitsOf(value)) return part;
+    }
+    return null;
   }
 
   /** The name of an item that OCR read well in another row of the file: "Ad letterheads, 120gsm" is "A4 letterheads, 120gsm" there. Only a digit that OCR read as a letter counts, because two digits can be two items. */
@@ -520,10 +532,44 @@ function cellBelow(column: Header, line: Line): Segment | undefined {
 }
 
 /**
+ * "Trip charge 142.60" below the subtotal is no item, but a model can return it as the last one. The items add up to the subtotal only without
+ * this row, and the field for the charge is empty. The value moves to the field, and all checks follow.
+ */
+function withoutChargeItems(schema: TableSchema, raw: RawRecord, lines: Line[]): RawRecord {
+  const mark = usualMark(lines);
+  const valueOf = (text: string | null | undefined): number | null => { const [amount, ...others] = text ? amountsIn(text) : [], plain = amount && !others.length && !amount.negative ? plainNumber(amount.number, mark) : null; return plain === null ? null : Number(plain); };
+  const columnFor = (concept: string): SchemaColumn | undefined => schema.columns.find(column => isNumeric(column) && conceptOf([column.name, ...(column.aliases ?? [])], 'money') === concept);
+  const answer = (column: SchemaColumn | undefined): string | null => raw.fields[column?.name ?? '']?.find(({ value }) => value)?.value ?? null;
+  const field = columnFor('shipping'), sum = valueOf(answer(columnFor('subtotal')));
+  if (!field || answer(field) || sum === null) return raw;
+  const from = lines.findIndex(({ segments }) => segments.some(({ text }) => labelIn(text, 'money')?.concept === 'subtotal') && segments.some(({ text }) => valueOf(text) === sum));
+  if (from < 0) return raw;
+  for (const child of schema.children ?? []) {
+    const amount = child.columns.find(column => isNumeric(column) && conceptOf([column.name, ...(column.aliases ?? [])], 'cell') === 'amount')?.name, rows = raw.children[child.name] ?? [], amounts = rows.map(row => valueOf(row.cells[amount ?? '']));
+    if (!amount || rows.length < 2 || amounts.includes(null)) continue;
+    const items = amounts.reduce((total: number, value) => total + value!, 0);
+    const at = rows.findIndex((row, index) => Math.abs(items - amounts[index]! - sum) < 0.0051 && amounts[index]! > 0 && lines.slice(from + 1).some(({ segments }) => segments.some(({ text }, cell) => labelIn(text, 'money')?.concept === 'shipping' && Object.values(row.cells).some(value => value && normalizeName(value) === normalizeName(text)) && valueOf(segments[cell + 1]?.text) === amounts[index])));
+    if (at < 0) continue;
+    const { line, page, cells } = rows[at]!;
+    return { ...raw, fields: { ...raw.fields, [field.name]: [{ value: cells[amount]!, line, page }] }, children: { ...raw.children, [child.name]: rows.toSpliced(at, 1) } };
+  }
+  // The model left it out: "Fuel surcharge 12.95" between the subtotal and the total. A schema with a field for fees has another place for it.
+  const total = valueOf(answer(columnFor('total')));
+  if (total === null || schema.columns.some(column => isNumeric(column) && conceptOf([column.name, ...(column.aliases ?? [])], 'money') === 'fee')) return raw;
+  const end = lines.findIndex(({ segments }, at) => at > from && segments.some(({ text }) => labelIn(text, 'money')?.concept === 'total') && segments.some(({ text }) => valueOf(text) === total));
+  const isCharge = ({ segments: [name] }: Line): boolean => { const label = labelIn(name!.text, 'money')?.concept; return label === 'shipping' || (label === 'fee' && TRANSPORT.test(name!.text)); };
+  const charges = end < 0 ? [] : lines.slice(from + 1, end).filter(isCharge), cells = charges[0]?.segments ?? [], charge = valueOf(cells[1]?.text);
+  const others = (valueOf(answer(columnFor('tax'))) ?? 0) - (valueOf(answer(columnFor('discount'))) ?? 0);
+  if (charges.length !== 1 || cells.length !== 2 || !charge || Math.abs(sum + charge + others - total) > 0.0051) return raw;
+  return { ...raw, fields: { ...raw.fields, [field.name]: [{ value: cells[1]!.text, line: raw.fields[columnFor('total')!.name]!.find(({ value }) => value)!.line === null ? null : charges[0]!.id, page: charges[0]!.page }] } };
+}
+
+/**
  * "Freight, 3 pallets | 2 | 61.00 | 122.00" between the items is an item, and a model can return its amount as the shipping of the
  * document. The subtotal proves it: the items add up to it only with this row, and the row has a quantity, a price and an amount that fit.
  */
-export function withChargeRows(schema: TableSchema, raw: RawRecord, lines: Line[]): RawRecord {
+export function withChargeRows(schema: TableSchema, printed: RawRecord, lines: Line[]): RawRecord {
+  const raw = withoutChargeItems(schema, printed, lines);
   const mark = usualMark(lines);
   const valueOf = (text: string | null | undefined): number | null => { const [amount, ...others] = text ? amountsIn(text) : []; const plain = amount && !others.length ? plainNumber(amount.number, mark) : null; return plain === null ? null : Number(plain) * (amount!.negative ? -1 : 1); };
   const near = (a: number, b: number): boolean => Math.abs(a - b) < 0.0051;

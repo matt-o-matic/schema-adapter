@@ -105,3 +105,17 @@ const SAME_FORM: [RegExp, string][] = [[/rn/g, 'm'], [/cl/g, 'd'], [/vv/g, 'w'],
 export const formOfWord = (text: string): string => SAME_FORM.reduce((all, [letters, form]) => all.replace(letters, form), text.toLowerCase());
 /** True if a word can be a misread form of the other one: "VAI" for "VAT", "Io" for "To" and "Paicl" for "Paid". Use it only for a word that something else shows too. */
 export const hasSameForm = (a: string, b: string): boolean => formOfWord(a) === formOfWord(b);
+
+/** Letters that the English model of the OCR engine does not know, and what it reads instead. */
+const UNKNOWN_LETTERS: Record<string, string> = { ß: 'ß|[fli]3|[fl]\\)|[fli]s|ss|[flI]|3|8|B|R', ä: 'ä|a|&|4|d', ö: 'ö|o|6|0', ü: 'ü|u|ii|il|li|i|0', å: 'å|a|4|&', ø: 'ø|o|0|6|@', æ: 'æ|ae|2|a|e' };
+/** True for "reinwei3" and "warmweif3" as the readings of "reinweiß" and "warmweiß": all letters that OCR knows agree. */
+export function hasUnknownLetters(text: string, ocr: string): boolean {
+  if (text.length > 200 || !/[^\x00-\x7f]/.test(text)) return false;
+  let known = 0;
+  const pattern = [...text.normalize('NFC').toLowerCase()].map(sign => {
+    const base = sign.normalize('NFD').replace(/\p{M}/gu, '');
+    if (sign === base && !UNKNOWN_LETTERS[sign]) { known += 1; return sign.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+    return `(?:${UNKNOWN_LETTERS[sign] ?? `${sign}|${base}`})`;
+  });
+  return known >= 2 && new RegExp(`^${pattern.join('')}$`, 'iu').test(ocr.normalize('NFC'));
+}

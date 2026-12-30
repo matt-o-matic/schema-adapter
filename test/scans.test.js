@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { extractPages } from '../dist/documents/extract.js';
 import { joinReadings, visualLines, wantedWords, withParts } from '../dist/documents/reading.js';
-import { blocksOf, partsOfImage, withoutDarkBands, withoutHoles, withoutRules, withoutShade, withoutShadow, withoutStreaks } from '../dist/documents/scan-image.js';
+import { blocksOf, forOcr, partsOfImage, withoutDarkBands, withoutHoles, withoutRules, withoutShade, withoutShadow, withoutStreaks } from '../dist/documents/scan-image.js';
 import { askAgain, boxesOf } from '../dist/documents/second-look.js';
 import { labelIn } from '../dist/documents/labels.js';
 import { conceptOfName, labelWithDigits, misreadColumn, misreadLabel } from '../dist/documents/label-names.js';
@@ -222,8 +222,9 @@ test('ruled lines are removed from the image, and letters and dark areas stay', 
 test('a company name with the word freight is not a lost amount', async () => {
   const answer = { ...facts, vendor: 'Stonemill Freight' };
   assert.deepEqual(reasons(await one(`${head.replace('Alder Electric', 'Stonemill Freight')}\n${table}`, answer), 'shipping'), []);
-  // The label of a lost amount is still found.
-  assert.deepEqual(reasons(await one(`${head.replace('Alder Electric', 'Stonemill Freight')}\n${table.replace('Tax |', 'Freight |')}`, { ...answer, tax: null }), 'shipping').length, 1);
+  // The model left the amount out. If the sums prove it, the value comes from the page, and if not, a person must look.
+  const left = async amount => { const record = await one(`${head.replace('Alder Electric', 'Stonemill Freight')}\n${table.replace('Tax |', 'Freight |').replace('3.50', amount)}`, { ...answer, tax: null }); return [record.data.shipping, reasons(record, 'shipping').length]; };
+  assert.deepEqual([await left('3.50'), await left('3.90')], [[3.5, 0], [null, 1]]);
 });
 
 test('a lost space in front of a currency code, and a misread "ID:", are corrected', () => {
@@ -969,12 +970,18 @@ test('a few misread euro signs are not another currency', async () => {
 });
 
 test('the name of an item gets the printed number back that the model left out', async () => {
-  const page = `${head}\n${table.replace('Copper pipe', 'Labour, 2 technicians')}`;
+  const page = `${head}\n${table.replace('Copper pipe', 'Labour, 12 technicians')}`;
   const answer = { ...facts, rows: [{ ...rows[0], description: 'Labour, technicians' }, rows[1]] };
-  assert.equal((await one(page, answer)).children.lines[0].description, 'Labour, 2 technicians');
+  assert.equal((await one(page, answer)).children.lines[0].description, 'Labour, 12 technicians');
+  // One digit can be a spot, so the model looks at the name again, or a person does.
+  const small = page.replace('12', '2'), read = async (value, sure) => { const record = await one(small, answer, value ? { look: () => ({ value }), sure } : {}); return [record.children.lines[0].description, record.review.length]; };
+  assert.deepEqual(await read(), [null, 1]);
+  assert.deepEqual(await read('Labour, 2 technicians', 95), ['Labour, 2 technicians', 0]);
+  // Without the digit two times: right if OCR is not sure of the digit.
+  assert.deepEqual([await read('Labour, technicians', 60), await read('Labour, technicians', 95)], [['Labour, technicians', 0], [null, 1]]);
   // If two printed names differ in the number only, nothing shows which one is meant.
-  const both = `${head}\n${table.replace('Copper pipe', 'Labour, 2 technicians').replace('Pump seal kit', 'Labour, 3 technicians')}`;
-  assert.equal((await one(both, { ...facts, rows: [answer.rows[0], { ...rows[1], description: 'Labour, 3 technicians' }] })).children.lines[0].description, 'Labour, technicians');
+  const both = `${head}\n${table.replace('Copper pipe', 'Labour, 12 technicians').replace('Pump seal kit', 'Labour, 13 technicians')}`;
+  assert.equal((await one(both, { ...facts, rows: [answer.rows[0], { ...rows[1], description: 'Labour, 13 technicians' }] })).children.lines[0].description, 'Labour, technicians');
 });
 
 test('an invoice with unknown labels gets a closer look and not the readings of a receipt', async () => {
@@ -1765,7 +1772,7 @@ test('a thin line from the top to the end of a scan is taken out, and a short on
 test('blocks of text stand alone in the image for a closer look, and each point has its place on the page', async () => {
   const [width, height] = [800, 1000], letters = [...[0, 8, 16, 24].flatMap(x => [[100 + x, 200], [100 + x, 216]]), ...[0, 8, 16].map(x => [600 + x, 206])];
   const png = new Uint8Array(await sharp(pageOf(width, height, () => 255, letters), { raw: { width, height, channels: 1 } }).png().toBuffer());
-  const { blocks, stack } = await blocksOf(png, 10);
+  const { blocks, stack } = await blocksOf(await forOcr(png), 10);
   assert.deepEqual(blocks.map(({ left }) => Math.round(left / 100)).sort(), [1, 6]);
   const { image, placeOf } = await stack(blocks), info = await sharp(image).metadata();
   assert.ok(info.width < 200 && info.height < 200, `${info.width} x ${info.height}`);
@@ -2623,7 +2630,7 @@ test('"Bk Ord" is no quantity, also in one cell with other names', () => {
 });
 
 test('an apostrophe that OCR reads as a degree sign, and a currency code with a small letter', () => {
-  const read = text => visualLines([{ words: [{ text, x0: 0, x1: 100, y0: 0, y1: 10 }] }])[0][0].text;
+  const read = text => visualLines([{ words: [{ text, x0: 0, x1: text.length * 8, y0: 0, y1: 10 }] }])[0][0].text;
   assert.deepEqual(['CHF 10°389.37', '1°207°481.00', 'usD 77.76', 'UsD 77.76', '45°', 'and 77.76', 'Bob 77.76', 'Top 77.76'].map(read), ['CHF 10’389.37', '1’207’481.00', 'USD 77.76', 'USD 77.76', '45°', 'and 77.76', 'Bob 77.76', 'Top 77.76']);
 });
 

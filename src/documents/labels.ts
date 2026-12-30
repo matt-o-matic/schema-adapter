@@ -1,7 +1,7 @@
 // What the words next to a printed value mean, and where values are printed. All rules are
 // strict: a value that they do not understand goes to review.
 import { normalizeName } from '../names.js';
-import { conceptOfName, labelWithDigits } from './label-names.js';
+import { conceptOfName, conceptOfPair, labelWithDigits } from './label-names.js';
 import type { Line } from './pages.js';
 import { isPlace, notName } from './parties.js';
 
@@ -51,7 +51,7 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
   ],
   code: [
     // The number that the vendor gave to the work. The purchase order of the customer has another number.
-    ['job', /(?:sales\s+order|work\s+order|(?<!\p{L})our\s+order|job)(?:\s*(?:number|num|no|nbr|#|id|ref))?/u],
+    ['job', /(?:sales\s+order|work\s+order|(?:work|job|service)\s+ticket|(?<!\p{L})our\s+order|job)(?:\s*(?:number|num|no|nbr|#|id|ref))?/u],
     ['order', /(?:purchase\s+order|p\s?[./]?\s?o(?:\.|\b)|order)(?:\s*(?:number|num|no|nbr|#|id|ref))?/],
     ['customer', /(?:customer|client|account|acct|cust|member)(?:\s*(?:number|num|no|nbr|#|id))?/],
     ['tax-id', /(?:tax|vat|gst|sst|btw|ust|tva|iva|tin|ein|abn|acn|uen|federal|company|co|business|br|crn)[\s.-]*(?:(?:id|reg\w*|number|num|no|nr|#)[\s./:-]*(?:(?:id|no|nr|number|gst|vat|tax)(?!\p{L}))?)+|ein\b|abn(?=\d)|siret|siren|regist(?:ered|ration)\s+(?:in|at)\s+[\p{L}\s&]{3,40}[\s,;:(-]+(?:company\s+|reg\w*\.?\s+)?(?:number|num|no|nr|#)/u],
@@ -122,6 +122,8 @@ export function remembering<T>(run: () => T): T {
   memory ??= { labels: { money: new Map(), date: new Map(), code: new Map(), party: new Map(), cell: new Map() }, amounts: new Map(), whole: new Map() };
   try { return run(); } finally { memory = before; }
 }
+/** A fee for the way of the goods. Without another amount for the shipping, it is the shipping. */
+export const TRANSPORT = /\b(?:fuel|transport\w*|travel)\b/i;
 /** The label nearest to the end of the text, or null. */
 export function labelIn(text: string, kind: Kind): Label | null {
   const known = memory?.labels[kind].get(text);
@@ -147,7 +149,7 @@ function findLabel(text: string, kind: Kind): Label | null {
   // "Settle by" is a label if it is the complete text in front of a value. In a sentence, these words say nothing.
   let from = 0;
   for (const { index, 0: gap } of [...text.matchAll(BETWEEN), { index: text.length, 0: '' }]) {
-    const part = text.slice(from, index), concept = part.length < 50 && /\p{L}/u.test(part) ? conceptOfName(part, kind) : null;
+    const part = text.slice(from, index), concept = /\p{L}/u.test(part) ? (part.length < 50 ? conceptOfName(part, kind) : null) ?? (part.length < 80 && part.includes('/') ? conceptOfPair(part, kind) : null) : null;
     const start = from + part.search(/[\p{L}#]/u), end = from + part.trimEnd().length;
     if (concept && (!best || end > best.end || (start <= best.start && end >= best.end))) best = { concept, start, end };
     from = index + gap.length;
@@ -862,7 +864,7 @@ const OF = String.raw`(?:of|von|van|sur|de|di|af|av|\/)`;
 const PAGE = new RegExp(String.raw`(?<!\p{L})(?:page|pg|seite|p[aá]gina|p[aá]g|strona)\.?\s*(?:no\b\.?|number|#)?\s*:?\s*(\d{1,3})(?:\s*${OF}\s*(\d{1,3}))?(?![\d.,])`, 'iu');
 /** "Sheet 4" can be a drawing, and "Side 2" a part of a record, so these need the word "of". The count can be lost on a scan. */
 const SHEET = new RegExp(String.raw`(?<!\p{L})(?:sheet|side|sida|blatt|blad|feuille|folio|hoja)\s*(?:no\b\.?|number|#)?\s*:?\s*(\d{1,3})\s*(?:${OF}\s*(\d{1,3})(?![\d.,])|of\b)`, 'iu');
-/** "Page 2 of 3", "2/3" after the word page, "Sheet 2 of 3", or "Page 2". */
+/** "Page 2 of 3", "2/3" after the word page, "Sheet 2 of 3", "- 2 of 3 -", or "Page 2". */
 export function pageOf(text: string): { n: number; of: number | null } | null {
   const position = printedPage(text);
   return !position || position.n < 1 || (position.of !== null && position.n > position.of) ? null : position;
@@ -873,6 +875,6 @@ export function isMisreadPage(text: string, wanted: { n: number; of: number }): 
   return printed !== null && printed.of === wanted.of && printed.n > wanted.of && wanted.n <= wanted.of && String(printed.n).includes(String(wanted.n));
 }
 function printedPage(text: string): { n: number; of: number | null } | null {
-  const match = PAGE.exec(text) ?? SHEET.exec(text) ?? /^\s*(\d{1,3})\s+of\s+(\d{1,3})\s*$/i.exec(text);
+  const match = PAGE.exec(text) ?? SHEET.exec(text) ?? /^[\s([|·•–—-]*(\d{1,3})\s+of\s+(\d{1,3})[\s)\]|·•–—-]*$/i.exec(text);
   return match && { n: Number(match[1]), of: match[2] ? Number(match[2]) : null };
 }
