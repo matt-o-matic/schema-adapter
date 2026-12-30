@@ -1067,6 +1067,19 @@ const endApart = (extents: Extent[]): boolean => extents.every(({ full }) => ful
 
 const columnLetters = (column: number): string => (column >= 26 ? columnLetters(Math.floor(column / 26) - 1) : '') + String.fromCharCode(65 + column % 26);
 
+/** How many cells of each column have a value, from a line to the last one. All lines are counted only one time. */
+function countsBelow(lines: Line[]): (at: number) => number[] {
+  let all: number[] | undefined;
+  const count = (some: Line[], counts: number[], step: number): number[] => {
+    for (const { cells } of some) for (let column = 0; column < counts.length; column++) if (!isBlank(cells[column])) counts[column]! += step;
+    return counts;
+  };
+  return at => {
+    all ??= count(lines, lines[0]!.cells.map(() => 0), 1);
+    return count(lines.slice(0, at), [...all], -1);
+  };
+}
+
 /**
  * Splits a sheet or a CSV file in which lists with the same names stand side by side, such as "Product, Price,
  * Product, Price". Without this, a mapping takes the first list, and the records of the others are lost.
@@ -1075,7 +1088,9 @@ const columnLetters = (column: number): string => (column >= 26 ? columnLetters(
 function splitBeside(raw: RawTable, id: string, headerRows: HeaderRows, whole = false): RawTable[] {
   if ((raw.kind !== 'sheet' && raw.kind !== 'delimited') || raw.header) return [raw];
   const { lines, used } = usedLines(raw);
+  if (whole && !used.some((column, index) => index > 0 && column - used[index - 1]! > 1)) return [raw];
   const { header } = chosenHeader(lines, raw, used, id, headerRows);
+  const filledFrom = countsBelow(lines);
   // The usual rules can take a form or a title for the header. The same names twice in one row are stronger evidence.
   const likely = header.length ? lines.findIndex(line => line.rawIndex === header.at(-1)!.rawIndex) : -1;
   const order = [...(likely >= 0 ? [likely] : []), ...Array.from({ length: Math.min(lines.length - 1, HEADER_WITHIN) }, (_, index) => index).filter(index => index !== likely)];
@@ -1086,11 +1101,11 @@ function splitBeside(raw: RawTable, id: string, headerRows: HeaderRows, whole = 
     let filled: number[] | undefined;
     let starts = repeatedStarts(cells);
     if (!starts) {
-      filled = cells.map((cell, column) => (isBlank(cell) ? 0 : 1) + body.reduce((sum, line) => sum + (isBlank(line.cells[column]) ? 0 : 1), 0));
+      filled = filledFrom(at);
       starts = partedStarts(cells, filled, used);
     }
     if (!starts || (at !== likely && !readLikeNames(cells.slice(starts[0], starts[1])))) continue;
-    filled ??= cells.map((cell, column) => (isBlank(cell) ? 0 : 1) + body.reduce((sum, line) => sum + (isBlank(line.cells[column]) ? 0 : 1), 0));
+    filled ??= filledFrom(at);
     // Each list can start with a column without a name, such as a column of marks.
     const ahead = starts.map((start, index) => {
       let count = 0;
