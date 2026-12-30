@@ -10,6 +10,14 @@ export class ConversionError extends Error {
 const reject = (message: string, value: unknown): never => { throw new ConversionError(message, value); };
 export const isBlank = (value: unknown): boolean => value === null || value === undefined || (typeof value === 'string' && value.trim() === '');
 
+/**
+ * A database writes these words into an export where it holds no value. A word that a person writes, such as "N/A" or
+ * "None", is not among them: a person must see that row.
+ */
+const NO_VALUE = /^(?:null|\(null\)|\\n|nan)$/i;
+/** True if a cell for a number, a date or a yes or no is empty or holds such a word. */
+const hasNone = (value: unknown): boolean => isBlank(value) || (typeof value === 'string' && NO_VALUE.test(value.trim()));
+
 // English, Spanish, French, German, Italian, Portuguese and Dutch, without accents. No name means two months.
 const MONTHS = [
   'jan january ene enero janv janvier januar jaenner janner gen gennaio janeiro januari',
@@ -65,7 +73,7 @@ export function readNumber(printed: string, mark: '.' | ',' = '.'): NumberText |
 }
 
 export function parseNumber(value: unknown, { decimal = '.', percent }: NumberFormat = {}): number | null {
-  if (isBlank(value)) return null;
+  if (hasNone(value)) return null;
   if (typeof value === 'number') {
     // A spreadsheet holds 56% as 0.56, and nothing in the value says so.
     if (percent === 'number' && value !== 0) return reject('The cell holds a number without a percent sign, and the column holds percentages', value);
@@ -89,9 +97,9 @@ export function parseNumber(value: unknown, { decimal = '.', percent }: NumberFo
 
 /** Adds decimal numbers without the rounding of binary fractions, so 0.1 and 0.2 give 0.3. */
 function addNumbers(cells: (Cell | undefined)[], { blankAsZero, ...format }: NumberFormat & { blankAsZero?: boolean }): number | null {
-  const given = cells.filter(value => !isBlank(value));
+  const given = cells.filter(value => !hasNone(value));
   if (!given.length) return null;
-  const shown = cells.map(value => isBlank(value) ? '(blank)' : toText(value).trim()).join(' + ');
+  const shown = cells.map(value => hasNone(value) ? '(blank)' : toText(value).trim()).join(' + ');
   if (given.length < cells.length && !blankAsZero) return reject('One of the columns to add is blank; set blankAsZero if a blank means 0', shown);
   const currencies = new Set(given.map(value => typeof value === 'string' ? readNumber(value, format.decimal)?.currency : null).filter(Boolean));
   if (currencies.size > 1) return reject('The amounts to add are in different currencies', shown);
@@ -115,7 +123,7 @@ export function parseInteger(value: unknown, format?: NumberFormat): number | nu
 }
 
 export function parseBoolean(value: unknown): boolean | null {
-  if (isBlank(value)) return null;
+  if (hasNone(value)) return null;
   if (typeof value === 'boolean') return value;
   const text = String(value).trim().toLowerCase();
   if (TRUE_WORDS.has(text)) return true;
@@ -168,7 +176,7 @@ function splitTime(text: string, value: unknown): Moment | null {
 
 /** Reads a date. A time behind it is left out, so the day is the one that the source shows. */
 export function parseDate(value: unknown, { order, twoDigitYears = false }: DateOptions = {}): string | null {
-  if (isBlank(value)) return null;
+  if (hasNone(value)) return null;
   const whole = String(value).trim();
   const text = splitTime(whole, value)?.date ?? whole;
   if (text.length > LONGEST_DATE) return reject('Not a recognized date', value);
@@ -195,7 +203,7 @@ export function parseDate(value: unknown, { order, twoDigitYears = false }: Date
 }
 
 export function parseDateTime(value: unknown, options: DateOptions = {}): string | null {
-  if (isBlank(value)) return null;
+  if (hasNone(value)) return null;
   const text = String(value).trim();
   const moment = splitTime(text, value);
   if (!moment) return text.includes(':') ? reject('Not a recognized date and time', value) : `${parseDate(value, options)}T00:00:00`;

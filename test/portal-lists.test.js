@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyMapping, approveMapping, suggestMapping } from '@matt-o-matic/schema-adapter';
-import { parseDate, parseDateTime } from '../dist/ops.js';
+import { parseBoolean, parseDate, parseDateTime, parseInteger, parseNumber } from '../dist/ops.js';
 import { buildTables } from '../dist/tables.js';
 import { table } from './helpers.js';
 
@@ -124,4 +124,70 @@ test('a price for each size goes to a person', async () => {
   assert.deepEqual([many.source, many.status], ['Price 4"', 'review']);
   assert.match(many.why, /a price for each size or quantity: "Price 4"", "Price 1 gal"/);
   assert.doesNotMatch((await price('Price', 'Price 1 gal')).why, /each size/);
+});
+
+test('the word that a database writes for no value leaves a number, a date or a yes or no empty', async () => {
+  for (const word of ['Null', 'null ', 'NULL', '(null)', '\\N', 'NaN']) {
+    assert.deepEqual([parseNumber(word), parseInteger(word), parseBoolean(word), parseDate(word), parseDateTime(word)], [null, null, null, null, null], word);
+  }
+  // A person wrote these, or they are a fault of the file, so a person must see the row.
+  for (const word of ['N/A', 'None', '-', 'nil', 'not available', 'TBD', '#N/A', 'Null 5']) for (const parse of [parseNumber, parseDate]) assert.throws(() => parse(word), /Not a/, word);
+  const schema = { name: 'things', columns: [{ name: 'id', type: 'string' }, { name: 'price', type: 'number' }] };
+  const source = table(['Id', 'Price'], [['A1', '3.5'], ['A2', '\\N'], ['A3', 'Null'], ['A4', '4']]);
+  const mapping = await suggestMapping({ schema, table: source });
+  assert.equal(mapping.fields.price.status, 'ok');
+  assert.match(mapping.fields.price.why, /2 other cells say that they have no value/);
+  const run = async columns => applyMapping({ schema: { ...schema, columns }, table: source, approved: approveMapping({ schema: { ...schema, columns }, table: source, mapping, reviewed: ['id', 'price'] }) });
+  const optional = await run(schema.columns);
+  assert.deepEqual([optional.rows.map(row => row.price), optional.quarantine.length], [[3.5, null, null, 4], 0]);
+  // A text keeps its words.
+  assert.equal((await applyMapping({ schema, table: table(['Id', 'Price'], [['Null', '1']]), approved: approveMapping({ schema, table: source, mapping, reviewed: ['id', 'price'] }) })).rows[0].id, 'Null');
+});
+
+test('cells that say there is no value do not count when most of the other cells cannot be read', async () => {
+  const schema = { name: 'things', columns: [{ name: 'id', type: 'string' }, { name: 'bought', type: 'date' }] };
+  const rows = Array.from({ length: 12 }, (_, index) => [`A${index}`, index < 8 ? 'NULL' : 'Q3']);
+  const { bought } = (await suggestMapping({ schema, table: table(['Id', 'Bought'], rows) })).fields;
+  assert.equal(bought.op, 'skip');
+  assert.match(bought.why, /Only 0 of 4 cells/);
+});
+
+test('an error of the spreadsheet above the names is no title and no name', () => {
+  const plants = Array.from({ length: 6 }, (_, index) => [`P-${index}`, `Plant ${'abcdef'[index]}`, 32, 1.5 + index, 40 * index, '2027-04-19', 100 + index]);
+  const names = ['Code', 'Plant name', 'Tray', 'List price', 'Quantity', 'Next date', 'Next quantity'];
+  const [list] = sheet([[null, null, null, null, null, 'Availability of spring'], [null, '#VALUE!', '#VALUE!'], [], [null, null, null, 2, null, '#VALUE!'], [], names, ...plants, ['P-9', 'Plant z', '#N/A', 3, 5, '2027-04-19', 9]]);
+  assert.deepEqual(list.columns, names);
+  assert.equal(list.headerRow, 6);
+  assert.deepEqual(list.titles, ['Availability of spring', '2']);
+  // A record keeps its error, so that a person sees it.
+  assert.equal(list.rows.at(-1).cells[2], '#N/A');
+  // Errors below good names change nothing.
+  const [plan] = sheet([['Break', '2027-01-04', '2027-01-05', '2027-01-06'], ...['Early', 'Noon', 'Late'].map(name => [name, '#VALUE!', '#VALUE!', '#VALUE!'])]);
+  assert.deepEqual(plan.columns, ['Break', '2027-01-04', '2027-01-05', '2027-01-06']);
+  assert.equal(plan.rows.length, 3);
+});
+
+test('the head of a letter with a date stands above the names', () => {
+  const goods = Array.from({ length: 6 }, (_, index) => [`N-${index}`, `Laptop ${'abcdef'[index]}`, 300 + index, 'NEW', '1-year']);
+  const names = ['Manufacturer P/N', 'Description', 'Price', 'Condition', 'Warranty'], wide = names.map(name => name === 'Price' ? `${' '.repeat(45)}Price ` : name);
+  const letter = [['2014-04-03', 'TERMS AND CONDITIONS:', '11 Long Street, Upper Town'], [null, '1. A price can change without a notice to the customer.', 'Tel: 01234567890'], [null, '2. The warranty is the one of the maker of the goods.', 'Email: sales@example.com'], []];
+  const [list] = sheet([...letter, wide, ...goods]);
+  assert.deepEqual(list.columns, names);
+  assert.equal(list.rows.length, 6);
+  // A small table of its own with a phone number stays a table.
+  const [people] = sheet([['Name', 'Phone', 'Town'], ['Ines', 'Tel: 01234567890', 'Upper Town'], ['Omar', 'Tel: 01234567891', 'Lower Town'], [], names, ...goods]);
+  assert.deepEqual(people.columns.slice(0, 3), ['Name', 'Phone', 'Town']);
+});
+
+test('a group title in a row that repeats the other names is a section, and no new table', () => {
+  const names = ['Part no.', 'Description', 'Price', 'Condition', 'Warranty'], group = title => [null, title, 'Price', 'Condition', 'Warranty'];
+  const rows = (code, count) => Array.from({ length: count }, (_, index) => [`${code}-${index}`, `Machine ${code}${index}`, 100 + index, 'good', '90 days']);
+  const lists = sheet([names, group('NEW, 1-YEAR WARRANTY'), ...rows('A', 9), group('FACTORY REFURBISHED'), ...rows('B', 4), group('USED'), ...rows('C', 3)]);
+  assert.equal(lists.length, 1);
+  assert.deepEqual(lists[0].columns, [...names, 'Section']);
+  const records = lists[0].rows.filter(row => !row.problem);
+  assert.equal(records.length, 16);
+  assert.deepEqual([0, 9, 15].map(index => records[index].cells[5]), ['NEW, 1-YEAR WARRANTY', 'FACTORY REFURBISHED', 'USED']);
+  // Another name over the numbers or the sizes is the header of another table.
+  assert.equal(sheet([names, ...rows('A', 9), [], ['Part no.', 'Description', 'Price', 'Length', 'Warranty'], ...rows('B', 4)]).length, 2);
 });

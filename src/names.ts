@@ -51,7 +51,7 @@ const columnWords = (label: string): string[] => normalizeName(label).split(' ')
 
 /** True if the text reads like the name of a column, such as "Unit price" or "Part no.". */
 export function readsLikeColumnName(label: string): boolean {
-  if (label.length > 40) return false;
+  if (label.length > 40 && label.trim().replace(/\s+/g, ' ').length > 40) return false;
   const words = columnWords(label);
   return words.length > 0 && words.length <= 4 && words.filter(word => COLUMN_WORDS.has(word)).length * 2 >= words.length;
 }

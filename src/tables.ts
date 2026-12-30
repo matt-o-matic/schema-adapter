@@ -4,7 +4,7 @@
 import { AdapterError } from './errors.js';
 import type { Cell, Row, Table } from './types.js';
 import { isBlank, readNumber, toText } from './ops.js';
-import { hasOnlyKnownWords, normalizeName, readsLikeColumnName } from './names.js';
+import { describes, hasOnlyKnownWords, normalizeName, PART_NAME, readsLikeColumnName } from './names.js';
 
 export interface RawTable {
   heading?: string | null;
@@ -42,6 +42,8 @@ const NUMERIC = /^[-+(]?\s*(?:\p{Sc}|EUR|USD|GBP|CHF)?\s*-?\d[\d,.\s]*\)?\s*(?:[
 const DATE = /^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b/;
 const YEAR = /^(19|20)\d\d$/;
 const EMAIL = /\S@\S+\.\S/;
+/** "Tel: 0123 456789", "Email: shop@example.com" or "Website: www.example.com" in the head of a letter. */
+const CONTACT = /^(?:tel(?:ephone)?|phone|fax|mob(?:ile)?|e-?mail|web(?:site)?|www)\b[\s.:：]*[^\s:：]*(?:\d{3}|@|\.\p{L}{2})/iu;
 
 const text = (cell: Cell | undefined): string => toText(cell).replace(/\s+/g, ' ').trim();
 const isValue = (cell: Cell | undefined): boolean => {
@@ -269,16 +271,20 @@ function afterForm(lines: Line[], start: number, raw: RawTable): number {
  * legend, or the labels of groups. Null if there is none, or if the lines above are a table of their own.
  */
 function namesBelow(lines: Line[], start: number, end: number, raw: RawTable): number | null {
-  let widestLine = 0, table = false;
+  let widestLine = 0, names = false, values = false, letter = false;
   for (let at = start; at < lines.length - 1 && at <= start + FORM_LINES; at++) {
     const { cells } = lines[at]!;
     const filled = countFilled(cells);
-    if (at > start && table && isApart(raw, lines[at - 1]!, lines[at]!)) return null;
-    if (at >= end && filled >= 4 && filled >= widestLine * 2 && couldBeNames(cells, true)
-      && (readLikeNames(cells) || wordsOverValues(cells, lines.slice(at + 1, at + 201).map(line => line.cells)) >= 2)) return at;
+    // A letterhead can hold a date or a phone number, and it can have a line that is almost as full as the names.
+    if (at > start && (names || (values && !letter)) && isApart(raw, lines[at - 1]!, lines[at]!)) return null;
+    if (at >= end && filled >= 4 && (filled >= widestLine * 2 || (letter && filled > widestLine && readLikeNames(cells, 1 / 2))) && couldBeNames(cells, true)
+      && (readLikeNames(cells, letter ? 1 / 2 : 2 / 3) || wordsOverValues(cells, lines.slice(at + 1, at + 201).map(line => line.cells)) >= 2)) return at;
     widestLine = Math.max(widestLine, filled);
     // Long texts and addresses are the head of a letter. Short names or values can be a table of their own.
-    table ||= filled > 1 && (couldBeNames(cells) || cells.some(isValue));
+    const contact = cells.some(cell => CONTACT.test(text(cell)));
+    names ||= filled > 1 && !contact && couldBeNames(cells);
+    values ||= filled > 1 && cells.some(isValue);
+    letter ||= contact;
   }
   return null;
 }
@@ -320,7 +326,22 @@ function startsWithRecord(lines: Line[]): boolean {
 
 export type HeaderRows = Record<string, number | 'none'>;
 
-function findHeader(lines: Line[], raw: RawTable, used: number[], forced: number | 'none' | undefined): { titles: string[]; header: Line[]; body: Line[]; headerless: boolean } {
+const TOP_LINES = 60;
+/** The header of the table. An error of the spreadsheet, such as #REF!, is no title and no name of a column. The records keep it. */
+function findHeader(lines: Line[], raw: RawTable, used: number[], forced: number | 'none' | undefined): HeaderFound {
+  const typical = median(lines.slice(0, 200).map(line => countFilled(line.cells)));
+  const found = headerOf(lines, raw, used, forced, typical);
+  if (forced !== undefined || !found.header.some(line => line.cells.some(isError))) return found;
+  const clean = lines.map((line, index) => index < TOP_LINES && line.cells.some(isError) ? { ...line, cells: line.cells.map(cell => isError(cell) ? null : cell) } : line);
+  const again = headerOf(clean, raw, used, forced, typical);
+  // A record with nothing but a name and an error must not become a title.
+  if (again.body.length < found.body.length * 0.9 && lines.length > FORM_LINES) return found;
+  return { ...again, titles: again.titles.filter(Boolean), body: again.body.length ? lines.slice(-again.body.length) : [] };
+}
+
+interface HeaderFound { titles: string[]; header: Line[]; body: Line[]; headerless: boolean }
+
+function headerOf(lines: Line[], raw: RawTable, used: number[], forced: number | 'none' | undefined, typical: number): HeaderFound {
   if (forced === undefined && raw.header === 'first' && lines.length) return { titles: raw.titles ?? [], header: [lines[0]!], body: lines.slice(1), headerless: false };
   if (forced === 'none' || (forced === undefined && raw.header === 'none')) return { titles: raw.titles ?? [], header: [], body: lines, headerless: true };
   if (forced !== undefined) {
@@ -328,15 +349,18 @@ function findHeader(lines: Line[], raw: RawTable, used: number[], forced: number
     if (at >= 0) return { titles: [...(raw.titles ?? []), ...lines.slice(0, at).map(line => line.cells.map(text).filter(Boolean).join(' '))], header: [lines[at]!], body: lines.slice(at + 1), headerless: false };
     throw new AdapterError('INVALID_INPUT', `headerRows: the table has no row ${forced} with a value.`);
   }
-  const typical = median(lines.slice(0, 200).map(line => countFilled(line.cells)));
   const titles: string[] = [...(raw.titles ?? [])];
   let start = 0;
   while (start < lines.length - 1 && start < 30) {
     const cells = lines[start]!.cells;
     const filled = countFilled(cells);
+    if (!filled) { start += 1; continue; }
     // A title or a short "Company: X" line above the table. A group label starts in a later column.
     const above = cells.length >= 2 && !isBlank(cells[0]) && !isValue(cells[0]) && (filled === 1 || (typical >= 5 && filled <= 2 && filled < typical / 2));
-    if (!above && !isTitleInside(lines, start, raw)) break;
+    // The result of a formula over one of the names, such as a multiplier.
+    const next = lines[start + 1]!.cells;
+    const result = filled === 1 && cells.some(isValue) && countFilled(next) >= 3 && couldBeNames(next, true) && readLikeNames(next, 1 / 2);
+    if (!above && !result && !isTitleInside(lines, start, raw)) break;
     titles.push(cells.map(text).filter(Boolean).join(' '));
     start += 1;
   }
@@ -848,12 +872,27 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
     const others = cells.map((cell, column) => same[column] ? null : cell);
     return same.filter(Boolean).length >= 2 && countFilled(others) > 0 && couldBeNames(cells) && wordsOverValues(others, lines.slice(index + 1, index + NEARBY).map(line => line.cells)) > 0;
   };
+  const isItemName = (cell: Cell | undefined): boolean => !isBlank(cell) && (describes(text(cell)) || PART_NAME.test(normalizeName(text(cell))));
+  /** The column of a group title in a row that repeats the other names: "Laptops, Price, Condition" below "Description, Price, Condition". Else -1. */
+  const titleOverNames = (cells: Cell[]): number => {
+    let title = -1, same = 0;
+    for (const [column, cell] of cells.entries()) {
+      if (isBlank(cell)) continue;
+      if (names.some(row => nameKey(row[column]) === nameKey(cell))) same += 1;
+      else if (title >= 0 || typeof cell !== 'string' || isValue(cell)) return -1;
+      else title = column;
+    }
+    return title >= 0 && same >= 2 && names.some(row => isItemName(row[title])) && !isItemName(cells[title]) ? title : -1;
+  };
+  const groups = new Map<number, Cell[]>();
   const starts = [0];
   const heads = [bodyStart - header.length];
   const unsure = new Map<number, string>(); // by part
   for (let index = bodyStart; index < lines.length - 1; index++) {
     if (single(index)) continue;
     const { cells, rawIndex } = lines[index]!;
+    const title = titleOverNames(cells);
+    if (title >= 0) { groups.set(rawIndex, raw.rows[rawIndex]!.map((cell, column) => column === used[title] ? cell : null)); continue; }
     const full = lastFull;
     lastFull = index;
     if (full < bodyStart || !(startsBlock(raw, lines[index - 1]!, lines[index]!) || movesNames(cells) || renamesColumns(cells, index)) || gap(index + 1) || !couldBeNames(cells)) continue;
@@ -886,6 +925,7 @@ function splitStacked(raw: RawTable, id: string, headerRows: HeaderRows): RawTab
     bodyStart = index + 1;
     lastFull = -1;
   }
+  if (groups.size) raw = { ...raw, rows: raw.rows.map((row, index) => groups.get(index) ?? row) };
   // "Drinks" directly above the names of the first table and "Crisps" above those of the second one are the groups of their records.
   const over = starts.length > 1 ? heads.map((head, index) => {
     const line = lines[head - 1];

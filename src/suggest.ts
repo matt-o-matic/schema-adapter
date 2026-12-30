@@ -162,7 +162,7 @@ const PICTURE_LINK = /\.(?:jpe?g|png|gif|webp|svg|bmp|avif|tiff?)\b|\b(?:images?
 const NUMBERED = /^Column \d+$/;
 const SIGN = /^\s*(?:x|[^\p{L}\p{N}\s]{1,3})\s*$/iu;
 
-interface Losses { filled: number; failed: number }
+interface Losses { filled: number; failed: number; /** Cells such as "Null", which a database writes where it holds no value. */ none: number }
 const LOSSES = new WeakMap<Table, Map<string, Losses>>();
 
 /** Runs the real conversion of a field over all rows: how many cells have a value, and how many of them stop their row. */
@@ -177,27 +177,28 @@ function lossesOf(table: Table, field: SuggestedField, column: SchemaColumn): Lo
   const at = sources.map(source => table.columns.indexOf(source));
   // A blank part of a sum has a note of its own, because a person can turn on blankAsZero.
   const tested: SuggestedField = field.op === 'sum' ? { ...field, blankAsZero: true } : field;
-  const fails = (cells: Cell[]): boolean => {
+  const tryRow = (cells: Cell[]): 'failed' | 'none' | 'read' => {
     try {
       const value: OutputValue = runOperation(tested, source => cells[sources.indexOf(source)] ?? null);
       coerce(value, column, 'order' in field ? { order: field.order } : {});
-      return false;
+      return value === null ? 'none' : 'read';
     } catch (error) {
-      if (error instanceof ConversionError) return true;
+      if (error instanceof ConversionError) return 'failed';
       throw error;
     }
   };
   // A column repeats many of its values, so each value of a single source is tried once.
-  const tried = new Map<Cell, boolean>();
-  const losses = { filled: 0, failed: 0 };
+  const tried = new Map<Cell, ReturnType<typeof tryRow>>();
+  const losses: Losses = { filled: 0, failed: 0, none: 0 };
   for (const { cells, problem } of table.rows) {
     if (problem) continue;
     const own = at.map(index => cells[index] ?? null);
     if (own.every(isBlank)) continue;
+    let result = own.length === 1 ? tried.get(own[0]!) : undefined;
+    if (result === undefined) { result = tryRow(own); if (own.length === 1) tried.set(own[0]!, result); }
+    if (result === 'none') { losses.none += 1; continue; }
     losses.filled += 1;
-    let failed = own.length === 1 ? tried.get(own[0]!) : undefined;
-    if (failed === undefined) { failed = fails(own); if (own.length === 1) tried.set(own[0]!, failed); }
-    if (failed) losses.failed += 1;
+    if (result === 'failed') losses.failed += 1;
   }
   known.set(key, losses);
   return losses;
@@ -277,11 +278,12 @@ export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, ta
   // An optional target must not set aside most of the rows. This is the last fact, because the ones above set the format.
   // One wrong cell among others is no proof that the column is wrong.
   if (field.op !== 'skip' && field.op !== 'constant') {
-    const { filled, failed } = lossesOf(table, field, column);
+    const { filled, failed, none } = lossesOf(table, field, column);
     const named = 'sources' in field ? `the columns ${field.sources.map(source => `"${source}"`).join(' and ')}` : `the column "${field.source}"`;
     if (failed > (filled > 1 ? 1 : 0) && failed * 2 >= filled && !column.required) {
       return { op: 'skip', confidence: 0, status: 'review', why: `Only ${filled - failed} of ${filled} cells in ${named} can be read as ${readAs(field, column)}. Each other row would be set aside, so this target stays empty.${column.type === 'enum' ? ' Use a map to translate the values.' : ''}` };
     }
+    if (none && filled) notes.push(`${none} other ${none === 1 ? 'cell says that it has' : 'cells say that they have'} no value, as "Null" does, so ${none === 1 ? 'it stays' : 'they stay'} empty.`);
     if (failed) { limit = Math.min(limit, 0.8); notes.push(`${failed} of ${filled} cells in ${named} cannot be read as ${readAs(field, column)}, so ${failed === 1 ? 'this row is' : 'these rows are'} set aside.`); }
   }
   if (table.review) { limit = Math.min(limit, 0.5); notes.push(table.review.message); }
