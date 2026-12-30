@@ -290,7 +290,10 @@ Rules for suggestions:
 - `readDocument` repeats the value of a merged cell on each row that the merge covers. Other blank cells stay blank unless `fillDown` is on. A person turns it on, or the suggestion turns it on for a product name, for review.
 - Repeated rows are never merged or dropped. Only an exact repeat of the header is skipped.
 - Before a suggestion is returned, code converts all rows with each field. An optional field that fails in half of its cells or more is left out, because it would set aside most rows. A field that fails in a few cells stays. Both go to review, with the number of cells.
-- `null`, `(null)`, `\N` and `NaN` are the empty words of a database. In a number, date or yes/no field they count as blank. "N/A" does not: such a row is set aside.
+- `null`, `(null)`, `\N` and `NaN` are the empty words of a database. In a number, date or yes/no field they count as blank. "N/A" and "sold out" do not. The suggestion can list such texts in `noValue`, and a person approves the list. Without the list, the row is set aside.
+- If a field reads a column that is blank in rows in which another column of the same kind has a value, the field goes to review. The reason names the other column and the number of rows.
+- If the model leaves all prices or all quantities empty, code offers the closest column, for review.
+- A third request about the empty targets was measured and left out. On lists that were new for it, it filled no column rightly and one wrongly.
 
 ## Schema builder
 

@@ -117,9 +117,9 @@ With a provider, each call sends two requests with the columns in a different or
 
 | Operation | Properties |
 |---|---|
-| `text`, `boolean` | `source`, `fillDown?` |
-| `number`, `integer` | `source`, `decimal?` (`.` or `,`), `percent?` (`number` reads 56% as 56, `fraction` reads it as 0.56), `fillDown?` |
-| `date`, `datetime` | `source`, `order?` (`MDY` or `DMY`), `fillDown?` |
+| `text`, `boolean` | `source`, `fillDown?`, `noValue?` |
+| `number`, `integer` | `source`, `decimal?` (`.` or `,`), `percent?` (`number` reads 56% as 56, `fraction` reads it as 0.56), `fillDown?`, `noValue?` |
+| `date`, `datetime` | `source`, `order?` (`MDY` or `DMY`), `fillDown?`, `noValue?` |
 | `name` | `source`, `part` (`given`, `first`, `middle`, `last`, `prefix`, `suffix`), `fillDown?` |
 | `join` | `sources` (a list), `separator?` |
 | `sum` | `sources` (two or more number columns), `decimal?`, `percent?`, `blankAsZero?` |
@@ -128,6 +128,8 @@ With a provider, each call sends two requests with the columns in a different or
 | `skip` | |
 
 `fillDown` repeats the value above in a blank cell. A suggested mapping can turn it on for a product name, always with the status `review`. In all other cases a person sets it.
+`noValue` is a list of texts that mean "no value", such as `['sold out', 'Call for price']`. A cell with one of them counts as blank. Letter case is ignored. A suggestion fills this list only for an optional field, with texts that have no digit, always with the status `review`. A text that is not in the list sets its row aside.
+A number can have a unit for one piece: "$100 ea", "5.00/each" and "12 pcs" are read. "12 kg" and "$5.00 / 100" are set aside.
 `sum` adds columns, such as regular and overtime hours for a target `total_hours`. A suggested sum always has the status `review`. A row with only some of the parts is set aside. If a blank means 0, set `blankAsZero`, which is also never on unless a person sets it. If all parts are blank, the result is blank.
 `validateMapping(mapping, schema, table)` returns problems as `{ path, message }[]`.
 
