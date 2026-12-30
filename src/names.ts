@@ -39,6 +39,9 @@ const COLUMN_WORDS = new Set(`account address amount assembly balance barcode ba
   piece each reqd needed sr sl mfr mfg manuf pn component components device symbol datasheet tolerance voltage rating extended desc distributor manufacture gender
   refs designators footprints val ext avail available purch cat catalog catalogue doc docs partnumber partno manf alternative alternate substitute substitution
   file drawing drawings pdf dxf stl cad coating covering cny eur gbp inr jpy rmb usd
+  author artist writer illustrator translator editor publisher imprint album genre platform edition isbn issn issue format binding pages language label tracks director publication published released
+  handle tags variant seller bid bids aisle rack onhand reorder threshold sold ordered received opening closing ingredients allergens calories flavor flavour producer grower abv species genus cultivar variety cas formula purity hazard concentration
+  titel autor verlag titre auteur éditeur editeur título titulo editorial titolo autore editore schrijver uitgever
   序号 编号 编码 位号 项目 类别 分类 类型 名称 品名 商品名称 产品名称 物料 物料名称 物料编码 材料 材质 规格 型号 规格型号 参数 描述 说明 封装 品牌 厂家 厂商 制造商 供应商 店铺 店铺名称 数量 用量 单位 单价 价格 总价 金额 合计 小计 重量 尺寸 颜色 图片 链接 网址 购买链接 备注 日期
   番号 部品番号 品番 部品名 名前 個数 数 単位 単価 金額 備考 材質 仕様 メーカー 품번 품명 규격 수량 단위 단가 금액 비고
   номер позиция обозначение наименование количество единица цена сумма материал производитель поставщик примечание описание артикул ссылка`.split(/\s+/));

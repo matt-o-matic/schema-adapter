@@ -69,3 +69,31 @@ test('a price of another amount gives way to the column that has the name of the
   assert.equal((await price(['Price', '$/lb'], 'c3', [['Oats', null, 1.2], ['Rice', null, 1.5], ['Rye', 18, 0.9]])).source, '$/lb');
   assert.equal((await price(['Cost per 100 g', 'Cost per bag', 'Total cost'], 'c4')).source, 'Total cost');
 });
+
+test('a line with a link above the names is a title', () => {
+  const found = sheet([['Spring sale of games', 'Updated 10/6', 'https://shop.example/list'], ['Title', 'Publisher', 'These are only the games that we have looked at so far. More of them follow.'], ['Harbor', null, null], ['Sundial', 'Alder', null], ['Copper road', 'Birch', null]]);
+  assert.deepEqual([found.headerRow, found.columns.slice(0, 2), found.rows.length], [2, ['Title', 'Publisher'], 3]);
+  assert.match(found.titles.join(' '), /Spring sale of games/);
+  // Without names below it, the line stays.
+  assert.equal(sheet([['Mill', 'Contact', 'https://shop.example/a'], ['Oak & Co', 'Ines', 'https://shop.example/b'], ['Elm Ltd', 'Mara', 'https://shop.example/c']]).headerRow, 1);
+});
+
+test('two values with words of column names do not start another table', () => {
+  const books = part => ['Harbor lights', 'Copper road', 'Night ferry', 'Stone soup', 'River song', 'Glass hill'].map(title => [`${title} ${part}`, null]);
+  const found = buildTables([{ kind: 'sheet', heading: 'Books', sheet: 'Books', rows: [['Title', 'State'], ...books('I'), ['Moss', 'worn'], ...books('II'), ['The price of salt', 'good condition'], ...books('III')] }]).tables;
+  assert.deepEqual(found.map(item => item.rows.length), [20]);
+});
+
+test('a row of groups above different names is a title', () => {
+  const groups = ['System', 'System', 'Product', null, null, null, 'Storage', null, 'System', 'Product', 'Notes'];
+  const names = ['Row ID', 'Product key', 'Vintage', 'Product name', 'Category', 'Bottle cost', 'Room', 'Bin', 'Active', 'Supplier', 'Read me first'];
+  const records = ['Alder', 'Birch', 'Cedar', 'Elm'].map((name, index) => [`r${index}`, `k${index}`, 2010 + index, `${name} red`, 'Wine', 21.5 + index, 'Cellar', `${index}A`, 'y', 'North Trade', null]);
+  const found = sheet([groups, names, ...records]);
+  assert.deepEqual([found.headerRow, found.headerSuspect, found.columns, found.rows.length], [2, false, names, 4]);
+  assert.match(found.titles.join(' '), /System System Product Storage/);
+  // The names below come again, so they need the groups.
+  const pairs = sheet([['Item', 'Small box', null, 'Large box', null], [null, 'Price', 'Quantity', 'Price', 'Quantity'], ['Alder', 2.5, 10, 4.5, 20], ['Birch', 3.5, 10, 5.5, 20]]);
+  assert.deepEqual(pairs.columns, ['Item', 'Small box Price', 'Small box Quantity', 'Large box Price', 'Large box Quantity']);
+  // A name of its own in the first row stays a name.
+  assert.equal(sheet([['Item', 'Size', null, 'Box', null], [null, 'Width', 'Height', 'Price', 'Quantity'], ['Alder', 2.5, 10, 4.5, 20], ['Birch', 3.5, 10, 5.5, 20]]).columns[0], 'Item');
+});

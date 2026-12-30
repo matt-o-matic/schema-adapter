@@ -4,7 +4,7 @@
 import { AdapterError } from './errors.js';
 import type { Cell, Row, Table } from './types.js';
 import { isBlank, readNumber, toText } from './ops.js';
-import { normalizeName, readsLikeColumnName } from './names.js';
+import { hasOnlyKnownWords, normalizeName, readsLikeColumnName } from './names.js';
 
 export interface RawTable {
   heading?: string | null;
@@ -82,8 +82,7 @@ function completesHeader(first: Cell[], next: Cell[], merged: boolean): boolean 
   if (next.some(isValue) && !(merged && countsUp(first, next))) return false;
   // A line such as "Total | 194.50" above the names is not a row of names.
   if (countFilled(first) <= 2 && first.some((cell, index) => isValue(cell) && isBlank(next[index]))) return false;
-  const gaps = first.map((cell, index) => isBlank(cell) ? index : -1).filter(index => index >= 0);
-  if (!gaps.some(index => !isBlank(next[index]))) return false;
+  if (!first.some((cell, index) => isBlank(cell) && !isBlank(next[index]))) return false;
   const labels = next.map(text).filter(Boolean);
   const repeats = new Set(labels).size < labels.length;
   const standsAlone = first.some((cell, index) => !isBlank(cell) && (isBlank(next[index]) || text(cell) === text(next[index])));
@@ -94,6 +93,27 @@ function completesHeader(first: Cell[], next: Cell[], merged: boolean): boolean 
   // A row of a few group labels over a complete row of names.
   const sparse = countFilled(first) * 2 < first.length && countFilled(next) === next.length;
   return (merged || repeats || standsAlone || sparse) && !clash;
+}
+
+// "System | System | Product | | | Storage |" over a full row of names that are all different: the groups say nothing that
+// the names need. A label of a group comes again, or it has a gap on its right.
+function standsUnderGroups(first: Cell[], next: Cell[]): boolean {
+  if (!couldBeNames(next)) return false;
+  const times = new Map<string, number>();
+  for (const cell of first) if (!isBlank(cell)) times.set(text(cell), (times.get(text(cell)) ?? 0) + 1);
+  let labels = 0, groups = 0, names = 0, known = 0;
+  for (let column = 0; column < next.length; column++) {
+    const above = first[column], name = next[column];
+    if (!isBlank(name)) {
+      names += 1;
+      if (readsLikeColumnName(text(name))) known += 1;
+    }
+    if (isBlank(above)) continue;
+    if (isBlank(name)) return false; // a name of its own
+    labels += 1;
+    if (times.get(text(above))! > 1 || (column + 1 < next.length && isBlank(first[column + 1]) && !isBlank(next[column + 1]))) groups += 1;
+  }
+  return groups >= 2 && groups * 2 >= labels && names * 4 >= next.length * 3 && known >= 3 && known * 3 >= names;
 }
 
 const nameKey = (cell: Cell | undefined): string => text(cell).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') || text(cell);
@@ -238,6 +258,13 @@ function namesBelow(lines: Line[], start: number, end: number, raw: RawTable): n
   return null;
 }
 
+/** "Spring sale | Updated 10/6 | https://shop.example" stands above the names. */
+function isAddressLine(cells: Cell[], next: Cell[]): boolean {
+  if (!cells.some(cell => isLink(text(cell)) || EMAIL.test(text(cell)))) return false;
+  const known = (line: Cell[]): number => line.filter(cell => !isBlank(cell) && readsLikeColumnName(text(cell))).length;
+  return known(next) >= 2 && known(next) > known(cells) && known(next) * 2 >= countFilled(next) && !next.some(isValue);
+}
+
 const FEWEST_RECORDS = 5;
 /**
  * True if the first line is a record and no row of names: each column with numbers has a number there too, or nothing,
@@ -289,23 +316,32 @@ function findHeader(lines: Line[], raw: RawTable, forced: number | 'none' | unde
     start += 1;
   }
   for (const end = afterForm(lines, start, raw); start < end; start++) titles.push(lines[start]!.cells.map(text).filter(Boolean).join(' '));
+  if (start < lines.length - 2 && isAddressLine(lines[start]!.cells, lines[start + 1]!.cells)) titles.push(lines[start++]!.cells.map(text).filter(Boolean).join(' '));
   const rest = lines.slice(start);
   if (rest.length > 1 && looksLikeData(rest[0]!.cells) && looksLikeData(rest[1]!.cells)) return { titles, header: [], body: rest, headerless: true };
   if (rest.length > FEWEST_RECORDS && startsWithRecord(rest)) return { titles, header: [], body: rest, headerless: true };
-  const header = rest.slice(0, 1);
+  let header = rest.slice(0, 1);
+  let groups = 0;
   const merged = (line: Line | undefined): boolean => Boolean(line && raw.merges?.some(merge => merge.rowIndex === line.rawIndex));
   while (header.length && header.length < 3 && rest.length > header.length + 1) {
     const next = rest[header.length]!;
     const soFar = header.at(-1)!.cells.map((_, column) => header.map(line => line.cells[column]).find(cell => !isBlank(cell)) ?? null);
+    if (standsUnderGroups(soFar, next.cells)) {
+      groups = header.length;
+      titles.push(...header.map(line => line.cells.map(text).filter(Boolean).join(' ')));
+      header = [next];
+      break;
+    }
     if (!completesHeader(soFar, next.cells, header.some(merged))) break;
     header.push(next);
   }
+  start += groups;
   const below = namesBelow(lines, start, start + header.length, raw);
   if (below !== null) {
     for (; start < below; start++) titles.push(lines[start]!.cells.map(text).filter(Boolean).join(' '));
     return { titles, header: [lines[below]!], body: lines.slice(below + 1), headerless: false };
   }
-  return { titles, header, body: rest.slice(header.length), headerless: false };
+  return { titles, header, body: rest.slice(groups + header.length), headerless: false };
 }
 
 /** The rows with a value, without the columns that have no value in any row. */
@@ -589,7 +625,7 @@ function markSummaries(rows: Row[], faces?: string[]): number {
 }
 
 const PICTURE = /\b(?:images?|img|pictures?|photos?|thumbnails?)\b/;
-const isLink = (value: string): boolean => /^(?:https?:)?\/\/\S+$/i.test(value) || /^\S+\.(?:jpe?g|png|gif|webp|svg|avif)$/i.test(value);
+const isLink = (value: string): boolean => /^(?:(?:https?:)?\/\/|www\.)\S+$/i.test(value) || /^\S+\.(?:jpe?g|png|gif|webp|svg|avif)$/i.test(value);
 
 /** The export of a shop repeats the key of a product for each further picture. Such a row holds no record. */
 function markPictures(rows: Row[], columns: string[]): number {
@@ -729,9 +765,12 @@ function couldBeNames(cells: Cell[], repeats = false): boolean {
   // "oz" and "$/oz" are two names.
   return filled.length >= 2 && filled.every(cell => typeof cell === 'string' && cell.length <= 250 && /\p{L}|^(?:#|\p{Sc}+)$/u.test(cell) && !isValue(cell) && !EMAIL.test(cell)) && new Set(filled.map(cell => text(cell).toLowerCase())).size >= (repeats && filled.length >= 6 ? filled.length * 2 / 3 : filled.length);
 }
+const NO_WORDS = new Set<string>();
 function readLikeNames(cells: Cell[], share = 2 / 3): boolean {
   const filled = cells.filter(cell => !isBlank(cell));
   const known = filled.filter(cell => typeof cell === 'string' && (readsLikeColumnName(cell) || /^\p{Sc}+$/u.test(cell))).length;
+  // "The price of salt | good condition" is a book. With two cells, each word must be the word of a column.
+  if (filled.length === 2) return known === 2 && filled.every(cell => hasOnlyKnownWords(text(cell), NO_WORDS));
   return known >= 2 && (known === filled.length || (known >= 3 && known >= filled.length * share));
 }
 // "Size" holds M4 and M5, and "Hours" below it holds 2 and 3.
