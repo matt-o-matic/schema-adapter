@@ -273,3 +273,11 @@ test('if the model leaves all prices or all quantities empty, the closest column
   // The size of a carton and the pieces that came in are no stock.
   assert.equal((await fields(['Carton qty', 'Qty in'], index => [12, index])).on_hand.op, 'skip');
 });
+
+test('in an auction the opening bid is the lowest price, a plain bid is the last one, and a retail value is none of them', async () => {
+  const lots = { name: 'lots', columns: [column('title', 'string', { required: true }), column('reserve_price', 'number', { description: 'Lowest price that the seller accepts' }), column('sold_price', 'number', { description: 'Price at which the lot was sold' })] };
+  const prices = async (...labels) => { const { fields } = await suggestMapping({ schema: lots, table: table(['Lot', ...labels], many(12, index => [`Vase ${index}`, ...labels.map((_, at) => 40 + index * 5 + at * 100)])), provider: says(answer('title', 'c1'), answer('reserve_price', null), answer('sold_price', null)) }); return [fields.reserve_price.source ?? null, fields.sold_price.source ?? null, fields.reserve_price.status, fields.sold_price.status]; };
+  assert.deepEqual(await prices('Retail value', 'Opening bid'), ['Opening bid', null, 'review', 'review']);
+  assert.deepEqual(await prices('Starting bid', 'Bid'), ['Starting bid', 'Bid', 'review', 'review']);
+  assert.deepEqual(await prices('Retail value'), [null, null, 'review', 'review']);
+});

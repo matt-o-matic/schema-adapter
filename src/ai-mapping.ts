@@ -478,6 +478,9 @@ const EXTRA_PRICE = /\b(?:shipping|delivery|freight|postage|tax|vat|deposit|setu
 const OTHER_MONEY = /\b(?:sums?|max|maximum|min|minimum|limits?|budgets?|sales|revenue|purchases|profit|margin|balance|credit|debit|inventory|inv)\b/;
 const SPECIAL_PRICE = /\b(?:dealer|wholesale|cost|sale|discount|sold|reserve|minimum|we pay)\b/;
 const TYPICAL = /\b(?:median|average|avg|mean|middle)\b/;
+/** The targets and the columns of an auction: the lowest price that the seller accepts, and the price that was paid or offered last. */
+const LOWEST = /\b(?:opening|starts?|starting|min|minimum|reserve|lowest)\b/, LAST = /\b(?:sold|hammer|winning|final)\b/, OFFER = /\b(?:bids?|offers?|hammer|sold (?:for|price)|price sold)\b/;
+
 /**
  * No target has a price yet. "Less accessories" with cells such as $149.00 can be one, because the format says so, and a model can
  * refuse "Median price", because nobody sells for it, or "Retail" for a target "unit_cost". An empty field hides that the file has a
@@ -489,6 +492,16 @@ function fillMoney(schema: TableSchema, table: Table, profiles: ColumnProfile[],
   if (!targets.length || targets.some(column => fields[column.name]!.op !== 'skip')) return;
   const used = new Set(Object.values(fields).flatMap(sourcesOf));
   const free = profiles.filter(item => !used.has(item.label) && item.filled * 2 >= table.rows.length && item.shares.number >= 0.9 && !item.product);
+  const auction = targets.filter(target => LOWEST.test(normalizeName(target.name)) || LAST.test(normalizeName(target.name)));
+  if (auction.length) {
+    // "Opening bid" and "Bid" are amounts of an auction, and "Retail value" is none.
+    for (const column of auction) {
+      const lowest = LOWEST.test(normalizeName(column.name));
+      const best = free.find(({ label }) => OFFER.test(normalizeName(label)) && LOWEST.test(normalizeName(label)) === lowest);
+      if (best) fields[column.name] = applyColumnFacts({ ...operationFor(column, best.label), confidence: 0.5, why: `The model found no amount for this target. The column "${best.label}" is the closest one.` }, column, table, profiles);
+    }
+    return;
+  }
   const named = free.filter(item => PRICE_WORD.test(normalizeName(item.label)) && !EXTRA_PRICE.test(normalizeName(item.label)) && !OTHER_MONEY.test(normalizeName(item.label)));
   const typical = named.filter(item => TYPICAL.test(normalizeName(item.label)));
   const byFormat = named.length ? [] : free.filter(item => note?.includes(JSON.stringify(item.label)) && !EXTRA_PRICE.test(normalizeName(item.label)) && !OTHER_MONEY.test(normalizeName(item.label)));
