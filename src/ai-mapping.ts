@@ -1,10 +1,11 @@
 // Asks a provider for a mapping. The answer can only choose from the closed set of
 // operations, and facts from the file limit the confidence that the model claims.
 import { validateMapping } from './mapping.js';
-import { isBlank, NAME_PARTS, OPERATION_NAMES, toText } from './ops.js';
+import { isBlank, NAME_PARTS, OPERATION_NAMES, parseNumber, toText } from './ops.js';
 import { describes, IS_DESCRIPTION, IS_NAME, normalizeName, parseName, PART_NAME, similarity } from './names.js';
 import { asksForValue, lookFor, type Look } from './looks.js';
 import type { ColumnProfile } from './profile.js';
+import { MONEY_NOTE } from './tables.js';
 import { ask, listOf, maskedHeader, maskedLabel, maskValue, object } from './provider.js';
 import { applyColumnFacts, joinUnits, NAME_TARGETS, operationFor, typeFit } from './suggest.js';
 import type { JsonSchema, Mapping, ModelProvider, SchemaColumn, Share, SuggestedField, Table, TableSchema } from './types.js';
@@ -443,6 +444,33 @@ function compareAmounts(schema: TableSchema, table: Table, profiles: ColumnProfi
   }
 }
 
+const OWN_PRICE = /\b(?:prices?|costs?)\b/;
+const EXTRA_PRICE = /\b(?:shipping|delivery|freight|postage|tax|vat|deposit|setup|labou?r|total|ext|extended)\b/;
+/** Amounts of money that are the price of no item: "MAX $" is a limit, and "Sums" belongs to the whole row. */
+const OTHER_MONEY = /\b(?:sums?|max|maximum|min|minimum|limits?|budgets?|sales|revenue|purchases|profit|margin|balance|credit|debit|inventory|inv)\b/;
+const SPECIAL_PRICE = /\b(?:dealer|wholesale|cost|sale|discount|sold|reserve|minimum|we pay)\b/;
+const TYPICAL = /\b(?:median|average|avg|mean|middle)\b/;
+/**
+ * No target has a price yet. "Less accessories" with cells such as $149.00 can be one, because the format says so, and a model can
+ * refuse "Median price", because nobody sells for it. Such a column goes to a person if it is the only one.
+ */
+function fillMoney(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  const note = table.notes.find(item => item.startsWith(MONEY_NOTE));
+  const targets = schema.columns.filter(column => (column.type === 'number' || column.type === 'integer') && PRICE.test(normalizeName(column.name)) && !OF_ALL.test(normalizeName(column.name)));
+  if (!targets.length || targets.some(column => fields[column.name]!.op !== 'skip')) return;
+  const used = new Set(Object.values(fields).flatMap(sourcesOf));
+  const free = profiles.filter(item => !used.has(item.label) && item.filled * 2 >= table.rows.length && item.shares.number >= 0.9 && !item.product);
+  const named = free.filter(item => OWN_PRICE.test(normalizeName(item.label)) && !EXTRA_PRICE.test(normalizeName(item.label)));
+  const typical = named.filter(item => TYPICAL.test(normalizeName(item.label)));
+  const byFormat = named.length ? [] : free.filter(item => note?.includes(JSON.stringify(item.label)) && !EXTRA_PRICE.test(normalizeName(item.label)) && !OTHER_MONEY.test(normalizeName(item.label)));
+  const [best, ...others] = named.length > 1 ? typical : [...named, ...byFormat];
+  if (!best || others.length) return;
+  // A price without more words is no dealer price and no sale price, if the target has another one.
+  const column = targets.find(target => !SPECIAL_PRICE.test(normalizeName(`${target.name} ${target.description ?? ''}`))) ?? targets[0];
+  const why = byFormat.length ? `No name fits this target, but the cells of the column "${best.label}" have the format of an amount of money.` : `The model found no price for this target. The column "${best.label}" is the closest one.`;
+  fields[column!.name] = applyColumnFacts({ ...operationFor(column!, best.label), confidence: 0.5, why }, column!, table, profiles);
+}
+
 const COUNT_NAME = /\b(?:counts?|counted|qty|quantit(?:y|ies)|number of|pieces|pcs|copies|stock|on hand|in stock)\b/;
 const SUM_NAME = /^(?:(?:grand|sub) ?)?totals?$/;
 const FEW = 12;
@@ -458,6 +486,47 @@ function checkCounts(schema: TableSchema, table: Table, profiles: ColumnProfile[
     const few = profile.maxLength <= 3 && profile.values.filter(value => Math.abs(Number(value)) <= FEW).length * 2 > profile.values.length;
     if (!COUNT_NAME.test(label) && !(SUM_NAME.test(label) && few)) continue;
     fields[column.name] = { op: 'skip', confidence: 0, status: 'review', why: `The column "${field.source}" holds whole numbers without a currency, so it looks like a count and not like an amount of money.` };
+  }
+}
+
+const BREAK_NAME = /\b(?:breaks?|min|minimum|moq|from|scale|tier|order)\b/;
+const numberIn = (value: unknown, decimal?: '.' | ','): number | null => {
+  try { return parseNumber(value, { decimal }); } catch { return null; }
+};
+
+/** "A-1, 1, 5.20", "A-1, 100, 4.90", "A-1, 500, 4.10": each quantity is the one from which a price holds. It is no stock. */
+function checkBreaks(schema: TableSchema, table: Table, fields: Mapping['fields']): void {
+  const simple = (keep: (column: SchemaColumn) => boolean) => schema.columns.flatMap(column => {
+    const field = fields[column.name]!;
+    return SIMPLE.has(field.op) && 'source' in field && keep(column) ? [{ column, field, index: table.columns.indexOf(field.source), decimal: 'decimal' in field ? field.decimal : undefined }] : [];
+  });
+  const isNumber = ({ type }: SchemaColumn): boolean => type === 'number' || type === 'integer';
+  const counts = simple(column => isNumber(column) && COUNT_NAME.test(normalizeName(column.name)) && !BREAK_NAME.test(normalizeName(column.name)));
+  const prices = simple(column => isNumber(column) && PRICE.test(normalizeName(column.name)) && !OF_ALL.test(normalizeName(column.name)));
+  const items = simple(column => column.type === 'string' && (isCode(column) || column.required === true));
+  for (const count of counts) for (const price of prices) for (const item of items) {
+    const groups = new Map<string, [number, number][]>();
+    for (const { cells } of table.rows.slice(0, 5000)) {
+      if (isBlank(cells[item.index])) continue;
+      const much = numberIn(cells[count.index], count.decimal), cost = numberIn(cells[price.index], price.decimal);
+      if (much === null || cost === null) continue;
+      const key = String(cells[item.index]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push([much, cost]);
+    }
+    let falls = 0, same = 0, rises = 0;
+    for (const group of groups.values()) {
+      if (group.length < 3) continue;
+      group.sort((a, b) => a[0] - b[0]).forEach(([much, cost], at) => {
+        if (!at) return;
+        const before = group[at - 1]!;
+        if (much === before[0] || cost > before[1]) rises += 1; else if (cost < before[1]) falls += 1; else same += 1;
+      });
+    }
+    const pairs = falls + same + rises;
+    if (pairs < 4 || falls * 2 < pairs || rises * 5 > pairs) continue;
+    Object.assign(count.field, { confidence: Math.min(count.field.confidence ?? 0, 0.6), status: 'review', why: `${count.field.why ?? ''} The price falls when the quantity of the same item rises, so this can be the quantity from which a price holds.`.trim() });
+    break;
   }
 }
 
@@ -573,6 +642,8 @@ export async function suggestByModel(schema: TableSchema, table: Table, profiles
   fillRequired(schema, table, profiles, fields);
   compareAmounts(schema, table, profiles, fields);
   checkCounts(schema, table, profiles, fields);
+  checkBreaks(schema, table, fields);
+  fillMoney(schema, table, profiles, fields);
   nameFromGroup(schema, table, profiles, fields);
   checkWhole(schema, table, profiles, fields);
   limitShared(schema, profiles, fields);

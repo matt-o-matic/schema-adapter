@@ -30,25 +30,32 @@ function classify(code) {
   return { kind: 'padded', parts };
 }
 
+const CURRENCY = /\p{Sc}|(?<!\p{L})(?:USD|EUR|GBP|CHF|CAD|AUD|NZD|SEK|NOK|DKK|PLN|CZK|INR|JPY|CNY|kr|zł|Kč)(?!\p{L})/u;
+/** The built-in formats for amounts, and each own format with the sign or the code of a currency. "[$-409]" only names a language. */
+const isMoney = (id, code) => code === undefined ? [5, 6, 7, 8, 42, 44].includes(id) : CURRENCY.test(code.replace(/\[\$-[^\]]*\]/gu, ''));
+
 /** Styles that change how a number reads: dates, times and leading zeros. Index is the cell style. */
 export function parseStyles(xml) {
-  const custom = new Map();
+  const custom = new Map(), codes = new Map();
   for (const [tag] of xml.matchAll(/<numFmt\s[^>]*>/gu)) {
     const id = Number(/numFmtId=["'](\d+)["']/u.exec(tag)?.[1]);
     const code = /formatCode=(?:"([^"]*)"|'([^']*)')/u.exec(tag)?.slice(1).find(Boolean);
     const style = code ? classify(decodeEntities(code)) : undefined;
-    if (Number.isInteger(id)) custom.set(id, style);
+    if (Number.isInteger(id)) { custom.set(id, style); codes.set(id, code ? decodeEntities(code) : ''); }
   }
   const styles = new Map();
   const fonts = /<fonts(?:\s[^>]*)?>([\s\S]*?)<\/fonts>/u.exec(xml)?.[1] ?? '';
   const bold = [...fonts.matchAll(/<font(?:\s[^>]*)?(?:\/>|>([\s\S]*?)<\/font>)/gu)].map(match => /<b(?:\s*\/|\s*>|\s+val=["'](?:1|true)["'])/u.test(match[1] ?? ''));
   // The font and the fill of each style, so that a title can look different from a record.
   styles.faces = [];
+  // The styles that show a number as an amount of money.
+  styles.money = new Set();
   const formats = /<cellXfs(?:\s[^>]*)?>([\s\S]*?)<\/cellXfs>/u.exec(xml)?.[1] ?? '';
   [...formats.matchAll(/<xf(?:\s([^>]*))?\/?>/gu)].forEach((match, index) => {
     const id = Number(/numFmtId=["'](\d+)["']/u.exec(match[1] ?? '')?.[1]);
     const style = custom.has(id) ? custom.get(id) : BUILTIN.get(id);
     if (style) styles.set(index, style);
+    if (isMoney(id, codes.get(id))) styles.money.add(index);
     const [font, fill] = ['fontId', 'fillId'].map(name => Number(new RegExp(`${name}=["'](\\d+)["']`, 'u').exec(match[1] ?? '')?.[1] ?? 0));
     styles.faces[index] = `${bold[font] ? 'b' : ''}${font}/${fill}`;
   });
@@ -83,10 +90,17 @@ function padded(value, { parts }) {
   }).join('');
 }
 
+/** "6.10052202071812E16" is the serial number 61005220207181200. */
+function allDigits(source) {
+  const [, sign, whole, fraction = '', exponent] = /^(-?)(\d+)(?:\.(\d+))?[eE]\+?(\d{1,2})$/u.exec(source) ?? [];
+  const zeros = Number(exponent) - fraction.length;
+  return exponent && zeros >= 0 && Number(exponent) <= 30 ? sign + (whole + fraction).replace(/^0+/u, '') + '0'.repeat(zeros) : source;
+}
+
 function numberCell(source, style, date1904) {
   const value = Number(source);
   if (!source || !Number.isFinite(value)) return source || null;
-  if (Number.isInteger(value) && !Number.isSafeInteger(value)) return source;
+  if (Number.isInteger(value) && !Number.isSafeInteger(value)) return allDigits(source);
   if (style?.kind === 'padded') return Number.isInteger(value) && value >= 0 ? padded(value, style) : value;
   if (style) return formatSerial(value, style, date1904) ?? value;
   // Digits after the fifteenth are noise from binary fractions, such as 0.30000000000000004.
@@ -123,7 +137,7 @@ function copiesToTheEnd(cells, beyond, limit) {
 }
 
 /**
- * Returns { rows, rowNumbers, faces, merges, mergedDown, unreadable } or null for a sheet with no cells. `budget.cells` is shared by all sheets.
+ * Returns { rows, rowNumbers, faces, money, merges, mergedDown, unreadable } or null for a sheet with no cells. `budget.cells` is shared by all sheets.
  * Empty cells do not count for the limit of columns. Copies up to the last column are left out only if the caller gives
  * a list for `notes`, so that the user reads about it.
  */
@@ -132,6 +146,8 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
   const grid = [];
   const rowNumbers = [];
   const faces = [];
+  // For each column, the cells with a number and those with the format of a currency.
+  const numbers = [], amounts = [];
   let width = 0;
   let lastNumber = 0;
   let unreadable = 0;
@@ -170,7 +186,14 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
         beyond.set(column, value);
         continue;
       }
-      if (!isEmpty(value)) face ??= styles.faces?.[Number(/(?:^|\s)s=["'](\d+)["']/u.exec(attributes)?.[1] ?? 0)] ?? '';
+      if (!isEmpty(value)) {
+        const style = Number(/(?:^|\s)s=["'](\d+)["']/u.exec(attributes)?.[1] ?? 0);
+        face ??= styles.faces?.[style] ?? '';
+        if (typeof value === 'number') {
+          numbers[column] = (numbers[column] ?? 0) + 1;
+          if (styles.money?.has(style)) amounts[column] = (amounts[column] ?? 0) + 1;
+        }
+      }
       while (cells.length < column) cells.push(null);
       cells[column] = value === '' ? null : value;
     }
@@ -202,7 +225,8 @@ export function readWorksheet(xml, { shared, styles, date1904, limits, budget, f
     for (let index = start + 1; index < grid.length && rowNumbers[index] <= Number(bottom); index++) grid[index][left] = grid[start][left];
     mergedDown = true;
   }
-  return { rows: grid, rowNumbers, faces, merges, mergedDown, unreadable };
+  const money = [...amounts.keys()].filter(column => amounts[column] >= 2 && amounts[column] * 2 > numbers[column]);
+  return { rows: grid, rowNumbers, faces, money, merges, mergedDown, unreadable };
 }
 
 /** Some writers put a prefix on every tag, such as <x:row>. */

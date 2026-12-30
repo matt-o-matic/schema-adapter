@@ -18,6 +18,8 @@ export interface RawTable {
   merges?: { rowIndex: number; from: number; to: number }[];
   /** The font and the fill of the first cell with a value in each row. "b" at the start says that the font is bold. */
   faces?: string[];
+  /** The columns whose numbers have the format of a currency. */
+  money?: number[];
   notes?: string[];
   review?: Table['review'];
   /** The reader already knows whether the first row is a header, so nothing is detected. */
@@ -477,6 +479,10 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
   const columns = uniqueLabels(labels, used);
   if (!headerless && columns.some((column, index) => labels[index] && column !== labels[index])) notes.push('Columns with the same name were numbered.');
 
+  const money = new Set(raw.money);
+  const amounts = columns.filter((_, index) => money.has(used[index]!) && !MONEY_NAME.test(normalizeName(labels[index]!)));
+  if (amounts.length) notes.push(`${MONEY_NOTE}${amounts.map(name => JSON.stringify(name)).join(', ')}.`);
+
   const records = body.filter((line, index) => !header.some(({ cells }) => sameRow(cells, line.cells) || (index > 0 && startsBlock(raw, body[index - 1]!, line) && repeatsNames(cells, line.cells))));
   if (records.length < body.length) notes.push(`${body.length - records.length} repeated header rows were skipped.`);
   const data = raw.kind === 'json' || raw.kind === 'list' ? records : joinContinued(records, raw);
@@ -558,6 +564,10 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
     review: raw.review ?? null
   };
 }
+
+const MONEY_NAME = /\b(?:prices?|costs?|amounts?|totals?|sum|value|rate|msrp|rrp)\b/;
+/** The start of the note about columns that hold money, although their names do not say so. */
+export const MONEY_NOTE = 'These columns have the format of an amount of money: ';
 
 const TOTAL = /^(?:(?:grand|report|page|section)\s+)?(?:sub-?\s?)?totals?$/i;
 const TOTAL_START = /^(?:(?:grand|report|page|section)\s+)?(?:sub-?\s?)?totals?\b/i;
@@ -1178,6 +1188,7 @@ function cutBlocks(raw: RawTable, lines: Line[], at: number, blocks: { from: num
       ...(grouped ? { section: over[index]! } : {}),
       heading: raw.heading && index ? `${raw.heading}, ${place}` : raw.heading,
       rows: raw.rows.map(row => row.slice(from, to)),
+      ...(raw.money ? { money: raw.money.filter(column => column >= from && column < to).map(column => column - from) } : {}),
       ...(raw.rowNumbers ? {} : { rowNumbers: raw.rows.map((_, row) => row + 1) }),
       ...(shifted ? { problems: shifted } : {}),
       merges: raw.merges?.filter(merge => merge.from >= from && merge.from < to).map(merge => ({ ...merge, from: merge.from - from, to: Math.min(merge.to, to - 1) - from })),

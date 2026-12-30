@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { suggestMapping } from '@matt-o-matic/schema-adapter';
+import { readDocument, suggestMapping } from '@matt-o-matic/schema-adapter';
 import { buildTables } from '../dist/tables.js';
-import { table } from './helpers.js';
+import { table, workbook } from './helpers.js';
 
 const answer = (target, source, fields = {}) => ({ target, why: 'ok', op: source ? 'text' : 'skip', source, sources: null, part: null, order: null, separator: null, value: null, value_map: null, confidence: 0.95, ...fields });
 const says = (...fields) => ({ name: 'fake', complete: async () => ({ output: { fields } }) });
@@ -134,4 +134,57 @@ test('a list that the model refuses goes to a person if it has a code, a descrip
   assert.deepEqual(schema.columns.map(({ name }) => half[name].source ?? null), closest.map(([source]) => source));
   const people = table(['Id', 'Description', 'City'], many(12, index => [index + 1, `Friend of the shop ${index}`, 'York']));
   assert.ok(Object.values((await suggestMapping({ schema, table: people, provider })).fields).every(field => field.op === 'skip' || /local rules/.test(field.why)));
+});
+
+const formats = '<styleSheet><numFmts><numFmt numFmtId="170" formatCode="&quot;$&quot;#,##0.00_);[Red]\\(&quot;$&quot;#,##0.00\\)"/><numFmt numFmtId="171" formatCode="[$€-407] #,##0.00"/><numFmt numFmtId="172" formatCode="[$-409]#,##0.00"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="170"/><xf numFmtId="171"/><xf numFmtId="172"/><xf numFmtId="44"/></cellXfs></styleSheet>';
+const styled = (value, style) => ({ xml: `<c r="REF" s="${style}"><v>${value}</v></c>` });
+
+test('a price that only the format of its cells shows goes to a person', async () => {
+  const schema = { name: 'items', columns: [column('code'), column('name'), column('price', 'number'), column('sale_price', 'number')] };
+  const provider = says(answer('code', 'c2'), answer('name', 'c1'), answer('price', null), answer('sale_price', null));
+  const read = async (names, make) => (await readDocument({ bytes: workbook({ Sheet: [names, ...many(8, make)] }, { styles: formats }), fileName: 'list.xlsx' })).tables[0];
+  const price = async source => { const { price: found, sale_price: sale } = (await suggestMapping({ schema, table: source, provider })).fields; return [found.source ?? null, found.status, sale.op]; };
+  const names = ['Description', 'Item no.', 'Less accessories', 'Weight'];
+  for (const style of [1, 2, 4]) {
+    const list = await read(names, index => [`Sleeve ${index}`, `S-${index}`, styled(149 + index, style), 18 + index]);
+    assert.ok(list.notes.some(note => note === 'These columns have the format of an amount of money: "Less accessories".'), String(list.notes));
+    assert.deepEqual(await price(list), ['Less accessories', 'review', 'skip']);
+  }
+  // A limit and a sum are amounts of money, but no price.
+  for (const other of ['MAX $', 'Sums']) assert.deepEqual(await price(await read(['Description', 'Item no.', other, 'Weight'], index => [`Sleeve ${index}`, `S-${index}`, styled(149 + index, 1), 18 + index])), [null, 'review', 'skip']);
+  // Two such columns, or a format that only names a language, prove nothing. A column named "Price" needs no note.
+  assert.deepEqual(await price(await read(names, index => [`Sleeve ${index}`, `S-${index}`, styled(149 + index, 1), styled(18 + index, 1)])), [null, 'review', 'skip']);
+  assert.deepEqual(await price(await read(names, index => [`Sleeve ${index}`, `S-${index}`, styled(149 + index, 3), 18 + index])), [null, 'review', 'skip']);
+  assert.deepEqual((await read(['Description', 'Item no.', 'List price', 'Weight'], index => [`Sleeve ${index}`, `S-${index}`, styled(149 + index, 1), 18])).notes, []);
+});
+
+test('the only or the middle price goes to a person if the model finds none', async () => {
+  const schema = { name: 'items', columns: [column('name'), column('price', 'number')] };
+  const price = async (...names) => { const { fields } = await suggestMapping({ schema, table: table(['Dish', ...names], many(8, index => [`Soup ${index}`, ...names.map((_, at) => 5 + index * 1.5 + at * 0.75)])), provider: says(answer('name', 'c1'), answer('price', null)) }); return [fields.price.source ?? null, fields.price.status]; };
+  assert.deepEqual(await price('P25 price', 'Median price', 'P75 price'), ['Median price', 'review']);
+  assert.deepEqual(await price('Price seen', 'Weight'), ['Price seen', 'review']);
+  assert.deepEqual(await price('P25 price', 'P75 price'), [null, 'review']);
+  const two = { name: 'items', columns: [column('name'), column('cost', 'number', { description: 'Price that a dealer pays' }), column('retail_price', 'number', { description: 'Price for the end customer' })] };
+  const { fields } = await suggestMapping({ schema: two, table: table(['Dish', 'Median price'], many(8, index => [`Soup ${index}`, 5.5 + index])), provider: says(answer('name', 'c1'), answer('cost', null), answer('retail_price', null)) });
+  assert.deepEqual([fields.cost.op, fields.retail_price.source], ['skip', 'Median price']);
+  assert.deepEqual(await price('Shipping cost', 'Weight'), [null, 'review']);
+});
+
+test('a long number in a spreadsheet keeps all of its digits', async () => {
+  const rows = [['Item', 'Serial number'], ['Printer', styled('6.10052202071812E16', 0)], ['Scanner', styled('1.2345678901234567E+16', 0)], ['Laptop', styled('61005220207181200', 0)], ['Star', styled('1E300', 0)], ['Gauge', styled('2.5E3', 0)]];
+  const { tables: [list] } = await readDocument({ bytes: workbook({ Sheet: rows }, { styles: formats }), fileName: 'list.xlsx' });
+  assert.deepEqual(list.rows.map(row => row.cells[1]), ['61005220207181200', '12345678901234567', '61005220207181200', '1E300', 2500]);
+});
+
+test('a quantity from which a price holds goes to a person', async () => {
+  const schema = { name: 'stock', columns: [column('sku', 'string', { required: true }), column('on_hand', 'number'), column('unit_cost', 'number')] };
+  const provider = says(answer('sku', 'c1'), answer('on_hand', 'c2', { op: 'number' }), answer('unit_cost', 'c3', { op: 'number' }));
+  const status = async rows => (await suggestMapping({ schema, table: table(['Material', 'Menge', 'Preis'], rows), provider })).fields.on_hand.status;
+  const breaks = many(3, item => [[0, '22,50'], [100, '6,25'], [300, '6,25'], [600, '5,95'], [1200, '5,10']].map(([much, price]) => [`5534438${item}`, much, price])).flat();
+  assert.equal(await status(breaks), 'review');
+  // One wrong price, and the largest quantity first.
+  assert.equal(await status(breaks.map((row, at) => (at === 6 ? [row[0], row[1], '0,20'] : row)).reverse()), 'review');
+  // The same item at more places has one price, and different items have no order.
+  assert.equal(await status(breaks.map(([item, much]) => [item, much, '22,50'])), 'ok');
+  assert.equal(await status(many(15, index => [`5534438${index}`, 1200 - index * 7, `${5 + index},10`])), 'ok');
 });
