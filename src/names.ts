@@ -141,3 +141,18 @@ export function sameRole(names: string[], label: string): boolean {
 }
 
 export const similarity = (a: string, b: string): number => nameSimilarity(parseName(a), parseName(b));
+
+/** "Part", "Item" or "Component name", but not "Part number". */
+export const PART_NAME = /^(?:(?:part|item|component|product|article|material) ?)?(?:name|part|item|component|product|article|title|designation|description)s?$/;
+
+const anyOf = (...names: string[]): RegExp => new RegExp(`^(?:${names.join('|')})$`);
+const PART_WORD = '(?:(?:part|item|component|product|article|material) ?)?';
+const PART_WORD_ZH = '(?:商品|产品|產品|物料|存货|货品|零件|材料|器件|元件|元器件|部件|配件)?';
+/** These words can be the name of a part and its description. */
+const EITHER = ['(?:artikel|teile|material|produkt)?(?:bezeichnung|benennung)', 'denominaci[oó]n|d[eé]signation|libell[eé]|denominazione|designa[cç][aã]o|benaming|ben[aä]mning|betegnelse'];
+/** The name of a part, also in other languages. "Supplier name" and "Project name" are not among them. */
+export const IS_NAME = anyOf(`${PART_WORD}(?:name|title|designation)`, `${PART_WORD_ZH}(?:名称|名稱|品名)`, '(?:部品|製品|商品)(?:名|名称)|品名|名前|(?:부품|제품|품목)?명칭|(?:부품|제품|품목|품)명',
+  '(?:наименование|название)(?: (?:товара|изделия|детали|компонента|материала))?', '(?:artikel|teile|material|produkt)?name', 'nombre|nom|nome|naam|nazwa|n[aá]zev|namn|navn', ...EITHER);
+export const IS_DESCRIPTION = anyOf(`${PART_WORD}(?:description|desc)`, `${PART_WORD_ZH}描述`, 'описание(?: (?:товара|изделия|детали|компонента|материала))?', '(?:artikel|teile|material|produkt)?beschreibung',
+  'descripci[oó]n|descrizione|descri[cç][aã]o|omschrijving|opis|popis|beskrivning|beskrivelse', ...EITHER);
+export const describes = (label: string): boolean => [IS_NAME, IS_DESCRIPTION].some(names => names.test(normalizeName(label)));

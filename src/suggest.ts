@@ -1,7 +1,8 @@
 // Suggests a mapping without a model. It matches names and then checks them against the data.
-import { nameSimilarity, normalizeName, parseName, sameRole, similarity, type Name } from './names.js';
+import { describes, nameSimilarity, normalizeName, PART_NAME, parseName, sameRole, similarity, type Name } from './names.js';
+import { isBlank, toText } from './ops.js';
 import { profileTable, type ColumnProfile } from './profile.js';
-import type { Mapping, NamePart, NumberFormat, SchemaColumn, SuggestedField, Table, TableSchema } from './types.js';
+import type { Cell, Mapping, NamePart, NumberFormat, SchemaColumn, SuggestedField, Table, TableSchema } from './types.js';
 
 export const REVIEW_BELOW = 0.85;
 const MATCH_ABOVE = 0.55;
@@ -58,6 +59,66 @@ function partsOf(column: SchemaColumn, profiles: ColumnProfile[], labels: Name[]
   return [];
 }
 
+const SIZE_NAME = /\b(?:sizes?|pack(?:s|ing|age|aging)?|weights?|volumes?|lengths?|widths?|heights?|dimensions?|diameters?|gauges?|capacity|colou?rs?|format)\b/;
+const MEASURE = '(?:oz|ounces?|lbs?|pounds?|g|gr|grams?|kg|mg|ml|cl|l|lt|lit(?:er|re)s?|gal|gallons?|qt|quarts?|pt|pints?|in|inch(?:es)?|ft|feet|yd|yards?|mm|cm|m|pk|packs?|ct|count)';
+const SIZE = new RegExp(`^(?:(?:extra[ -]|x-?)?(?:small|medium|large)|x{0,3}[sml]|\\d+(?:[.,/]\\d+)?(?: \\d+/\\d+)?[ -]?(?:["'”″]|${MEASURE}\\b).{0,20})$`, 'i');
+const CODE_LABEL = /\b(?:number|no|nr|code|id|sku|upc|ean|gtin|isbn|barcode)\b/;
+const UNIT_OF_SIZE = new RegExp(`^${MEASURE}\\.?$`, 'i');
+
+/**
+ * "Rake, small, 9.50" and below it a row with only "large, 12.50": the same product in another size. Gives the number
+ * of rows without a name and the column with the sizes, if most of them have another size than the row above. `sure`
+ * is false if some rows do not fit, because a blank name can also be a name that is not known.
+ */
+function otherSizes(table: Table, profile: ColumnProfile, profiles: ColumnProfile[]): { rows: number; column: string; sure: boolean } | null {
+  if (!profile.blank || profile.filled < 2) return null;
+  const share = (item: ColumnProfile, fits: RegExp): number => item.values.filter(value => fits.test(value.trim())).length / (item.values.length || 1);
+  // A unit, such as "oz", is a size together with the number beside it.
+  const sizes = profiles.filter(item => item !== profile && item.filled > 1 && (SIZE_NAME.test(normalizeName(item.label)) || share(item, SIZE) >= 0.6 || share(item, UNIT_OF_SIZE) >= 0.6))
+    .map(item => ({ label: item.label, columns: share(item, UNIT_OF_SIZE) >= 0.6 ? [item.index - 1, item.index] : [item.index] }));
+  if (!sizes.length) return null;
+  const size = (cells: Cell[], columns: number[]): string => columns.map(column => toText(cells[column] ?? null).trim()).join(' ').trim();
+  const holds = sizes.map(() => 0);
+  let named: Cell[] | null = null, before: Cell[] = [], rows = 0, priced = 0, sure = true;
+  for (const { cells, problem } of table.rows) {
+    // The name above a title does not hold below it.
+    if (problem) { named = null; continue; }
+    if (!isBlank(cells[profile.index] ?? null)) { named = cells; before = cells; continue; }
+    rows += 1;
+    if (!named) { sure = false; continue; }
+    const price = profiles.some(item => item.shares.number >= 0.6 && !isBlank(cells[item.index] ?? null) && !sizes.some(({ columns }) => columns.includes(item.index)));
+    // Another text that differs, such as a description or a device, can be another product. A code differs for each size.
+    const other = profiles.some(item => item !== profile && item.label !== table.sectionColumn && !CODE_LABEL.test(normalizeName(item.label)) && !sizes.some(({ columns }) => columns.includes(item.index))
+      && /\p{L}/u.test(toText(cells[item.index] ?? null)) && cells[item.index] !== named![item.index]);
+    if (other) sure = false;
+    if (price) priced += 1;
+    if (price && !other) sizes.forEach(({ columns }, index) => { const own = size(cells, columns); if (own && own !== size(before, columns) && size(named!, columns)) holds[index] = holds[index]! + 1; });
+    before = cells;
+  }
+  const most = Math.max(...holds);
+  if (!rows || most * 2 < rows) return null;
+  return { rows, column: sizes[holds.indexOf(most)]!.label, sure: sure && Math.min(most, priced) >= rows * 0.9 };
+}
+
+const UNIT_LABEL = /^(?:Column \d+|(?:units?|uom|um|measures?|units? of (?:measure|size))(?: \(\d+\))?)$/i;
+
+/** "oz", "lb", "gal", "tablets": short words, and many of them are measures. */
+const holdsUnits = ({ values }: ColumnProfile): boolean => values.filter(value => UNIT_OF_SIZE.test(value.trim())).length >= Math.max(1, values.length * 0.4) && values.every(value => value.length <= 15 && !/^\W*\d/.test(value));
+
+/** "Size" holds 12.5 and the column beside it "lb", which has no name of its own or no other use: the size is "12.5 lb". */
+export function joinUnits(schema: TableSchema, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  const used = new Set(Object.values(fields).flatMap(field => 'sources' in field ? field.sources : 'source' in field ? [field.source] : []));
+  for (const column of schema.columns) {
+    const field = fields[column.name]!;
+    if (field.op !== 'text' || column.type !== 'string' || field.fillDown) continue;
+    const profile = profiles.find(item => item.label === field.source);
+    const unit = profile && profiles[profile.index + 1];
+    if (!unit || used.has(unit.label) || !UNIT_LABEL.test(unit.label) || !unit.filled || profile.shares.number < 0.8) continue;
+    if (![column.name, profile.label].some(name => SIZE_NAME.test(normalizeName(name))) || !holdsUnits(unit)) continue;
+    fields[column.name] = { op: 'join', sources: [profile.label, unit.label], separator: ' ', confidence: Math.min(field.confidence ?? 0, 0.8), status: 'review', why: `${field.why ?? ''} The column "${unit.label}" beside it holds the units, so both are joined.`.trim() };
+  }
+}
+
 /** Facts from the file. They apply whichever engine suggested the column, and a model cannot override them. */
 export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, table: Table, profiles: ColumnProfile[]): SuggestedField {
   const notes: string[] = [];
@@ -80,11 +141,18 @@ export function applyColumnFacts(field: SuggestedField, column: SchemaColumn, ta
     limit = Math.min(limit, numberFacts(field, column, parts, profiles, notes));
   }
   if (profile) {
-    const twins = profiles.filter(item => baseLabel(item.label) === baseLabel(profile.label));
+    const twins = profiles.filter(item => normalizeName(baseLabel(item.label)) === normalizeName(baseLabel(profile.label)));
     if (twins.length > 1) { limit = 0.6; notes.push(`${twins.length} columns share this name. Check that this is the right one.`); }
     if (!table.headerSuspect && !sameRole([column.name, ...(column.aliases ?? [])], baseLabel(profile.label))) { limit = Math.min(limit, 0.6); notes.push('The two names are about different people or parties.'); }
     if (!profile.filled) { limit = Math.min(limit, 0.5); notes.push('This column is empty.'); }
-    if (profile.index === 0 && profile.blank > 0 && profile.filled > 0) notes.push(`${profile.blank} cells in this first column are blank. If a blank means "same as above", turn on fillDown.`);
+    const sizes = field.op === 'text' && column.type === 'string' && (describes(column.name) || PART_NAME.test(normalizeName(column.name))) && (describes(profile.label) || PART_NAME.test(normalizeName(profile.label))) ? otherSizes(table, profile, profiles) : null;
+    if (sizes) {
+      limit = Math.min(limit, 0.8);
+      const facts = `${sizes.rows === 1 ? '1 row has' : `${sizes.rows} rows have`} no name, and most of them have another value in the column "${sizes.column}" than the row above.`;
+      if (sizes.sure) (field as { fillDown?: boolean }).fillDown = true;
+      notes.push(sizes.sure ? `${facts.replace('most of them have', sizes.rows === 1 ? 'it has' : 'they have')} This looks like the product above in another size, so its name is repeated. If this is wrong, turn off fillDown.`
+        : `${facts} If a blank name means the product above in another size, turn on fillDown.`);
+    } else if (profile.index === 0 && profile.blank > 0 && profile.filled > 0) notes.push(`${profile.blank} cells in this first column are blank. If a blank means "same as above", turn on fillDown.`);
     if (field.op === 'date' || field.op === 'datetime') {
       if (profile.dateOrder === 'ambiguous') { field.order ??= 'MDY'; limit = Math.min(limit, 0.6); notes.push(`The dates can be read in either order, so ${field.order} is not certain.`); }
       else if (profile.dateOrder) { field.order = profile.dateOrder; notes.push(`The dates can only be ${profile.dateOrder}.`); }
@@ -183,6 +251,7 @@ export function suggestByRules(schema: TableSchema, table: Table): Mapping {
     }
     fields[column.name] = applyColumnFacts(field, column, table, profiles);
   }
+  joinUnits(schema, profiles, fields);
   return { version: 1, schema: schema.name, engine: 'rules', fields };
 
   function assignedElsewhere(label: string, name: string): boolean {

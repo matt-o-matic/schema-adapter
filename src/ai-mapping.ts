@@ -2,11 +2,11 @@
 // operations, and facts from the file limit the confidence that the model claims.
 import { validateMapping } from './mapping.js';
 import { isBlank, NAME_PARTS, OPERATION_NAMES } from './ops.js';
-import { normalizeName, parseName, similarity } from './names.js';
+import { describes, IS_DESCRIPTION, IS_NAME, normalizeName, parseName, PART_NAME, similarity } from './names.js';
 import { asksForValue, lookFor, type Look } from './looks.js';
 import type { ColumnProfile } from './profile.js';
 import { ask, listOf, maskedHeader, maskedLabel, maskValue, object } from './provider.js';
-import { applyColumnFacts, NAME_TARGETS, operationFor, typeFit } from './suggest.js';
+import { applyColumnFacts, joinUnits, NAME_TARGETS, operationFor, typeFit } from './suggest.js';
 import type { JsonSchema, Mapping, ModelProvider, SchemaColumn, Share, SuggestedField, Table, TableSchema } from './types.js';
 
 const SAMPLES = 5;
@@ -172,21 +172,7 @@ const UNNAMED = /^(?:Column \d+|[\d\s.,:/%$€£¥+-]+)$/;
 /** Two of these never hold the same kind of value. */
 const APART = new Set<Look>(['reference designators', 'package codes', 'component values', 'web addresses', 'makers of parts', 'shops and distributors', 'order codes of a distributor', 'row numbers', 'units of measure']);
 
-/** "Part", "Item" or "Component name", but not "Part number". */
-const PART_NAME = /^(?:(?:part|item|component|product|article|material) ?)?(?:name|part|item|component|product|article|title|designation|description)s?$/;
-
-const anyOf = (...names: string[]): RegExp => new RegExp(`^(?:${names.join('|')})$`);
-const PART_WORD = '(?:(?:part|item|component|product|article|material) ?)?';
-const PART_WORD_ZH = '(?:商品|产品|產品|物料|存货|货品|零件|材料|器件|元件|元器件|部件|配件)?';
-/** These words can be the name of a part and its description. */
-const EITHER = ['(?:artikel|teile|material|produkt)?(?:bezeichnung|benennung)', 'denominaci[oó]n|d[eé]signation|libell[eé]|denominazione|designa[cç][aã]o|benaming|ben[aä]mning|betegnelse'];
-/** The name of a part, also in other languages. "Supplier name" and "Project name" are not among them. */
-const IS_NAME = anyOf(`${PART_WORD}(?:name|title|designation)`, `${PART_WORD_ZH}(?:名称|名稱|品名)`, '(?:部品|製品|商品)(?:名|名称)|品名|名前|(?:부품|제품|품목)?명칭|(?:부품|제품|품목|품)명',
-  '(?:наименование|название)(?: (?:товара|изделия|детали|компонента|материала))?', '(?:artikel|teile|material|produkt)?name', 'nombre|nom|nome|naam|nazwa|n[aá]zev|namn|navn', ...EITHER);
-const IS_DESCRIPTION = anyOf(`${PART_WORD}(?:description|desc)`, `${PART_WORD_ZH}描述`, 'описание(?: (?:товара|изделия|детали|компонента|материала))?', '(?:artikel|teile|material|produkt)?beschreibung',
-  'descripci[oó]n|descrizione|descri[cç][aã]o|omschrijving|opis|popis|beskrivning|beskrivelse', ...EITHER);
 const NOTE = /^(?:comments?|notes?|remarks?|info|additional info(?:rmation)?|bemerkung(?:en)?|kommentar|anmerkung(?:en)?|notas?|observaciones|remarques?|commentaires?|opmerkingen|uwagi|备注|備考|비고|примечани[ея])$/;
-const describes = (label: string): boolean => [IS_NAME, IS_DESCRIPTION].some(names => names.test(normalizeName(label)));
 
 /** Without a required target the rows cannot be used. If other targets match, a person gets the column that is most like it. */
 function fillRequired(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
@@ -422,5 +408,6 @@ export async function suggestByModel(schema: TableSchema, table: Table, profiles
   fillRequired(schema, table, profiles, fields);
   limitShared(schema, profiles, fields);
   compareNames(schema, table, profiles, fields);
+  joinUnits(schema, profiles, fields);
   return { version: 1, schema: schema.name, engine: provider.name, fields };
 }
