@@ -381,7 +381,9 @@ function segmentsOf(page: Page, answer: Answer['pages'][number]): Segment[] {
     const similar = read.some(text => looksSame(claimed!, text) || hasExtraLetter(claimed!, text.replace(/\s+/g, '')) || isSplit(text));
     const number = printed ?? (own.length === 1 && !similar ? own[0]! : null) ?? (page.images ? claimed : null) ?? null;
     const position = positionOf(lines, Boolean(page.images)) ?? (list.length === 1 ? page.position : null) ?? null;
-    return { page: page.page, lines, role: item.role, number, said: item.number, position, image: Boolean(page.images), sideBySide: item.side_by_side || repeatsOnLine(lines), unclear, doubtful: doubtful[index]! };
+    // A page without text is no part of the invoice around it, whatever the model calls it. On a picture without lines, OCR can have missed the text.
+    const isEmpty = list.length === 1 && !page.incomplete && (lines.length || !page.images) && lines.every(line => /^\W*(?:this\s+)?(?:page\s+)?(?:is\s+)?intentionally\s+(?:left\s+)?blank\W*$/i.test(line.text));
+    return { page: page.page, lines, role: isEmpty ? 'blank' : item.role, number, said: item.number, position, image: Boolean(page.images), sideBySide: item.side_by_side || repeatsOnLine(lines), unclear, doubtful: doubtful[index]! };
   });
 }
 

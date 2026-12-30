@@ -174,7 +174,7 @@ One file returns a list of records. Finding the boundaries is a separate stage, 
    - A `continues` segment, or a page that fills a "page n of m" gap, joins the record with the same number even if it is not next to it, with `page-out-of-order`.
    - A gap in "page n of m" gives `page-missing`.
    - A second copy with the same number and the same content is listed as `duplicate`. A second `start` with the same number and different content gives two records, both marked. Pages without text are never duplicates.
-   - A page that the model calls `blank` must have no text. A `cover`, `terms` or `other` segment that has an amount, a total or a document number label goes to review and makes `ready` false.
+   - A page that the model calls `blank` must have no text. A page of a PDF with text that holds no text, or only "this page is intentionally left blank", is always `blank`. A `cover`, `terms` or `other` segment that has an amount, a total or a document number label goes to review and makes `ready` false.
    - Two documents side by side on a page cannot be separated by lines. If a label repeats on one line, or the model reports it, the page and its records go to review.
 4. **Check in code.** If the label that gave one record its number appears again in that record with another value, the record gets `several-documents`.
 5. **Extract** each record in its own call, with only its own lines. A long record goes in parts of a few pages, and the parts run at the same time. Parts that disagree on a field send the field to review.

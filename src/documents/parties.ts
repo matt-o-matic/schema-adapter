@@ -14,7 +14,9 @@ const PAYER = 'customer|client|account|acct|holder|buyer|purchaser|payer|payor|r
 const CUSTOMER_HEADING = new RegExp(`^\\W*(?:(?:\\p{L}+\\s+){0,2}(?:${PAYER})(?:\\s+(?:name|details|information|address|account))?|(?:commissioned|ordered|booked|engaged|hired|rented|requested|purchased|bought|reserved|authori[sz]ed)\\s+by|(?:(?:please|kindly)\\s+)?(?:bill|billed|billing|invoice|invoiced|invoicing|charge|charged|sold|rendered|submitted|addressed|issued|prepared|rented|leased|hired)(?:\\s+\\p{L}+){0,2}\\s+(?:to|for))\\W*$`, 'iu');
 const OTHER_HEADING = /\b(?:manager|rep\w*|services|support|care|relations|copy|signature|bank|dear|valued|ship\w*|deliver\w*|vendor|supplier|seller|merchant|remit\w*|previous|former|contact|attn|attention)\b/i;
 /** "Account holder", "Commissioned by" and "BILL FREIGHT TO" head the block of the customer. They say this only if a name and its address stand below, because "Account" is also the name of a number. */
-export const isCustomerHeading = (text: string): boolean => text.length < 50 && !/\d/.test(text) && CUSTOMER_HEADING.test(text) && !OTHER_HEADING.test(text);
+export const isCustomerHeading = (text: string): boolean => text.length < 50 && !/\d/.test(text) && CUSTOMER_HEADING.test(text) && !OTHER_HEADING.test(text) || CUSTOMER_NUMBER.test(text);
+/** "CUSTOMER 6063" above the name. */
+const CUSTOMER_NUMBER = /^\W*(?:customer|client)\s+(?:n[o°º]\.?\s*|#\s*)?\d[\d-]{2,}\W*$/i;
 
 /** "WELECOME TO" and "Welcom to" too. */
 const WELCOME = 'wel+e?come?\\s*to';

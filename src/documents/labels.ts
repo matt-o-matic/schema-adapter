@@ -30,7 +30,7 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
     ['previous', /(?:previous|prior|opening|last)\s+balance|balance\s+(?:forward|brought\s+forward)/],
     ['carry', /(?:(?:sub)?total\s+|amount\s+|balance\s+)?(?:carried|brought)\s+(?:forward|over|down)|(?:carr(?:y|ied)\s+|(?:sub)?total\s+)?(?:to|from)\s+(?:the\s+)?(?:next|previous|prior|last|preceding|following)\s+(?:page|sheet)|page\s+(?:sub)?total|(?:sub)?total\s+(?:of|for)\s+(?:this\s+)?page|continued|[uü]bertrag|suma\s+y\s+sigue|a\s+reportar|da\s+riportare|report\s+[aà]\s+nouveau/u],
     ['paid', /(?:(?:amount|total|already)\s+)?(?<!\b(?:until|unless|be)\s+(?:fully\s+)?)paid|payments?(?:\s+(?:received|made))?|deposit(?:\s+(?:paid|received))?|prepaid|total\s+(?:pago|pagado|pagato|pay[ée]|bezahlt|betaald)/u],
-    ['balance', /balance(?:\s+(?:due|owing|remaining|outstanding))?|remaining(?:\s+balance)?/],
+    ['balance', /balance(?:\s+(?:due|owing|remaining|outstanding))?|remaining(?:\s+balance)?|(?:still|left|remaining)\s+to\s+(?:be\s+)?pa(?:y|id)/],
     ['due', /(?:total|amount|amt\.?|net|payment)\s*(?:now\s+)?(?:[do]ue|payable|owing|owed|outstanding)|(?:please|you)\s+pay|(?:(?:total|amount|amt)\s+)?to\s*(?:be\s+)?pa(?:y|id)|payable|zu\s*zahlen|te\s+betalen|(?:net\s+)?[aà]\s+payer|da\s+pagare|a\s+pagar/],
     // "Total freight billed" and "Total service fees" are the total of an invoice for this work. "Total labor billed", "Total setup charges" and "Total late fees" can be a part of it.
     ['total', /total\s+(?:freight|haul(?:age|ing)|cartage|transport(?:ation)?|services?|rental|hire|professional|legal|consulting|subscription|tuition)\s+(?:billed|invoiced|fees|charges)/],
@@ -69,6 +69,7 @@ const LEXICON: Record<Kind, [string, RegExp][]> = {
     ['document', /doc(?:ument)?(?:\s*(?:number|no|#))?|(?<!\p{L}[\s.]*)(?:number|no|nr)(?!\W*\d[\p{L}\d/-]*,\s*\p{L}{2})|(?<![\p{L}\p{N}#*,)][\s.(-]*)#(?!\s*[(#])/u]
   ],
   party: [
+    ['customer', /(?:bill(?:ed|ing)?|sold|invoiced?|charged?)\s*(?:and|&|\/|\+)\s*(?:ship(?:ped|ping)?|deliver(?:ed|y)?)\s*to|(?:ship(?:ped|ping)?|deliver(?:ed|y)?)\s*(?:and|&|\/|\+)\s*(?:bill(?:ed|ing)?|sold|invoiced?|charged?)\s*to/],
     ['ship-to', /(?:ship(?:ped|ping)?|deliver(?:ed|y)?)\s*(?:to|address)|consignee/],
     ['customer', /(?:bill(?:ed|ing)?|sold|invoiced?|charge)\s*(?:to|address)|(?:quote|quotation|estimate|proposal|prepared|invoice|credit(?:\s+(?:note|memo))?|statement|receipt|bill)\s+(?:for|to)|(?:customer|client)(?!['’]?s?\W*(?:copy|copies|billing|receipt|service|survey|care|support|relations|satisfaction|loyalty|hotline|signature|feedback|comments?|check\s*out))|buyer|purchaser|^to\s*:|^to$/],
     // The person or the department at the customer.
@@ -713,7 +714,8 @@ export function labelAt(lines: Line[], index: number, segment: number, start: nu
       if (['date', 'issue', 'due'].includes(concept) && near.some(item => DATE_CELL.test(item) && !isOrderType(lines, index, item))) concept = 'another';
       // "Pay by 2026-02-03 for a discount" is not the date when the invoice is due. A tax rate on the line is no discount.
       const later = segments.slice(segment + 1).map(item => item.text).join('  ').replace(/\b(?:tax|vat|gst|hst)\b[^%]{0,12}%/gi, ' ');
-      if (concept === 'due' && (DISCOUNT_DATE.test(own.text.slice(start)) || /\d\s*%|\bsave\b|\boff\b|\b(?:for|with|to|and|get|less|if)\b.*\bdiscounts?\b/i.test(later) || cellsAt(lines, index + 1, own, page).some(item => /^\W*(?:for|with|to|and|get|less|if)\b.*(?:\bdiscounts?\b|\bsave\b|\d\s*%)/i.test(item)))) concept = 'another';
+      // "Net due date" is the day for the full amount, also beside "1% 10 Net 30".
+      if (concept === 'due' && !/^\W*net\b/i.test(text) && (DISCOUNT_DATE.test(own.text.slice(start)) || /\d\s*%|\bsave\b|\boff\b|\b(?:for|with|to|and|get|less|if)\b.*\bdiscounts?\b/i.test(later) || cellsAt(lines, index + 1, own, page).some(item => /^\W*(?:for|with|to|and|get|less|if)\b.*(?:\bdiscounts?\b|\bsave\b|\d\s*%)/i.test(item)))) concept = 'another';
     }
     return { concept, index: at, segment: cell, text: `${text}  ${between}`, lead: text.slice(0, label.start), rest: `${text.slice(label.end)}  ${between}` };
   };

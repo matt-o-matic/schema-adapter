@@ -844,6 +844,8 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
     return segments.filter(({ text }, segment) => {
       const { concept } = below[segment]!;
       if (concept === 'code') return true;
+      // "IP12 | Placemat" below a header that starts with "Item": the code has no column name, and stands completely in front of the column of the names.
+      if (segment < name && below[segment] === below[name] && segments[segment]!.x1 < below[name]!.x0 && isAlone(text) && /\d.*\d/.test(text)) return true;
       if (segment >= name || below[segment] === below[name]) return false;
       return datesIn(text)[0]?.text === text || ((concept === 'description' || concept === 'unknown') && isAlone(text));
     }).map(({ text }) => squash(text));
@@ -1139,7 +1141,8 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
     if (!answers.length) {
       if (agreed) return;
       // OCR can lose the amount and keep its label, such as "Tax".
-      const bare = kind !== 'money' || !concept || own.length ? undefined : outside.findLast(line => (line.fromImage && MISSED[concept] !== undefined && !line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)) && line.segments.some(({ text }) => labelIn(withoutNames(text), 'money')?.concept === concept && !NO_AMOUNT.test(text) && !NOTE.test(text) && !(isStreet(text) && /^\W*\d/.test(text)) && normalizeName(text).split(' ').length <= 4)));
+      // "Bill to | Pickup | Delivery" are the headings of three addresses. "To" alone can be dirt.
+      const bare = kind !== 'money' || !concept || own.length ? undefined : outside.findLast(line => (line.fromImage && MISSED[concept] !== undefined && !line.segments.some(({ text }) => /\p{L}{4}/u.test(text) && labelIn(text, 'party')?.start === 0) && !line.segments.some(({ text }) => amountsIn(text).some(amount => amount.money)) && line.segments.some(({ text }) => labelIn(withoutNames(text), 'money')?.concept === concept && !NO_AMOUNT.test(text) && !NOTE.test(text) && !(isStreet(text) && /^\W*\d/.test(text)) && normalizeName(text).split(' ').length <= 4)));
       own.push(...(MISSED[concept ?? ''] ?? []).flatMap(other => spotsOf(kind, other)));
       // "Taxable amount 100.00" is the subtotal if the items add up to it.
       const sum = cents([...rowAmounts.values()].reduce((all, amount) => all + amount, 0));
@@ -1273,7 +1276,9 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
       const named = concept === 'order' && !names.some(name => /\b(?:po|p o|purchase)\b/.test(normalizeName(name))) && !spotsOf('code', 'order').length ? ['order', 'job'] : accepts(concept ?? '');
       // "Fuel surcharge" is a cost of the transport if the document has no other amount for it. The model must say so.
       const isTransport = (item: (typeof labeled)[number]): boolean => concept === 'shipping' && item.label === 'fee' && TRANSPORT.test(labelText(item.place)) && !spotsOf('money', 'shipping').length;
-      const fit = labeled.filter(item => concept ? named.includes(item.label ?? '') || isTransport(item) : kind === 'date' ? names.some(name => sameWords(labelText(item.place), name)) : similarity(labelText(item.place), column.name) >= 0.6 || names.some(name => similarity(labelText(item.place), name) >= 0.6));
+      // "Paid by card 119.19": the way of payment stands behind the label of the amount.
+      const isPaidBy = (item: (typeof labeled)[number]): boolean => concept === 'paid' && item.label === 'tendered' && /^\W*(?:amount\s+)?paid\s+(?:by|with|via|in)\b/i.test(labelText(item.place));
+      const fit = labeled.filter(item => concept ? named.includes(item.label ?? '') || isTransport(item) || isPaidBy(item) : kind === 'date' ? names.some(name => sameWords(labelText(item.place), name)) : similarity(labelText(item.place), column.name) >= 0.6 || names.some(name => similarity(labelText(item.place), name) >= 0.6));
       let chosen = fit.find(item => item.label === concept) ?? fit[0];
       // "Subtotal 10.00, Tax 0.70, Visa 10.70": the labeled amounts above it add up to this value, and nothing is added after it.
       if (!chosen && concept === 'total' && kind === 'money') {
@@ -1386,7 +1391,9 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
         const named = label.has('terms') && before.length < 4 && /^(?:terms?|conditions)$/.test(before.at(-1) ?? '');
         return before.length > 0 && (named || before.every(word => label.has(word) || label.has(`${word}s`) || (label.has('terms') && PAYING.has(word)))) && (!/[\p{L}\p{N}]/u.test(text.slice(item.end)) || isNextSentence(text.slice(item.end)));
       };
-      const whole = places.find(item => complete(item, kind) || labeled(item));
+      /** "For legal services. Payment is due by April 30, 2026.": the value is a complete sentence of the text. */
+      const isSentence = ({ index, segment, start, end }: Place): boolean => { const { text } = lines[index]!.segments[segment]!; return label.has('terms') && /[.!]\s+$/.test(text.slice(0, start)) && /^\p{Lu}/u.test(value) && value.split(' ').length > 3 && (!/[\p{L}\p{N}]/u.test(text.slice(end)) || (/[.!]$/.test(value) && isNextSentence(text.slice(end)))); };
+      const whole = places.find(item => complete(item, kind) || labeled(item) || isSentence(item));
       if (!whole) return refuse('partial-text', 'The value is only a part of the printed text.');
       place = whole;
       // Below an empty box "Terms" stands the next row: "R/896" of "Our Ref", or the header of the table.
@@ -1671,7 +1678,7 @@ function checkLines(schema: TableSchema, answers: RawRecord, printedLines: Line[
       const name = squash((phrase ? phrase[1] : label![2]) || (beside && !isFilledField(beside) && !labelIn(beside, 'party') && !(alone && headsBlock(lines, index, segment)) ? beside : below) || '');
       // "Dock" in "Birch Supply, 12 Dock Street" is no label.
       const code = labelIn(name, 'code');
-      if ((name.match(/\p{L}/gu)?.length ?? 0) < 3 || datesIn(name).length || (code && (code.concept !== 'place' || code.start < 3))) continue;
+      if ((name.match(/\p{L}/gu)?.length ?? 0) < 3 || datesIn(name).length || (/^\W*\d/.test(name) && isAddress(name)) || (code && (code.concept !== 'place' || code.start < 3))) continue;
       // "Remit to: PO Box 12" and "payable to us" have no name.
       if (phrase && (/^\W*(?:\d|p\.?\s?o\.?\s+box|\p{Ll})/u.test(name) || /^\W*p\.?\s?o\.?\s+box/i.test(name) || /\b(?:address|above|below|following|accounts?|bank|us|our|lock\s?box|billing|accounting|finance|treasury|collections|department|dept|office)\b|@|www\.|https?:/i.test(name))) continue;
       // "Thank you for choosing Alder" is said by Alder Electric.
@@ -1985,7 +1992,8 @@ function checkTotals(schema: TableSchema, data: OutputRow, children: CheckedReco
       };
       options = [];
       for (const minus of discountInSubtotal === null ? [true, false] : [!discountInSubtotal]) {
-        if (!included) options.push(build(minus, true)); else options.push(build(minus, false));
+        // "GST 10% 7.81" above "Total incl. GST 85.94": the tax is in the total and not in the subtotal.
+        options.push(...included ? [build(minus, false), build(minus, true)] : [build(minus, true)]);
         if (!less) break;
       }
       options.push(...options.flatMap(({ sum, expected }) => extras.map(({ name, value }) => ({ sum: [...sum, name], expected: cents(expected + value) }))));

@@ -177,3 +177,14 @@ test('a real PDF of two pages is read by page, and a canceled run stops', async 
   const controller = new AbortController();
   await assert.rejects(extractRecords(file('quote-multi-page.pdf'), { schema: schemaOf('quote'), sendDocument: true, signal: controller.signal, provider: { name: 'slow', complete: () => new Promise(() => { controller.abort(); }) } }), { code: 'ABORTED' });
 });
+
+test('an empty page belongs to no record, also if the model says that the invoice goes on there', async () => {
+  const [first, second] = [ONE.split('\n').slice(0, -1).join('\n') + '\nPage 1 of 2', `Alder Electric\nInvoice No: A-1\nPage 2 of 2\n${ONE.split('\n').at(-1)}`];
+  for (const empty of ['', 'This page is intentionally left blank.']) {
+    const { pages } = await run(pagesOf(first, empty, second), { 1: [segment('start', 'A-1')], 2: [segment('continues', 'A-1')], 3: [segment('continues', 'A-1')] }, { 'A-1': GOOD });
+    assert.deepEqual(pages.map(({ role }) => role), ['record', 'blank', 'record'], empty);
+  }
+  // On a picture, OCR can miss the text of the page.
+  const scanned = pagesOf(first, '', second).map((page, at) => (at === 1 ? { ...page, images: [new Uint8Array(1)] } : page));
+  assert.notEqual((await run(scanned, { 1: [segment('start', 'A-1')], 2: [segment('continues', 'A-1')], 3: [segment('continues', 'A-1')] }, { 'A-1': GOOD })).pages[1].role, 'blank');
+});

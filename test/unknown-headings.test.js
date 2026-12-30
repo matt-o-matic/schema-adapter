@@ -24,13 +24,13 @@ const right = ['Alder Electric', 'Tidewater Foods'];
 
 test('a heading that no list has shows the customer, if a name and its address stand below', async () => {
   const block = heading => `Alder Electric\n12 Main Street, Dayton, OH 45402\n${known}\n${heading}\nTidewater Foods\n14 Mill Road\nDayton, OH 45402\n${table}`;
-  for (const heading of ['Account holder', 'Commissioned by', 'BILL FREIGHT TO', 'Service customer', 'ACCOUNT', 'Renter', 'Employer', 'Customer account']) assert.deepEqual(await parties(block(heading)), right, heading);
+  for (const heading of ['Account holder', 'Commissioned by', 'BILL FREIGHT TO', 'Service customer', 'ACCOUNT', 'Renter', 'Employer', 'Customer account', 'CUSTOMER 6063', 'Bill and ship to', 'Sold & shipped to']) assert.deepEqual(await parties(block(heading)), right, heading);
   // These words do not say who pays. Without an address, "Account" can stand above anything.
   for (const heading of ['Site manager', 'Delivery account', 'Weighed at', 'Account manager']) assert.deepEqual((await parties(block(heading))).slice(2), ['no-label'], heading);
-  assert.deepEqual((await parties(`Alder Electric\n${known}\nACCOUNT\nTidewater Foods\n${table}`)).slice(2), ['no-label']);
+  for (const heading of ['ACCOUNT', 'CUSTOMER 6063']) assert.deepEqual((await parties(`Alder Electric\n${known}\n${heading}\nTidewater Foods\n${table}`)).slice(2), ['no-label'], heading);
   // The name below the heading is the customer, and not the line below it.
   assert.ok((await parties(block('Account holder').replace('14 Mill Road', 'Attn Dana Wells\n14 Mill Road'), { customer: 'Dana Wells' })).length > 2);
-  for (const text of ['Account number', 'Customer service', 'Bank account', 'Ship to customer', 'Client 4410', 'Invoice']) assert.equal(isCustomerHeading(text), false, text);
+  for (const text of ['Account number', 'Customer service', 'Bank account', 'Ship to customer', 'Client 4410 Ltd', 'Invoice']) assert.equal(isCustomerHeading(text), false, text);
 });
 
 test('lines of another column can stand between a heading, a name and its address', async () => {
@@ -192,5 +192,7 @@ test('the title of an invoice for freight is no label of an amount that OCR lost
   // The items do not add up to the total, so an amount is missing.
   const open = async title => { const record = await read(`Alder Electric\n${title}\n${known}\n${table.replace('$35.00', '$40.00')}`, { total: '$40.00' }, { fromImage: true }); return record.review.map(({ path, reason }) => `${path}: ${reason}`); };
   assert.deepEqual(await open('Freight'), ['shipping: maybe-missed']);
+  // The headings of addresses are no charges.
+  assert.deepEqual((await open('Bill to | Pickup | Delivery')).filter(item => item.startsWith('shipping')), []);
   for (const title of ['FREIGHT INVOICE', 'FREIGHT INVOICE C830539', 'Delivery statement']) assert.deepEqual(await open(title), ['total: total-mismatch'], title);
 });
