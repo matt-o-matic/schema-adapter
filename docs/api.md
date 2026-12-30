@@ -105,7 +105,7 @@ With a provider, each call sends two requests with the columns in a different or
 | `constant` | `value` |
 | `skip` | |
 
-`fillDown` repeats the value above in a blank cell. It is never on unless a person sets it.
+`fillDown` repeats the value above in a blank cell. A suggested mapping can turn it on for a product name, always with the status `review`. In all other cases a person sets it.
 `sum` adds columns, such as regular and overtime hours for a target `total_hours`. A suggested sum always has the status `review`. A row with only some of the parts is set aside. If a blank means 0, set `blankAsZero`, which is also never on unless a person sets it. If all parts are blank, the result is blank.
 `validateMapping(mapping, schema, table)` returns problems as `{ path, message }[]`.
 

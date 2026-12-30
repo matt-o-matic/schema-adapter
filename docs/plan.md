@@ -283,7 +283,7 @@ Numbers keep the text of the source file until an operation parses them, so a lo
 Rules for suggestions:
 
 - If a target name has a number or a month, the source header must have the same one.
-- `readDocument` repeats the value of a merged cell on each row that the merge covers. Other blank cells stay blank unless a person turns on `fillDown`.
+- `readDocument` repeats the value of a merged cell on each row that the merge covers. Other blank cells stay blank unless `fillDown` is on. A person turns it on, or the suggestion turns it on for a product name, for review.
 - Repeated rows are never merged or dropped. Only an exact repeat of the header is skipped.
 
 ## Schema builder

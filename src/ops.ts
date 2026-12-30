@@ -26,8 +26,12 @@ export function toText(value: unknown): string {
   return String(value ?? '');
 }
 
-const MONEY = String.raw`(?:(?:US|CA|AU|NZ|HK|[CARS])?\$|[€£¥]|USD|EUR|GBP|CHF|CAD|AUD|NZD|JPY|CNY|INR|MXN|BRL|SGD|HKD|ZAR|SEK|NOK|DKK|PLN|CZK|HUF)`;
-const AMOUNTS = { '.': String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+`, ',': String.raw`(?:\d{1,3}(?:\.\d{3})+|\d{1,3}(?: \d{3})+|\d+)(?:,\d+)?|,\d+` };
+const CODES = 'USD|EUR|GBP|CHF|CAD|AUD|NZD|JPY|CNY|INR|MXN|BRL|SGD|HKD|ZAR|SEK|NOK|DKK|PLN|CZK|HUF|RON|BGN|ISK|TRY|RUB|UAH|ILS|AED|SAR|THB|PHP|IDR|MYR|KRW|TWD|VND|PKR|BDT|LKR|NPR|NGN|KES|GHS|EGP|CLP|COP|ARS|PEN|UYU|KZT|GEL';
+const MONEY = String.raw`(?:(?:US|CA|AU|NZ|HK|NT|[CARS])?\$|[€£¥₹₽₺₩₴₫₱₪₦฿₡₲₸₵₾]|Rs\.?|zł|Kč|kr\.?|руб\.?|${CODES})`;
+// "12,34,567" groups the digits as India does. Without a rupee sign it can be a list, such as the quantities 10,25,100.
+const LAKHS = /^\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?$/;
+const RUPEES = /^(?:₹|Rs\.?|INR|PKR|BDT|LKR|NPR)$/;
+const AMOUNTS = { '.': String.raw`(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:\.\d+)?|\.\d+`, ',': String.raw`(?:\d{1,3}(?:\.\d{3})+|\d{1,3}(?: \d{3})+|\d+)(?:,\d+)?|,\d+` };
 const amount = (mark: '.' | ','): RegExp => new RegExp(String.raw`^(-)?\s*(${MONEY})?\s*(-)?\s*(${AMOUNTS[mark]})\s*(${MONEY}|%)?$`);
 const PATTERNS = { '.': amount('.'), ',': amount(',') };
 
@@ -41,6 +45,7 @@ export function readNumber(printed: string, mark: '.' | ',' = '.'): NumberText |
   if (parenthesized) text = text.slice(1, -1).trim();
   const match = PATTERNS[mark].exec(text);
   if (!match || [parenthesized, match[1], match[3]].filter(Boolean).length > 1 || (match[2] && match[5])) return null;
+  if (LAKHS.test(match[4]!) && !RUPEES.test(match[2] ?? match[5] ?? '')) return null;
   const digits = mark === ',' ? match[4]!.replace(/[. ]/g, '').replace(',', '.') : match[4]!.replace(/,/g, '');
   const percent = match[5] === '%';
   return { printed: match[4]!, digits, negative: Boolean(parenthesized || match[1] || match[3]), percent, currency: match[2] ?? (percent ? null : match[5] ?? null) };

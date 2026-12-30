@@ -238,6 +238,15 @@ test('a decimal comma, a currency and a percent sign are read only as the mappin
   ]) assert.throws(() => parseNumber(value, format), { message: reason }, String(value));
 });
 
+test('numbers with the currency signs of more countries are read, and Indian digit groups need a rupee sign', () => {
+  const comma = { decimal: ',' };
+  for (const [value, format, expected] of [
+    ['₹450.00', undefined, 450], ['Rs. 1,250', undefined, 1250], ['₹1,25,000', undefined, 125000], ['12,34,567.50 INR', undefined, 1234567.5], ['₺ 99', undefined, 99],
+    ['R$ 1.234,50', comma, 1234.5], ['1\u00a0234,50 zł', comma, 1234.5], ['12,50 Kč', comma, 12.5], ['1 500 ₽', comma, 1500], ['350 THB', undefined, 350]
+  ]) assert.equal(parseNumber(value, format), expected, value);
+  for (const value of ['10,25,100', '$1,25,000', '₹1,25,00', '₹1,250,00', '12 zl', '₹450 INR']) assert.throws(() => parseNumber(value), /Not a number/, value);
+});
+
 test('the decimal mark comes from the whole column, and then from the other columns', async () => {
   const schema = schemaOf(text('code'), { name: 'price', type: 'number' }, { name: 'weight', type: 'number' });
   const comma = table(['Code', 'Price', 'Weight'], [['A', '1,666', '1.250'], ['B', '149,00', '1.500'], ['C', '12,5', '2.000']]);
