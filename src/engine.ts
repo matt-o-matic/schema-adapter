@@ -19,6 +19,14 @@ export interface SuggestOptions extends RunOptions {
 const run = <T>(task: string, input: unknown, { timeoutMs, maxMemoryMb, signal }: RunOptions): Promise<T> =>
   runTask<T>(task, input, { timeoutMs: timeoutMs ?? DEFAULT_LIMITS.timeoutMs, maxMemoryMb: maxMemoryMb ?? DEFAULT_LIMITS.maxMemoryMb, signal });
 
+/** A provider can name a column "Price" that holds quantities. The name is a guess, so a person looks at each field that reads it. */
+function doubtProposals(table: Table, fields: Mapping['fields']): void {
+  for (const field of Object.values(fields)) {
+    const names = sourcesOf(field).filter(source => table.proposedNames?.includes(source));
+    if (names.length) Object.assign(field, { status: 'review', confidence: Math.min(field.confidence ?? 0, 0.6), why: `${field.why ?? ''} The file has no name for the column ${names.map(name => JSON.stringify(name)).join(' and ')}. A provider proposed it.`.trim() });
+  }
+}
+
 /** Suggests how to fill each schema column from the table. A person reviews the result. */
 export async function suggestMapping({ schema, table, provider, share, ...options }: SuggestOptions): Promise<Mapping> {
   requireSchema(schema);
@@ -26,6 +34,7 @@ export async function suggestMapping({ schema, table, provider, share, ...option
   const sees = resolveShare(provider, share);
   const { mapping, profiles } = await run<{ mapping: Mapping; profiles: ColumnProfile[] }>('suggest', { schema, table }, options);
   const suggested = provider && sees !== 'nothing' ? await suggestByModel(schema, table, profiles, mapping, { provider, share: sees, signal: options.signal }) : mapping;
+  doubtProposals(table, suggested.fields);
   const used = new Set(Object.values(suggested.fields).flatMap(sourcesOf));
   return { ...suggested, unusedColumns: profiles.filter(profile => profile.filled && !used.has(profile.label)).map(profile => profile.label) };
 }

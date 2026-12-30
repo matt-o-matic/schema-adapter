@@ -118,7 +118,7 @@ const columnsFor = (table: Table, fields: Record<string, Operation>): string[] =
   return table.columns.filter(label => label !== table.sectionColumn || read.has(label));
 };
 
-// "Balance (2)" and "Column 3" name a position, so those files must keep their column order.
+// "Balance (2)" and "Column 3" name a position, and so does a name that a provider proposed. Those files must keep their column order.
 const positional = (label: string): boolean => / \(\d+\)$/.test(label) || /^Column \d+$/.test(label);
 
 function requireApproved(approved: ApprovedMapping, schema: TableSchema, table: Table): void {
@@ -129,7 +129,7 @@ function requireApproved(approved: ApprovedMapping, schema: TableSchema, table: 
   if (fingerprint(saved) !== digest) throw new AdapterError('MAPPING_CHANGED', 'The approved mapping was edited. Review and approve it again.');
   if (saved.schemaFingerprint !== schemaFingerprint(schema)) throw new AdapterError('SCHEMA_CHANGED', 'The schema changed after approval. Review the mapping again.');
   const current = columnsFor(table, saved.fields);
-  const ordered = saved.sourceColumns.some(positional) || current.some(positional);
+  const ordered = saved.sourceColumns.some(positional) || current.some(label => positional(label) || table.proposedNames?.includes(label));
   const key = (labels: string[]): string => JSON.stringify(ordered ? labels : [...labels].sort());
   if (key(saved.sourceColumns) !== key(current)) {
     const [was, is] = [new Set(saved.sourceColumns), new Set(current)];

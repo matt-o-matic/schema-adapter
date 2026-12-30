@@ -38,6 +38,12 @@ export interface RawTable {
   sectionEnds?: number[];
   /** A reason for each row that cannot be used. */
   problems?: (string | undefined)[];
+  /**
+   * The reader knows the role of each row, so nothing is detected. `positions` has the column of the source for each
+   * column, or -1. `named` is false if the names in the first row are not from the file, and `proposed` has the columns
+   * whose own name is not from there. `sections` has the titles over each row, for one level or two.
+   */
+  settled?: { positions: number[]; named: boolean; proposed: number[]; sections: (string | null)[][] };
 }
 
 const NUMERIC = /^[-+(]?\s*(?:\p{Sc}|EUR|USD|GBP|CHF)?\s*-?\d[\d,.\s]*\)?\s*(?:[%\p{Sc}]|EUR|USD|GBP|CHF)?$/u;
@@ -447,7 +453,7 @@ function mergedHeader(header: Line[], merges: NonNullable<RawTable['merges']>, u
  * The rows of a CSV file that end before the header does because the writer left out empty cells at the end. Such rows
  * all have the same number of cells. One short row, or rows of several lengths, can be the parts of a damaged record.
  */
-function endEarly(rows: Cell[][], expected: number): { rows: Set<number>; length: number } | null {
+export function endEarly(rows: Cell[][], expected: number): { rows: Set<number>; length: number } | null {
   const short = rows.flatMap((row, index) => row.length < expected && countFilled(row) > 2 ? [index] : []);
   const length = short.length >= 3 ? rows[short[0]!]!.length : 0;
   if (length * 2 <= expected + 1 || short.some(index => rows[index]!.length !== length)) return null;
@@ -516,9 +522,9 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
   if (early?.rows.size) notes.push(`${early.rows.size} rows have only the first ${early.length} of ${expected} cells. The missing cells are read as empty.`);
 
   const faces = raw.faces && data.map(line => raw.faces![line.rawIndex]!);
-  const summaries = markSummaries(rows, faces);
+  const summaries = raw.settled ? 0 : markSummaries(rows, faces);
   if (summaries) notes.push(`${summaries} rows look like section labels or totals and not records, so they are set aside.`);
-  const pictures = markPictures(rows, columns);
+  const pictures = raw.settled ? 0 : markPictures(rows, columns);
   if (pictures) notes.push(`${pictures === 1 ? '1 row holds' : `${pictures} rows hold`} only another picture of the product above, so ${pictures === 1 ? 'it is' : 'they are'} set aside.`);
 
   const cycle = new Set(header.at(-1)?.cells.map(text).filter(Boolean)).size;
@@ -533,32 +539,38 @@ export function normalizeTable(raw: RawTable, id: string, headerRows: HeaderRows
   const joinedByChance = header.length > 1 && !grouped && !mergedHeader(header, raw.merges ?? [], used) && !overValues(header.slice(1));
   // A column can hold its own name, such as "MI" over a state that is always MI.
   const repeated = (): boolean => labels.some((name, index) => name && data.slice(0, 1000).some(line => text(line.cells[index]) === name)) && !overValues(header.slice(-1));
-  const headerSuspect = unnamed || (!headerless && (joinedByChance || labels.some(name => isValue(name) || EMAIL.test(name)) || repeated()));
+  const headerSuspect = !raw.settled && (unnamed || (!headerless && (joinedByChance || labels.some(name => isValue(name) || EMAIL.test(name)) || repeated())));
   if (headerSuspect) notes.push(unnamed ? 'Most columns have no name. Check the header row, or set headerRows.' : 'The header row looks like data. Check it, or set headerRows.');
 
   const first = header.at(-1);
-  const sections = raw.kind === 'json' ? null : sectionTitles(rows, titles, new Set(data.map(line => line.rawIndex)), data, body, raw, faces);
+  const sections = raw.kind === 'json' || raw.settled ? null : sectionTitles(rows, titles, new Set(data.map(line => line.rawIndex)), data, body, raw, faces);
   let sectionColumn: string | undefined;
   if (sections) {
     const titled = sections.findIndex(section => section !== null);
     if (sections.some((section, index) => index > titled && !section && !rows[index]!.problem)) notes.push('A long text stands between the rows, and it is not clear if it is a title. The rows below it have no section.');
-    const shared = sharedLabel(sections);
-    sectionColumn = shared ? uniqueLabels([...columns, shared], [...used, -1]).at(-1)! : ['Section', 'Section title'].find(name => !columns.includes(name)) ?? uniqueLabels([...columns, 'Section'], [...used, -1]).at(-1)!;
-    columns.push(sectionColumn);
-    rows.forEach((row, index) => { const title = sections[index] ?? null; row.cells = [...row.cells, shared && title ? title.slice(title.indexOf(':') + 1).trim() : title]; });
-    notes.push(`The column "${sectionColumn}" was added. It repeats the section title above each row.`);
+  }
+  const proposedNames = used.flatMap((column, index) => raw.settled?.proposed.includes(column) ? [columns[index]!] : []);
+  const levels = raw.settled ? raw.settled.sections.map(titles => data.map(line => titles[line.rawIndex] ?? null)) : sections ? [sections] : [];
+  for (const [level, titles] of levels.entries()) {
+    const shared = sharedLabel(titles);
+    const name = shared ? uniqueLabels([...columns, shared], [...used, -1]).at(-1)! : (level ? ['Subsection'] : ['Section', 'Section title']).find(name => !columns.includes(name)) ?? uniqueLabels([...columns, 'Section'], [...used, -1]).at(-1)!;
+    sectionColumn ??= name;
+    columns.push(name);
+    rows.forEach((row, index) => { const title = titles[index] ?? null; row.cells = [...row.cells, shared && title ? title.slice(title.indexOf(':') + 1).trim() : title]; });
+    notes.push(`The column "${name}" was added. It repeats the ${level ? 'second ' : ''}section title above each row.`);
   }
   return {
     id,
     label: raw.heading || titles[0] || id,
     kind: raw.kind,
     sheet: raw.sheet ?? null,
-    headerRow: first ? raw.rowNumbers?.[first.rawIndex] ?? first.rawIndex + 1 : null,
+    headerRow: first && raw.settled?.named !== false ? raw.rowNumbers?.[first.rawIndex] ?? first.rawIndex + 1 : null,
     headerSuspect,
     titles,
     columns,
-    columnIndexes: [...used.map(column => column + (raw.firstColumn ?? 0)), ...(sectionColumn ? [-1] : [])],
+    columnIndexes: [...used.map(column => raw.settled?.positions[column] ?? column + (raw.firstColumn ?? 0)), ...levels.map(() => -1)],
     ...(sectionColumn ? { sectionColumn } : {}),
+    ...(proposedNames.length ? { proposedNames } : {}),
     rows,
     notes,
     review: raw.review ?? null
@@ -1273,7 +1285,7 @@ export function joinPages(tables: RawTable[]): RawTable[] {
 }
 
 /** Applies the table limits to tables that come from text. */
-export function checkTableLimits(tables: RawTable[], { maxRows, maxCells, maxColumns }: { maxRows: number; maxCells: number; maxColumns: number }): void {
+export function checkTableLimits(tables: Pick<RawTable, 'rows'>[], { maxRows, maxCells, maxColumns }: { maxRows: number; maxCells: number; maxColumns: number }): void {
   let rows = 0, cells = 0;
   for (const table of tables) {
     const width = widest(table.rows);

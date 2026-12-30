@@ -26,6 +26,8 @@ export interface Table {
   columnIndexes: number[];
   /** The name of the added column that repeats the section title above each row, if the table has sections. */
   sectionColumn?: string;
+  /** The columns that have no name in the file and got one from a provider. A person must check what they hold. */
+  proposedNames?: string[];
   rows: Row[];
   notes: string[];
   /** Set if the values need a person's review before use. */
