@@ -120,60 +120,92 @@ npx schema-adapter demo
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/accuracy-dark.svg">
-  <img src="docs/accuracy-light.svg" width="760" alt="Bar chart of the measured accuracy. Stock and store lists 96%, bills of materials 99%, cells and column names of PDF price lists 100%, receipt totals 88% and 68%, invoices found 100%. The tables below have every number.">
+  <img src="docs/accuracy-light.svg" width="760" alt="Bar chart of the measured accuracy, all bars between 95.1% and 100%. First runs on new files: stock and price lists 96.0%, bills of materials 98.9%, cells and column names of PDF price lists 100%, receipt dates 99.3%, shop names 98.6% and totals 98.2%, invoices found 100%, text invoices without a review 98.6%, scans 97.8%. The tables below have every number.">
 </picture>
 
-Each number is the first run on files that were not used to adjust the library. Some of the errors are fixed since then. The chart does not include those fixes.
-Real documents are more varied than any test. Test with your own files before you rely on a rate.
+The chart has two kinds of numbers:
+
+- **First run on new files.** Nobody used these files to adjust the library before the run. This is the better guess for your own files. The runs used different commits of December 2026, and a later commit can change a number a little.
+- **First published test, after repairs.** The first published version was measured on these files. Their errors were then used to repair the library, so these numbers show the repairs and are no test on new files.
+
+Real documents are more varied than any test. Test with your own files before you rely on a rate. [Harder tests](#harder-tests) got lower rates.
+All runs with a model used `gpt-6-luna` with high reasoning.
 
 ### Tables
 
 "Right" means that the cell has the right value in the right column. A cell that is wrong but marked for review, or that stands in a row that was set aside, counts as not right. Columns where more than one answer can be right were not scored.
-About half of the cells are blank in the right answer, and a blank that stays blank counts as right. So the table also gives the rate for the cells that hold a value.
-All runs used `gpt-6-luna`. Each number is the mean of two runs, and nobody corrected the mapping.
 
-| Files | What the model sees | All cells | Cells that hold a value | Wrong and not marked |
-|---|---|---|---|---|
-| Stock, store and price lists: 50 public files, 10,725 rows | Five real values for each column, and the layout of the sheet (`share: 'raw'`, `readSheets`) | 96% | 97% | 0 of 72,092 cells in both runs |
-| The same 50 files | Masked samples (the default) | 90% | 92% | 0 and 91 |
-| Bills of materials: 16 public files, 755 rows | Masked samples | 99% | 99% | 1 of 5,011 |
+| Right | First published | The same files now | First run on new files |
+|---|---|---|---|
+| Cells of stock, store and price lists | 100% (3 files) | 100% | 96.0% (50 files, 10,725 rows) |
+| Cells of bills of materials | 87% (12 files) | 96.6% | 98.9% (16 files, 755 rows) |
+| Cells of PDF price lists | 95% and 83% (35 and 21 pages) | 99.2% | 100% (30 pages of 17 lists) |
+| Column names of PDF price lists | 84% and 80% | 99.0% | 100% |
 
-- The lists are XLSX and CSV files from shops, firms, museums, public bodies and research data. Earlier versions got 73%, 94%, 85%, 91%, 87%, 83% and 93% on seven other sets of new lists, the first six of them with masked samples. After each set, the causes were fixed, and the next set was new again.
-- None of the 50 lists has one price column for each size or shop. This is the weakest layout: the one such list in the set before got 25%.
-- An earlier version got 96% on 16 other bills of materials with 603 rows. 17 of the 4,760 cells were wrong and not marked.
-
-| PDF price lists: 30 pages of 17 public lists | Cells right | Column names right |
-|---|---|---|
-| With a model (`readPages`) | 100% | 100% |
-| Without a model | 96% | 85% |
-
-In two earlier tests without a model, 95% and 83% of the cells were right, and 84% and 80% of the column names. [The plan](docs/plan.md#tables-in-pdfs-with-text) says what went wrong.
+- For PDFs, each rate is the mean over the pages. The first published numbers are without a model, and the others use one (`readPages`). Without a model, the first published pages now get 98% of the cells and 93% of the column names, and the new pages got 96% and 85%.
+- Each number for the new lists and bills is the mean of two runs, and nobody corrected the mapping.
+- About half of the cells are blank in the right answer, and a blank that stays blank counts as right. Of the cells that hold a value, 97% were right in the lists and 99% in the bills.
+- For the lists, the model saw five real values of each column and the layout of the sheet (`share: 'raw'`, `readSheets`). No wrong value was without a mark in 72,092 cells. With masked samples, which is the default, 90% of the cells were right (92% of those with a value). In one of the two masked runs, 91 cells were wrong and not marked. In the other run, none were.
+- Earlier versions got 73%, 94%, 85%, 91%, 87%, 83% and 93% on seven other sets of new lists, the first six of them with masked samples. After each set, the causes were repaired, and the next set was new again.
+- In the new bills, 1 of 5,011 cells was wrong and not marked. An earlier version got 96% on 16 other bills with 603 rows, and 17 of the 4,760 cells were wrong and not marked.
 
 ### Receipts
 
 The checks were measured alone on real receipts from two public research sets, SROIE and WildReceipt. This measurement uses the text and the answers of the sets, without a model and without OCR.
-The rules were adjusted on one half of each set. The numbers are from the other half, 1,182 receipts, which was scored only at the end.
 
-| Field | Right values that pass without a review | Wrong printed values that would pass |
-|---|---|---|
-| Date | 98% and 90% | 0 of 52 |
-| Total | 88% and 68% | 12 of 6,284 |
-| Vendor | 95% and 89% | 147 of 5,326 |
+| Right values that pass without a review | First published, SROIE and WildReceipt | The same receipts now | First run on 281 new receipts of SROIE |
+|---|---|---|---|
+| Date | 98% and 90% | 99.4% and 98.7% | 99.3% |
+| Shop name | 95% and 89% | 96.7% and 95.2% | 98.6% |
+| Total | 88% and 68% | 97.4% and 95.1% | 98.2% |
 
-The first percentage is for SROIE and the second is for WildReceipt. "Wrong printed values" are all the other amounts, dates and lines at the top of the same receipts. One of them reaches you only if the model also picks it.
+- The first published test has 1,182 receipts. They are the half of each set that was not used to make the rules. In the other half, the checks now pass 92.3% of the shop names and 94.9% of the totals of WildReceipt, and 97.7% or more of everything else.
+- WildReceipt has no receipts left that nobody used, so it has no number for new files. The present version gets 99.3% of the dates, 98.2% of the shop names and 98.6% of the totals of the 281 new receipts.
+- A wrong value reaches you only if the model picks it. To test this, every other printed value of the first published receipts was offered to the checks as if the model had picked it. They let 0 of 53 dates, 11 of 6,324 amounts and 79 of 5,323 other lines at the top of a receipt pass.
 
 ### Invoices
 
-These documents are made up. "Silent" means a wrong value that was not marked for review. Each file ran two times with `gpt-6-luna`.
+These documents are made up: invoices of vendors in the United States, in English, with four columns and with subtotal, shipping, sales tax and total. Each file has 100 pages with 2, 37 or 100 invoices, once as text and once as scans with noise. Some pages are in the wrong order or missing on purpose, and such an invoice must go to a person. So the best possible rate for "need no review" is about 98%.
 
-| Files | Invoices found, with the right pages | Records that need no review | Silent wrong money, dates, vendors or invoice numbers |
-|---|---|---|---|
-| 100-page PDFs with text (2, 37 and 100 invoices) | 139 of 139 (100%) | 136 (98%) | 0 |
-| 100-page scans (2, 37 and 100 invoices) | 139 of 139 (100%) | 116 and 117 (84%) | 0 |
+| Invoices | First published | The same files now | First run on new files: 7 unknown page designs | First run on new files: the 7 designs of the first test |
+|---|---|---|---|---|
+| Found with the right pages, text | 100% (139 invoices) | 100% | 100% (139) | 100% (139) |
+| Found with the right pages, scans | 100% (139) | 100% | 100% (139) | 100% (139) |
+| Need no review, text | 98% | 98.6% | 98.6% | 98.6% |
+| Need no review, scans | 84% | 97.5% | 97.8% | 98.6% |
 
-In the scans, one repeated copy of an invoice stayed as an extra record that is marked for review. Three payment terms were wrong and not marked in the six scan runs: a sentence such as "Payable by March 31, 2026" was taken as payment terms.
+- Each number for the present version is the mean of two runs. No money amount, date, vendor or invoice number was wrong or missing without a mark. In one of the two runs, the name of one customer on a scan had a wrong letter without a mark.
+- Another AI model made the new files. It took the first test as the measure for the difficulty. Nobody who worked on the library opened the files before the runs.
+- Invoices of other kinds, with other columns, taxes, languages and many more designs, got much lower rates. See [Harder tests](#harder-tests).
 
-A 100-page PDF with text took 33 to 65 seconds and 85,000 to 198,000 tokens. A 100-page scan took 111 to 156 seconds and 683,000 to 774,000 tokens, with up to 490 MB of memory.
+A 100-page PDF with text took 41 to 75 seconds and 90,000 to 204,000 tokens. A 100-page scan took 129 to 156 seconds and 691,000 to 819,000 tokens, with up to 620 MB of memory. This is one run of each file of the first published test on six processor cores.
+
+### Harder tests
+
+These tests are outside the first published test: the files are harder, or the test covers more steps. They set no target, and the chart does not show them. Each result is a first run on new files.
+
+| Test | Result |
+|---|---|
+| Invoices in many unknown designs: four sets with 278 invoices each, 10 to 30 form designs in a set, from several countries and in several languages. Mean of two runs. | Text: 50%, 78%, 74% and 73% needed no review. Scans: 40%, 58%, 65% and 63%. Between 96% and 100% were found with the right pages. |
+| Earlier invoices in unknown designs: 15 sets with 139 text invoices and 139 scans | Between 0% and 96% of the text invoices and between 0% and 91% of the scans needed no review. Rows of boxes were the worst design. |
+| Receipts from the picture to the result, with OCR, model and checks together: 418 pictures from the United States, Portugal and Indonesia. Mean of two runs. | Date 96.8%, total 93.8% and shop name 89.6% right without a review. In each run, 3 totals and 5 shop names were wrong and not marked. |
+| 100 receipts from Russia, from the picture to the result | Date 93%, total 98% and shop name 62%. Nothing was wrong and not marked. |
+| Lists with one price column for each size or shop | 25% of the cells on the only such list. None of the 50 new lists above has this layout. |
+
+In the tests with invoices, the application gave the century (`assume: { century: 2000 }`), because some vendors print years with two digits.
+
+What to expect from this:
+
+- **An invoice in a new design often goes to a person**, because the checks do not know its labels or its layout. That is the intended result.
+- **Some wrong values were not marked.** In each run of a set of 278 invoices, up to 7 vendor names, subtotals or balances were wrong or missing without a mark. The usual cause was a misspelled vendor on a scan.
+- After each set, its errors were used to repair the library. The four larger sets now get 91% to 98% of the text invoices and 81% to 97% of the scans right without a review. Such a repaired number says nothing about the next design.
+- The bundled OCR reads English. Letters such as "ß" and "ç" and other alphabets are often misread on scans. Most of these values go to review.
+
+### How to repeat the numbers
+
+- **Invoices:** `uv run --with pillow --with reportlab eval/many.py --final` makes the files of the first published test. `--unseen` makes the new files with unknown page designs, and `--same` the new files with the designs of the first test. Then `OPENAI_API_KEY=... node eval/many.mjs final --show` reads and scores them, and `unseen` or `same` in the place of `final` does it for the new files. A model can give another answer in each run, so a number can differ by a few invoices.
+- **Receipts:** `node eval/receipts.mjs <SROIE> <WildReceipt> held` needs no model. The head of the file names the sources of the two sets.
+- **Lists, bills, PDF price lists and the harder tests** are not in this repository, so you cannot repeat those numbers from it. Most of those files belong to other people.
 
 ## Use a model
 
@@ -238,7 +270,7 @@ These two need no key: [quick-start.mjs](examples/quick-start.mjs), and [your-ow
 - A wrong value can still pass in rare layouts. One is the total of a section, such as "Labor | Total | 45.00", if the document shows no larger amount below it. Another is a slogan or a brand at the top of a receipt, which can pass as the name of the vendor.
 - Free text, such as payment terms and descriptions, is only compared with the printed text.
 - Two documents with the same number, date and total are marked for review and not separated.
-- The checks run in your process. One document of 100 pages can take 25 seconds. See [SECURITY.md](SECURITY.md) before you accept uploads.
+- The checks run in your process. A file of 100 pages can take about three seconds. See [SECURITY.md](SECURITY.md) before you accept uploads.
 
 ## Command line
 

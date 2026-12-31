@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { GROUPS, chartFile, draw } from '../scripts/accuracy-chart.mjs';
+import { GROUPS, chartFile, draw, percent } from '../scripts/accuracy-chart.mjs';
 
 const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
 
@@ -14,5 +14,5 @@ test('the accuracy chart shows the numbers of the README', () => {
   const section = /## Measured accuracy\n([\s\S]*?)\n## /.exec(readme)[1];
   const part = heading => section.split('\n### ').find(text => text.startsWith(heading)).split('\n').filter(line => line.startsWith('|')).join('\n');
   const tables = { 'Sheets and CSV files': part('Tables'), 'PDF price lists': part('Tables'), 'Real receipts': part('Receipts'), 'Made-up invoices': part('Invoices') };
-  for (const { title, rows } of GROUPS) for (const [name, detail, value] of rows) assert.ok(tables[title].includes(`${value}%`), `${title}, ${name} ${detail}: ${value}%`);
+  for (const { title, rows } of GROUPS) for (const [name, detail, value] of rows) assert.ok(tables[title].includes(percent(value)), `${title}, ${name} ${detail}: ${percent(value)}`);
 });

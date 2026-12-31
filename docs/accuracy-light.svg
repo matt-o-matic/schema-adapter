@@ -1,72 +1,117 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="510" viewBox="0 0 760 510" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="740" viewBox="0 0 760 740" role="img" aria-labelledby="t d">
 <title id="t">Measured accuracy</title>
-<desc id="d">Sheets and CSV files: Stock and store lists, 50 files, 10,725 rows, 96%; Bills of materials, 16 files, 755 rows, 99%. PDF price lists: Cells, 30 pages of 17 lists, 100%; Column names, the same pages, 100%. Real receipts: Date, SROIE, 98%; Date, WildReceipt, 90%; Vendor, SROIE, 95%; Vendor, WildReceipt, 89%; Total, SROIE, 88%; Total, WildReceipt, 68%. Made-up invoices: Found, text and scans, 100%; Need no review, PDFs with text, 98%; Need no review, scans, 84%.</desc>
+<desc id="d">Sheets and CSV files: Stock and price lists, 50 new files, 96.0%; Stock and price lists, first test, 3 files, 100%; Bills of materials, 16 new files, 98.9%; Bills of materials, first test, 12 files, 96.6%. PDF price lists: Cells, 30 new pages, 100%; Cells, first tests, 56 pages, 99.2%; Column names, 30 new pages, 100%; Column names, first tests, 56 pages, 99.0%. Real receipts: Date, 281 new, SROIE, 99.3%; Date, first test, SROIE, 99.4%; Date, first test, WildReceipt, 98.7%; Shop name, 281 new, SROIE, 98.6%; Shop name, first test, SROIE, 96.7%; Shop name, first test, WildReceipt, 95.2%; Total, 281 new, SROIE, 98.2%; Total, first test, SROIE, 97.4%; Total, first test, WildReceipt, 95.1%. Made-up invoices: Found, 278 new, 100%; Found, first test, 278, 100%; Need no review, text, 139 new, 98.6%; Need no review, text, first test, 139, 98.6%; Need no review, scans, 139 new, 97.8%; Need no review, scans, first test, 139, 97.5%.</desc>
 <style>text{font:14px -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif;fill:#1f2328}.h1{font-size:17px;font-weight:600}.h2{font-size:15px;font-weight:600}.m{font-size:13px;fill:#59636e}.v{font-weight:600}</style>
 <rect width="100%" height="100%" fill="#ffffff"/>
-<text x="16" y="24" class="h1">First run on files that were not used to adjust the library</text>
-<text x="16" y="60"><tspan class="h2">Sheets and CSV files</tspan><tspan class="m" dx="8">cells that reach the right column, with a model</tspan></text>
-<text x="16" y="88">Stock and store lists</text>
-<text x="288" y="88" class="m" text-anchor="end">50 files, 10,725 rows</text>
-<rect x="300" y="78" width="390" height="12" fill="#eaeef2"/>
-<path d="M300 78H670.4a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
-<text x="700" y="88" class="v">96%</text>
-<text x="16" y="114">Bills of materials</text>
-<text x="288" y="114" class="m" text-anchor="end">16 files, 755 rows</text>
-<rect x="300" y="104" width="390" height="12" fill="#eaeef2"/>
-<path d="M300 104H682.1a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
-<text x="700" y="114" class="v">99%</text>
-<text x="16" y="150"><tspan class="h2">PDF price lists</tspan><tspan class="m" dx="8">read right, with a model</tspan></text>
-<text x="16" y="178">Cells</text>
-<text x="288" y="178" class="m" text-anchor="end">30 pages of 17 lists</text>
+<text x="16" y="24" class="h1">Measured accuracy</text>
+<rect x="16" y="38" width="12" height="12" rx="3" fill="#257de0"/>
+<text x="34" y="48" class="m">First run on new files</text>
+<rect x="190" y="38" width="12" height="12" rx="3" fill="#8c959f"/>
+<text x="208" y="48" class="m">Files of the first published test, after repairs that used them</text>
+<text x="16" y="84"><tspan class="h2">Sheets and CSV files</tspan><tspan class="m" dx="8">cells with the right value in the right column, with a model</tspan></text>
+<text x="16" y="112">Stock and price lists</text>
+<text x="288" y="112" class="m" text-anchor="end">50 new files</text>
+<rect x="300" y="102" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 102H670.4a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
+<text x="700" y="112" class="v">96.0%</text>
+<text x="288" y="132" class="m" text-anchor="end">first test, 3 files</text>
+<rect x="300" y="122" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 122H686a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#8c959f"/>
+<text x="700" y="132" class="v">100%</text>
+<text x="16" y="158">Bills of materials</text>
+<text x="288" y="158" class="m" text-anchor="end">16 new files</text>
+<rect x="300" y="148" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 148H681.71a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
+<text x="700" y="158" class="v">98.9%</text>
+<text x="288" y="178" class="m" text-anchor="end">first test, 12 files</text>
 <rect x="300" y="168" width="390" height="12" fill="#eaeef2"/>
-<path d="M300 168H686a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
-<text x="700" y="178" class="v">100%</text>
-<text x="16" y="204">Column names</text>
-<text x="288" y="204" class="m" text-anchor="end">the same pages</text>
-<rect x="300" y="194" width="390" height="12" fill="#eaeef2"/>
-<path d="M300 194H686a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
-<text x="700" y="204" class="v">100%</text>
-<text x="16" y="240"><tspan class="h2">Real receipts</tspan><tspan class="m" dx="8">right values that pass the checks without a review</tspan></text>
-<text x="16" y="268">Date</text>
-<text x="288" y="268" class="m" text-anchor="end">SROIE</text>
-<rect x="300" y="258" width="390" height="12" fill="#eaeef2"/>
-<path d="M300 258H678.2a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
-<text x="700" y="268" class="v">98%</text>
-<text x="288" y="288" class="m" text-anchor="end">WildReceipt</text>
+<path d="M300 168H672.74a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#8c959f"/>
+<text x="700" y="178" class="v">96.6%</text>
+<text x="16" y="214"><tspan class="h2">PDF price lists</tspan><tspan class="m" dx="8">read right, with a model</tspan></text>
+<text x="16" y="242">Cells</text>
+<text x="288" y="242" class="m" text-anchor="end">30 new pages</text>
+<rect x="300" y="232" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 232H686a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
+<text x="700" y="242" class="v">100%</text>
+<text x="288" y="262" class="m" text-anchor="end">first tests, 56 pages</text>
+<rect x="300" y="252" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 252H682.88a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#8c959f"/>
+<text x="700" y="262" class="v">99.2%</text>
+<text x="16" y="288">Column names</text>
+<text x="288" y="288" class="m" text-anchor="end">30 new pages</text>
 <rect x="300" y="278" width="390" height="12" fill="#eaeef2"/>
-<path d="M300 278H647a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
-<text x="700" y="288" class="v">90%</text>
-<text x="16" y="314">Vendor</text>
-<text x="288" y="314" class="m" text-anchor="end">SROIE</text>
-<rect x="300" y="304" width="390" height="12" fill="#eaeef2"/>
-<path d="M300 304H666.5a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
-<text x="700" y="314" class="v">95%</text>
-<text x="288" y="334" class="m" text-anchor="end">WildReceipt</text>
-<rect x="300" y="324" width="390" height="12" fill="#eaeef2"/>
-<path d="M300 324H643.1a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
-<text x="700" y="334" class="v">89%</text>
-<text x="16" y="360">Total</text>
-<text x="288" y="360" class="m" text-anchor="end">SROIE</text>
-<rect x="300" y="350" width="390" height="12" fill="#eaeef2"/>
-<path d="M300 350H639.2a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
-<text x="700" y="360" class="v">88%</text>
-<text x="288" y="380" class="m" text-anchor="end">WildReceipt</text>
-<rect x="300" y="370" width="390" height="12" fill="#eaeef2"/>
-<path d="M300 370H561.2a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
-<text x="700" y="380" class="v">68%</text>
-<text x="16" y="416"><tspan class="h2">Made-up invoices</tspan><tspan class="m" dx="8">139 invoices in 100-page files, with a model</tspan></text>
-<text x="16" y="444">Found</text>
-<text x="288" y="444" class="m" text-anchor="end">text and scans</text>
-<rect x="300" y="434" width="390" height="12" fill="#eaeef2"/>
-<path d="M300 434H686a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
-<text x="700" y="444" class="v">100%</text>
-<text x="16" y="470">Need no review</text>
-<text x="288" y="470" class="m" text-anchor="end">PDFs with text</text>
-<rect x="300" y="460" width="390" height="12" fill="#eaeef2"/>
-<path d="M300 460H678.2a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
-<text x="700" y="470" class="v">98%</text>
-<text x="288" y="490" class="m" text-anchor="end">scans</text>
-<rect x="300" y="480" width="390" height="12" fill="#eaeef2"/>
-<path d="M300 480H623.6a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
-<text x="700" y="490" class="v">84%</text>
+<path d="M300 278H686a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
+<text x="700" y="288" class="v">100%</text>
+<text x="288" y="308" class="m" text-anchor="end">first tests, 56 pages</text>
+<rect x="300" y="298" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 298H682.1a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#8c959f"/>
+<text x="700" y="308" class="v">99.0%</text>
+<text x="16" y="344"><tspan class="h2">Real receipts</tspan><tspan class="m" dx="8">right values that pass the checks without a review</tspan></text>
+<text x="16" y="372">Date</text>
+<text x="288" y="372" class="m" text-anchor="end">281 new, SROIE</text>
+<rect x="300" y="362" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 362H683.27a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
+<text x="700" y="372" class="v">99.3%</text>
+<text x="288" y="392" class="m" text-anchor="end">first test, SROIE</text>
+<rect x="300" y="382" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 382H683.6600000000001a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#8c959f"/>
+<text x="700" y="392" class="v">99.4%</text>
+<text x="288" y="412" class="m" text-anchor="end">first test, WildReceipt</text>
+<rect x="300" y="402" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 402H680.9300000000001a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#8c959f"/>
+<text x="700" y="412" class="v">98.7%</text>
+<text x="16" y="438">Shop name</text>
+<text x="288" y="438" class="m" text-anchor="end">281 new, SROIE</text>
+<rect x="300" y="428" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 428H680.54a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
+<text x="700" y="438" class="v">98.6%</text>
+<text x="288" y="458" class="m" text-anchor="end">first test, SROIE</text>
+<rect x="300" y="448" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 448H673.13a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#8c959f"/>
+<text x="700" y="458" class="v">96.7%</text>
+<text x="288" y="478" class="m" text-anchor="end">first test, WildReceipt</text>
+<rect x="300" y="468" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 468H667.28a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#8c959f"/>
+<text x="700" y="478" class="v">95.2%</text>
+<text x="16" y="504">Total</text>
+<text x="288" y="504" class="m" text-anchor="end">281 new, SROIE</text>
+<rect x="300" y="494" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 494H678.98a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
+<text x="700" y="504" class="v">98.2%</text>
+<text x="288" y="524" class="m" text-anchor="end">first test, SROIE</text>
+<rect x="300" y="514" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 514H675.86a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#8c959f"/>
+<text x="700" y="524" class="v">97.4%</text>
+<text x="288" y="544" class="m" text-anchor="end">first test, WildReceipt</text>
+<rect x="300" y="534" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 534H666.89a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#8c959f"/>
+<text x="700" y="544" class="v">95.1%</text>
+<text x="16" y="580"><tspan class="h2">Made-up invoices</tspan><tspan class="m" dx="8">in 100-page files, with a model</tspan></text>
+<text x="16" y="608">Found</text>
+<text x="288" y="608" class="m" text-anchor="end">278 new</text>
+<rect x="300" y="598" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 598H686a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
+<text x="700" y="608" class="v">100%</text>
+<text x="288" y="628" class="m" text-anchor="end">first test, 278</text>
+<rect x="300" y="618" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 618H686a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#8c959f"/>
+<text x="700" y="628" class="v">100%</text>
+<text x="16" y="654">Need no review, text</text>
+<text x="288" y="654" class="m" text-anchor="end">139 new</text>
+<rect x="300" y="644" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 644H680.54a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
+<text x="700" y="654" class="v">98.6%</text>
+<text x="288" y="674" class="m" text-anchor="end">first test, 139</text>
+<rect x="300" y="664" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 664H680.54a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#8c959f"/>
+<text x="700" y="674" class="v">98.6%</text>
+<text x="16" y="700">Need no review, scans</text>
+<text x="288" y="700" class="m" text-anchor="end">139 new</text>
+<rect x="300" y="690" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 690H677.4200000000001a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#257de0"/>
+<text x="700" y="700" class="v">97.8%</text>
+<text x="288" y="720" class="m" text-anchor="end">first test, 139</text>
+<rect x="300" y="710" width="390" height="12" fill="#eaeef2"/>
+<path d="M300 710H676.25a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4H300z" fill="#8c959f"/>
+<text x="700" y="720" class="v">97.5%</text>
 </svg>
