@@ -43,6 +43,7 @@
     "SECURITY.md"
   ],
   "scripts": {
+    "prepare": "npm run build",
     "build": "node scripts/clean.mjs && tsc -p tsconfig.json",
     "test": "npm run build && node --test --test-timeout=600000 \"test/*.test.js\"",
     "check": "node scripts/check-private.mjs && node scripts/check-licenses.mjs && npm test && npm run check:package",

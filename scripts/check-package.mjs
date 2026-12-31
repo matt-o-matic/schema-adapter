@@ -1,15 +1,17 @@
 // Packs the library, installs it in an empty project, and does what the README says.
+// Then installs the last commit from git, because the README tells people to install from GitHub.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const { name } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 const folder = mkdtempSync(path.join(tmpdir(), 'package-check-'));
 const npm = (cwd, ...args) => execFileSync(process.execPath, [process.env.npm_execpath, ...args], { cwd, encoding: 'utf8' });
-const node = (...args) => execFileSync(process.execPath, args, { cwd: folder, encoding: 'utf8' });
+const node = (...args) => nodeIn(folder, ...args);
+const nodeIn = (cwd, ...args) => execFileSync(process.execPath, args, { cwd, encoding: 'utf8' });
 const need = (ok, message) => { if (!ok) throw new Error(message); };
 try {
   if (!process.env.npm_execpath) throw new Error('Run this with npm run check:package.');
@@ -29,5 +31,10 @@ try {
   need(JSON.parse(node(path.join(installed, bin), 'tables', 'march.csv'))[0].rows === 3, 'The command line does not work.');
   writeFileSync(path.join(folder, 'types.ts'), `import { readDocument, type Table } from '${name}';\nimport { openai } from '${name}/openai';\nexport const provider = openai({ apiKey: 'x' });\nexport const tables: Table[] = (await readDocument('march.csv')).tables;\n`);
   node(path.join('node_modules', 'typescript', 'bin', 'tsc'), '--noEmit', '--strict', '--module', 'nodenext', '--target', 'es2023', '--types', 'node', 'types.ts');
-  console.log(`${packed.filename}: ${files.length} files, ${Math.round(packed.size / 1024)} KB. The quick start, the command line and the types work in an empty project.`);
+  const git = path.join(folder, 'from-git');
+  mkdirSync(git);
+  writeFileSync(path.join(git, 'package.json'), '{"name":"stranger","private":true,"type":"module"}');
+  npm(git, 'install', '--no-audit', '--no-fund', `git+${pathToFileURL(root).href.replace(/\/$/, '')}`);
+  need(/ready: false/.test(nodeIn(git, path.join(installed, 'examples', 'quick-start.mjs'))), 'The quick start does not run after an installation from git.');
+  console.log(`${packed.filename}: ${files.length} files, ${Math.round(packed.size / 1024)} KB. The quick start, the command line and the types work in an empty project, and an installation from git works.`);
 } finally { rmSync(folder, { recursive: true, force: true, maxRetries: 5 }); }

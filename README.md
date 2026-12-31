@@ -13,9 +13,14 @@ A row that does not convert safely is set aside with a reason. It is never guess
 
 ## Install
 
+The package is not on npm yet. Install it from GitHub:
+
 ```sh
-npm install @matt-o-matic/schema-adapter
+npm install github:matt-o-matic/schema-adapter
 ```
+
+npm builds the package during the installation. To stay on one version, add a commit, such as `github:matt-o-matic/schema-adapter#<commit>`.
+pnpm asks you to allow the build first, and its message says how.
 
 To read text in scans on your own computer, also install the optional OCR packages (English):
 
