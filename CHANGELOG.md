@@ -38,7 +38,7 @@ The first version.
 - Adds number columns for a target such as `total_hours`, always with a review.
 - Moves original cells for applications that have their own parser.
 - Reads receipts, quotes and invoices, with many records in one file.
-- Returns the tokens of every provider call for each model: input, cached input, cache writes, output and reasoning. `readDocument`, `proposeSchema`, `suggestMapping` and `extractRecords` return `usage` and take `onUsage`. Calls that fail count too. `sumUsage` adds results. The command line prints the numbers. `usage` of `extractRecords` now has a list, `models`, so add two of them with `sumUsage`.
+- Returns the tokens of every provider call for each model: input, cached input, cache writes, output and reasoning. `readDocument`, `proposeSchema`, `suggestMapping` and `extractRecords` return `usage` and take `onUsage`. Calls that fail count too. `sumUsage` adds results. The command line prints the numbers, and the review page shows them. `usage` of `extractRecords` now has a list, `models`, so add two of them with `sumUsage`.
 - Checks the total of a receipt with the amounts around it: tax, tip, rounding, cash and change. The sums can also prove a total with a damaged label.
 - Reads the picture of a receipt up to three times. A value on which the readings differ goes to review.
 - Reads invoices from scans: cleans a page with a shadow, streaks, dark bands, punch holes or dot leaders before OCR, and reads each block alone again if OCR was not sure of a word in it. Labels, column names, page numbers and amounts that OCR damaged are read by their form and place, and the sums or a second look must prove them.

@@ -304,7 +304,7 @@ export async function main(args: string[]): Promise<number> {
     if (command === 'demo') {
       const port = Number(values.port ?? 4310);
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw usage('Write --port as a number from 0 to 65535.');
-      const provider = providerFrom(values);
+      const provider = providerFrom(values, meter);
       const { url, closed } = await startDemo({ port, provider, signal: stop.signal });
       say(`The review page is at ${url}\nPress Ctrl+C to stop.${provider ? '' : '\nNo model is configured. Add --ai openai to read images and invoices.'}`);
       await closed;

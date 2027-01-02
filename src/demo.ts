@@ -11,6 +11,7 @@ import { acceptProposal, proposeSchema } from './propose.js';
 import { readDocument } from './read.js';
 import { tableNames } from './table-names.js';
 import type { ModelProvider, Table } from './types.js';
+import { Meter } from './usage.js';
 
 const FILES: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/styles.css': ['styles.css', 'text/css']
@@ -31,7 +32,9 @@ async function bodyOf(request: IncomingMessage, limit: number): Promise<Buffer> 
   return Buffer.concat(chunks);
 }
 
-export async function startDemo({ port = 4310, provider, signal }: { port?: number; provider?: ModelProvider; signal?: AbortSignal } = {}): Promise<{ url: string; closed: Promise<void> }> {
+export async function startDemo({ port = 4310, provider: given, signal }: { port?: number; provider?: ModelProvider; signal?: AbortSignal } = {}): Promise<{ url: string; closed: Promise<void> }> {
+  // The page shows all calls since its start, also those of a request that failed.
+  const meter = new Meter(), provider = given && meter.wrap(given);
   let file: { bytes: Uint8Array; fileName: string } | null = null;
   let tables: Table[] = [];
   // A second tab opens its own file, so each request says which file it means.
@@ -61,7 +64,7 @@ export async function startDemo({ port = 4310, provider, signal }: { port?: numb
 
   async function answer(request: IncomingMessage, url: URL, stop: AbortSignal): Promise<unknown> {
     const name = url.pathname.slice('/api/'.length);
-    if (name === 'state') return { model: provider?.name ?? null, progress };
+    if (name === 'state') return { model: provider?.name ?? null, progress, usage: meter.total };
     const query = url.searchParams;
     const fileName = query.get('name') ?? '';
     const consent = provider && query.get('send') === 'true' ? { readImages: { provider, sendDocument: true } } : {};

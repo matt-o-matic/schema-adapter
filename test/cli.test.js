@@ -70,6 +70,26 @@ const post = (url, path_, body, headers = {}) => new Promise((resolve, reject) =
   call.end(body);
 });
 
+test('the review page tells the tokens of all calls, also of a request that failed', async t => {
+  const stop = new AbortController();
+  const tokens = { inputTokens: 100, cachedInputTokens: 60, outputTokens: 20, reasoningTokens: 15 };
+  let fails = false;
+  const provider = { name: 'fake', async complete() { if (fails) throw Object.assign(new Error('cut'), { usage: tokens }); return { output: { fields: [] }, usage: tokens, model: 'exact-model' }; } };
+  const { url, closed } = await startDemo({ port: 0, provider, signal: stop.signal });
+  t.after(async () => { stop.abort(); await closed; });
+  const state = async () => (await post(url, '/api/state', '{}')).body;
+  assert.deepEqual([(await state()).model, (await state()).usage.calls], ['fake', 0]);
+  const schema = JSON.parse(await readFile(sample('schemas/orders.json'), 'utf8'));
+  const { body: { opened, tables } } = await post(url, '/api/open?name=orders.csv', await readFile(sample('orders.csv')));
+  const suggest = () => post(url, '/api/suggest', JSON.stringify({ opened, schema, table: tables[0].id }));
+  assert.equal((await suggest()).status, 200);
+  fails = true;
+  assert.equal((await suggest()).body.code, 'PROVIDER_FAILED');
+  const { usage } = await state();
+  assert.deepEqual([usage.calls, usage.inputTokens, usage.cachedInputTokens, usage.reasoningTokens], [4, 400, 240, 60]);
+  assert.deepEqual(usage.models.map(({ model, calls }) => [model, calls]), [['exact-model', 2], ['fake', 2]]);
+});
+
 test('the review page converts a file and refuses other sites', async t => {
   const stop = new AbortController();
   const { url, closed } = await startDemo({ port: 0, signal: stop.signal });

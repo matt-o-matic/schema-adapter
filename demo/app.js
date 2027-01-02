@@ -2,6 +2,7 @@
 const screen = document.getElementById('screen');
 const message = document.getElementById('message');
 const busy = document.getElementById('busy');
+const usageBox = document.getElementById('usage');
 const STEPS = ['Schema source', 'Schema', 'File', 'Mapping', 'Result'];
 const TYPES = ['string', 'integer', 'number', 'boolean', 'date', 'datetime', 'enum'];
 const app = { model: null, proposal: null, schemas: [], schema: null, table: null, file: null };
@@ -43,11 +44,13 @@ async function run(text, work) {
   const locked = [...screen.querySelectorAll('button, input, select')].filter(node => !node.disabled);
   locked.forEach(node => { node.disabled = true; });
   const timer = setInterval(async () => {
-    const { progress } = await call('state').catch(() => ({}));
+    const { progress, usage } = await call('state').catch(() => ({}));
+    showUsage(usage);
     if (progress) busy.textContent = `${TASKS[progress.stage]}: ${progress.done} of ${progress.total}`;
   }, 1000);
   try { await work(); } catch (error) { message.textContent = error.message; message.hidden = false; } finally {
     clearInterval(timer);
+    await call('state').then(({ usage }) => showUsage(usage), () => {});
     busy.hidden = true;
     locked.forEach(node => { node.disabled = false; });
   }
@@ -58,6 +61,18 @@ const select = (values, current, onchange, label) => el('select', { onchange: ev
 const grid = (heads, rows, label) => el('div', { class: 'scroll', tabIndex: 0, role: 'region', 'aria-label': label }, el('table', {}, el('thead', {}, el('tr', {}, heads.map(head => el('th', { scope: 'col' }, head)))), el('tbody', {}, rows)));
 const cell = value => value === null || value === undefined ? el('td', { class: 'quiet' }, 'blank') : el('td', {}, String(value));
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+const USAGE = [['calls', 'Calls'], ['inputTokens', 'Input'], ['cachedInputTokens', 'Input from the cache'], ['cacheWriteTokens', 'Input written to the cache'], ['outputTokens', 'Output'], ['reasoningTokens', 'Output for reasoning']];
+/** The tokens since the page was started in the terminal. The line itself stays, so it keeps the focus of the keyboard. */
+function showUsage(usage) {
+  if (!usage?.calls) return;
+  const number = value => value.toLocaleString('en-US');
+  const heads = usage.unreported ? [...USAGE, ['unreported', 'Calls without numbers']] : USAGE;
+  usageBox.hidden = false;
+  const [line, details] = usageBox.children;
+  line.textContent = `Tokens used: ${number(usage.inputTokens)} input, ${number(usage.outputTokens)} output, in ${plural(usage.calls, 'model call')}`;
+  details.replaceChildren(grid(['Model', ...heads.map(([, name]) => name)], usage.models.map(item => el('tr', {}, el('td', {}, item.model), heads.map(([key]) => el('td', {}, number(item[key]))))), 'Tokens for each model'));
+}
 
 function save(name, value) {
   const link = el('a', { href: URL.createObjectURL(new Blob([`${JSON.stringify(value, null, 2)}\n`], { type: 'application/json' })), download: name });
@@ -253,4 +268,4 @@ function recordsScreen(result) {
     el('div', { class: 'actions' }, el('button', { class: 'main', onclick: () => save('records.json', result) }, 'Download records'), el('button', { onclick: fileScreen }, 'Read another file')));
 }
 
-call('state').then(({ model }) => { app.model = model; sourceScreen(); }, error => { message.textContent = error.message; message.hidden = false; });
+call('state').then(({ model, usage }) => { app.model = model; showUsage(usage); sourceScreen(); }, error => { message.textContent = error.message; message.hidden = false; });
