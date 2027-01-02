@@ -2,7 +2,7 @@
 // them. A page joins a record only with evidence, and every doubt is marked for review.
 import { AdapterError } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
-import type { ModelProvider, ModelResponse } from '../types.js';
+import type { ModelProvider } from '../types.js';
 import { isInvoiceTitle, amountsIn, codeSpots, CURRENCIES, hasWords, isMisreadPage, isSummary, labelIn, onSlip, pageOf, remembering, spots, datesIn, withoutCurrency, type Spot } from './labels.js';
 import { distance, fitsSeries, hasDoubleSlash, hasExtraLetter, hasExtraSigns, hasOtherDigit, isMisreadDigit, isMisreadOnce, looksSame, shape } from './lookalike.js';
 import { DOCUMENT_TITLE } from './parties.js';
@@ -264,10 +264,10 @@ function repeatsOnLine(lines: Line[]): boolean {
   return [...seen.values()].some(found => found.size > 1);
 }
 
-export interface SplitOptions { provider: ModelProvider; concurrency: number; signal?: AbortSignal; onDone: (pages: number) => void; onUsage: (usage: ModelResponse['usage']) => void }
+export interface SplitOptions { provider: ModelProvider; concurrency: number; signal?: AbortSignal; onDone: (pages: number) => void }
 export interface SplitResult { records: FoundRecord[]; pages: PageUse[]; failed: FailedPart[]; errors: unknown[] }
 
-export async function splitPages(pages: Page[], { provider, concurrency, signal, onDone, onUsage }: SplitOptions): Promise<SplitResult> {
+export async function splitPages(pages: Page[], { provider, concurrency, signal, onDone }: SplitOptions): Promise<SplitResult> {
   // A window has 8 text pages or 5 images, and the page before it for context.
   const windows: Page[][] = [];
   let weight = Infinity;
@@ -290,11 +290,10 @@ export async function splitPages(pages: Page[], { provider, concurrency, signal,
       images.push(...page.images);
       return `${title}\n(The page is Image ${first}${page.images.length > 1 ? ` to Image ${images.length}` : ''}.)`;
     });
-    const { output, usage } = await ask<Answer>(provider, {
+    const { output } = await ask<Answer>(provider, {
       task: 'split', instructions: INSTRUCTIONS, input: `Return pages ${window.map(page => page.page).join(', ')}.\n\n${parts.join('\n\n')}`,
       ...(images.length ? { images: images.map(data => ({ mediaType: 'image/png' as const, data })) } : {}), responseSchema: RESPONSE, signal
     });
-    onUsage(usage);
     return window.flatMap(page => { const found = output.pages.filter(item => item.page === page.page); return found.length === 1 && found[0]!.segments.length ? found : []; });
   };
   await pool(windows, concurrency, async (window, position) => {

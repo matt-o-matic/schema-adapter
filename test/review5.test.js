@@ -129,9 +129,9 @@ test('R11 and R12: a rerun loses nothing and adds nothing twice', async () => {
     const { records, failed, loose, usage } = await readInvoices(file, provider);
     return [records.map(record => record.pages), failed.map(part => part.pages), loose.map(page => page.page), usage.calls - looks];
   };
-  assert.deepEqual(await run(onePage, 'B-2', [true]), [[[1]], [[1]], [], 2]);
+  assert.deepEqual(await run(onePage, 'B-2', [true]), [[[1]], [[1]], [], 3]);
   // Page 2 starts with INV-0031.
-  assert.deepEqual(await run(threePages, 'INV-0031', [true]), [[[1], [3], [2]], [], [], 5]);
-  assert.deepEqual(await run(threePages, 'INV-0031', [true, true]), [[[1], [3]], [[2]], [], 3]);
-  assert.deepEqual(await run(threePages, 'INV-0031', [true], 'other'), [[[1], [3]], [[2]], [2], 4]);
+  assert.deepEqual(await run(threePages, 'INV-0031', [true]), [[[1], [3], [2]], [], [], 6]);
+  assert.deepEqual(await run(threePages, 'INV-0031', [true, true]), [[[1], [3]], [[2]], [], 6]);
+  assert.deepEqual(await run(threePages, 'INV-0031', [true], 'other'), [[[1], [3]], [[2]], [2], 5]);
 });

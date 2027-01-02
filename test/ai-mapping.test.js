@@ -121,8 +121,8 @@ test('the OpenAI provider sends one strict request that is not stored', async ()
   const calls = [];
   const answer = (status, body) => openai({ apiKey: 'sk-test', fetch: async (url, options) => { calls.push([url, options]); return new Response(JSON.stringify(body), { status }); } });
   const request = { task: 'read-table', instructions: 'do', input: 'text', images: [{ mediaType: 'image/png', data: new Uint8Array([1, 2, 3]) }], responseSchema: { type: 'object' } };
-  const done = { status: 'completed', output: [{ content: [{ type: 'output_text', text: '{"a":1}' }] }], usage: { input_tokens: 5, output_tokens: 6 } };
-  assert.deepEqual(await answer(200, done).complete(request), { output: { a: 1 }, usage: { inputTokens: 5, outputTokens: 6 } });
+  const done = { status: 'completed', output: [{ content: [{ type: 'output_text', text: '{"a":1}' }] }], model: 'gpt-6-luna-dated', usage: { input_tokens: 50, input_tokens_details: { cached_tokens: 20, cache_write_tokens: 10 }, output_tokens: 6, output_tokens_details: { reasoning_tokens: 4 } } };
+  assert.deepEqual(await answer(200, done).complete(request), { output: { a: 1 }, usage: { inputTokens: 50, cachedInputTokens: 20, cacheWriteTokens: 10, outputTokens: 6, reasoningTokens: 4 }, model: 'gpt-6-luna-dated' });
   const [url, { headers, body }] = calls[0];
   assert.equal(url, 'https://api.openai.com/v1/responses');
   assert.equal(headers.authorization, 'Bearer sk-test');

@@ -174,13 +174,55 @@ export interface ModelRequest {
   signal?: AbortSignal;
 }
 
+/** The tokens of one call. */
+export interface TokenUsage {
+  /** All input tokens. The cached and the written ones are a part of this number. */
+  inputTokens: number;
+  /** Input tokens that came from the cache of the service. */
+  cachedInputTokens?: number;
+  /** Input tokens that the service wrote to its cache. */
+  cacheWriteTokens?: number;
+  /** All output tokens. The reasoning tokens are a part of this number. */
+  outputTokens: number;
+  reasoningTokens?: number;
+}
+
+export interface UsageTotals extends Required<TokenUsage> {
+  /** Every call that ended, also one that failed. */
+  calls: number;
+  /** Calls without a number of tokens, such as a request that failed. If this is not 0, the real number of tokens can be higher. */
+  unreported: number;
+}
+
+/** The provider calls of one function. Every number is 0 if it made no call. */
+export interface Usage extends UsageTotals {
+  /** The same numbers for each model. */
+  models: (UsageTotals & { model: string })[];
+}
+
+/** One provider call, for `onUsage`. */
+export interface CallUsage {
+  task: ModelRequest['task'];
+  /** The name of the provider. */
+  provider: string;
+  /** The model that the service reported, or else the name of the provider. */
+  model: string;
+  /** Null if the provider gave no number of tokens. */
+  tokens: TokenUsage | null;
+}
+
 export interface ModelResponse {
   /** The parsed JSON. The package validates it. */
   output: unknown;
-  usage?: { inputTokens: number; outputTokens: number };
+  usage?: TokenUsage;
+  /** The model that answered, if it is not the name of the provider. */
+  model?: string;
 }
 
-/** The only way this package reaches a model. Wrap it to log, limit or block requests. */
+/**
+ * The only way this package reaches a model. Wrap it to log, limit or block requests.
+ * If a call fails after the model did its work, put `usage` and `model` on the error, so that its tokens count.
+ */
 export interface ModelProvider {
   name: string;
   complete(request: ModelRequest): Promise<ModelResponse>;

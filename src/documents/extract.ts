@@ -7,7 +7,8 @@ import { normalizeName, similarity } from '../names.js';
 import { ask, listOf, object } from '../provider.js';
 import { loadFile, type FileInput } from '../read.js';
 import { requireSchema } from '../schema.js';
-import type { JsonSchema, Limits, ModelProvider, ModelResponse, OutputRow, SchemaColumn, TableSchema } from '../types.js';
+import type { JsonSchema, Limits, ModelProvider, OutputRow, SchemaColumn, TableSchema, Usage } from '../types.js';
+import { Meter, type OnUsage } from '../usage.js';
 import { confirmValues } from './confirm.js';
 import { compareReadings } from './agreement.js';
 import { amountsIn, conceptOf, readAmounts } from './labels.js';
@@ -37,6 +38,8 @@ export interface ExtractOptions {
   pages?: number[];
   limits?: Partial<Limits>;
   onProgress?: (progress: ExtractProgress) => void;
+  /** Gets the tokens of each provider call when it ends, also if this function throws later. It must not throw. */
+  onUsage?: OnUsage;
   signal?: AbortSignal;
 }
 
@@ -64,7 +67,8 @@ export interface ExtractResult {
   failed: FailedPart[];
   /** True if every page is used and every record is ready. */
   ready: boolean;
-  usage: { calls: number; inputTokens: number; outputTokens: number };
+  /** The tokens of every provider call, also of the calls that failed. */
+  usage: Usage;
   warnings: string[];
 }
 
@@ -250,7 +254,7 @@ function sameNumbers(schema: TableSchema, records: FoundRecord[], found: (Readin
 }
 
 /** Reads receipts, quotes and invoices. One file can hold many. */
-export async function extractRecords(input: FileInput, { schema, provider, sendDocument, assume = {}, concurrency = 4, pages: wanted, limits: overrides, onProgress, signal }: ExtractOptions): Promise<ExtractResult> {
+export async function extractRecords(input: FileInput, { schema, provider, sendDocument, assume = {}, concurrency = 4, pages: wanted, limits: overrides, onProgress, onUsage, signal }: ExtractOptions): Promise<ExtractResult> {
   requireSchema(schema);
   requireConsent(provider, sendDocument);
   if (!Number.isInteger(concurrency) || concurrency < 1) throw new AdapterError('INVALID_INPUT', 'concurrency must be a positive whole number.');
@@ -263,18 +267,17 @@ export async function extractRecords(input: FileInput, { schema, provider, sendD
   const file = await loadFile(input, limits);
   const { pages, warnings } = await readPages(file, limits, { pages: wanted && [...new Set(wanted)].sort((a, b) => a - b), signal, onPage: (done, total) => onProgress?.({ stage: 'read', done, total }) });
   if (!pages.some(page => page.lines.length || page.images)) throw new AdapterError('NO_READABLE_TEXT', `${file.fileName} has no text and no image that can be read.`);
-  return { fileName: file.fileName, ...await extractPages(pages, { schema, provider, assume, concurrency, onProgress, signal }), warnings };
+  return { fileName: file.fileName, ...await extractPages(pages, { schema, provider, assume, concurrency, onProgress, onUsage, signal }), warnings };
 }
 
-type PageOptions = Pick<ExtractOptions, 'schema' | 'provider' | 'onProgress' | 'signal'> & { assume: Assume; concurrency: number };
+type PageOptions = Pick<ExtractOptions, 'schema' | 'provider' | 'onProgress' | 'onUsage' | 'signal'> & { assume: Assume; concurrency: number };
 
 /** The part after reading: split, extract and check. */
-export async function extractPages(pages: Page[], { schema, provider, assume, concurrency, onProgress, signal }: PageOptions): Promise<Omit<ExtractResult, 'fileName' | 'warnings'>> {
-  const usage = { calls: 0, inputTokens: 0, outputTokens: 0 };
-  const count = (part: ModelResponse['usage']): void => { usage.calls += 1; usage.inputTokens += part?.inputTokens ?? 0; usage.outputTokens += part?.outputTokens ?? 0; };
+export async function extractPages(pages: Page[], { schema, provider: given, assume, concurrency, onProgress, onUsage, signal }: PageOptions): Promise<Omit<ExtractResult, 'fileName' | 'warnings'>> {
+  const meter = new Meter(onUsage), provider = meter.wrap(given);
 
   let done = 0;
-  const split = await splitPages(pages, { provider, concurrency, signal, onUsage: count, onDone: number => { done += number; onProgress?.({ stage: 'split', done, total: pages.length }); } });
+  const split = await splitPages(pages, { provider, concurrency, signal, onDone: number => { done += number; onProgress?.({ stage: 'split', done, total: pages.length }); } });
   if (split.failed.length && !split.records.length) throw split.errors[0];
 
   const byNumber = new Map(pages.map(page => [page.page, page]));
@@ -291,8 +294,7 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
     const { request, fields, children } = extractRequest(schema, part);
     try {
       const images = request.images && await Promise.all(request.images.map(async image => ({ ...image, data: await enlarged(image.data) })));
-      const { output, usage: used } = await ask<RawAnswer>(provider, { ...request, ...(images ? { images } : {}), signal });
-      count(used);
+      const { output } = await ask<RawAnswer>(provider, { ...request, ...(images ? { images } : {}), signal });
       const answer: RawRecord = { fields: Object.create(null), children: Object.create(null) };
       readAnswer(output, part, fields, children, answer);
       return answer.children;
@@ -311,8 +313,7 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
     try {
       const { request, fields, children } = extractRequest(schema, part);
       const images = request.images && await Promise.all(request.images.map(async image => ({ ...image, data: await enlarged(image.data) })));
-      const { output, usage: used } = await ask<RawAnswer>(provider, { ...request, ...(images ? { images } : {}), signal });
-      count(used);
+      const { output } = await ask<RawAnswer>(provider, { ...request, ...(images ? { images } : {}), signal });
       answers[index]![position] = () => readAnswer(output, part, fields, children, raw);
       if (broken.has(index) || Object.keys(answers[index]!).length < parts[index]!.length) return;
       for (const add of answers[index]!) add();
@@ -355,9 +356,9 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
   // A photo of a receipt needs more than one reading of the model. An invoice for a customer gets a closer look at single values.
   // The second page of a document whose first page is missing is no receipt, and another reading cannot complete it.
   const receipts = found.map((item, index) => item && (isInvoice(schema, item) || (split.records[index]!.segments[0]?.position?.n ?? 1) > 1) ? null : item);
-  const { settled, absorbed } = await compareReadings(schema, receipts, byNumber, assume, { provider, concurrency, signal, onUsage: count });
+  const { settled, absorbed } = await compareReadings(schema, receipts, byNumber, assume, { provider, concurrency, signal });
   for (const index of absorbed) found[index] = null;
-  await confirmValues(schema, found.map(item => item && settled.has(item) ? null : item), byNumber, assume, { provider, concurrency, signal, onUsage: count });
+  await confirmValues(schema, found.map(item => item && settled.has(item) ? null : item), byNumber, assume, { provider, concurrency, signal });
   // Other documents of the same vendor can show the order of the day and the month.
   if (!assume.dateOrder) dateOrders(schema, found, assume.century).forEach((dateOrder, index) => { if (dateOrder) found[index]!.checked = found[index]!.check({ ...assume, dateOrder }, found[index]!.lines, found[index]!.raw, found[index]!.number); });
   useCorrectedNumbers(split.records, found);
@@ -380,7 +381,7 @@ export async function extractPages(pages: Page[], { schema, provider, assume, co
     return use.role === 'record' && kept.length < use.records.length ? { ...use, role: 'failed' as const, records: kept } : { ...use, records: kept };
   });
   return {
-    records, pages: uses, failed, usage,
+    records, pages: uses, failed, usage: meter.total,
     ready: records.length > 0 && records.every(record => record.ready) && !failed.length && uses.every(use => use.role !== 'unassigned' && use.role !== 'failed')
   };
 }

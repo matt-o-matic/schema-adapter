@@ -2,6 +2,7 @@ export { AdapterError, ERROR_CODES, type ErrorCode, type Problem } from './error
 export { DEFAULT_LIMITS } from './limits.js';
 export { validateSchema, COLUMN_TYPES } from './schema.js';
 export { readDocument, type DocumentResult, type FileInput, type ReadOptions } from './read.js';
+export { sumUsage, type OnUsage } from './usage.js';
 export { suggestMapping, rankTables, type SuggestOptions } from './engine.js';
 export { validateMapping, approveMapping, previewMapping, applyMapping, moveColumns, type MovedTable, type RunOptions } from './mapping.js';
 export type { MovedRecord } from './run.js';

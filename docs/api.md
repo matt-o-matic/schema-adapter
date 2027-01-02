@@ -44,14 +44,14 @@ A file is a path, or `{ bytes, fileName, contentType? }` with `bytes` as a `Uint
 |---|---|
 | `name` | The table name if the source has none |
 | `provider`, `share` | Lets a model improve names, types and descriptions. See [Providers](#providers). |
-| `readImages`, `readPages`, `readSheets`, `headerRows`, `limits`, `signal` | As in `readDocument` |
+| `readImages`, `readPages`, `readSheets`, `headerRows`, `limits`, `onUsage`, `signal` | As in `readDocument` |
 
 The result is plain JSON, so you can store it and show it to a person:
 
 - `tables`: schemas with `evidence` and `confidence` (0 to 1) for each column. A lines table can be a child of its parent.
 - `questions`: `{ id, table, column?, text }[]`. A person settles each one and removes it.
 - `leftOut`: columns that are not in the proposal, with the reason, such as a column that the database generates.
-- `source`, `engine`, `warnings`.
+- `source`, `engine`, `warnings`, and `usage`, the calls and [tokens](#tokens-and-models).
 
 ### `acceptProposal(proposal, { acceptOpenQuestions? })`
 
@@ -68,9 +68,10 @@ Returns the schemas without the evidence. It throws `OPEN_QUESTIONS` if `questio
 | `readPages` | `{ provider, sendDocument: true, concurrency? }` reads the tables of PDF pages that have text. The model sees the picture and the text of each page and says where each value stands. The values come from the text of the file. A row on which the readings do not agree has a `problem`. `markdown` does not change. |
 | `readSheets` | `{ provider, sendDocument: true, concurrency? }` reads the layout of XLSX, XLSM, CSV and TSV sheets. See [Sheets with a difficult layout](#sheets-with-a-difficult-layout). |
 | `ocr` | Reads the text of images and scanned pages on this computer. It gives text and not tables. |
+| `onUsage` | Gets the tokens of each provider call. See [Tokens and models](#tokens-and-models). |
 | `limits`, `signal` | See [Limits](#limits) |
 
-The result has `tables`, `skipped` (tables that were left out, with the reason), `markdown` (the text), `warnings`, `fileName`, `format`, and `noRecordsReason`, which says why `tables` is empty.
+The result has `tables`, `skipped` (tables that were left out, with the reason), `markdown` (the text), `warnings`, `fileName`, `format`, `usage` (the calls and [tokens](#tokens-and-models)), and `noRecordsReason`, which says why `tables` is empty.
 
 A table has `id`, `label`, `columns`, `rows` (`{ row, page, cells, problem?, titleProblem? }`), `titles`, `notes`, and the fields below. Two tables can have the same `label`, such as two lists with the same title. The `id` is different for each table of a file.
 
@@ -110,9 +111,9 @@ Returns `{ table, score }[]`, with the best match first.
 
 ## Map a table
 
-### `suggestMapping({ schema, table, provider?, share?, ... })`
+### `suggestMapping({ schema, table, provider?, share?, onUsage?, ... })`
 
-Returns a draft: `fields` has one operation for each target column, with `confidence`, `status` (`ok` or `review`) and `why`. `unusedColumns` lists source columns with data that no field uses.
+Returns a draft: `fields` has one operation for each target column, with `confidence`, `status` (`ok` or `review`) and `why`. `unusedColumns` lists source columns with data that no field uses. `usage` has the calls and [tokens](#tokens-and-models).
 With a provider, each call sends two requests with the columns in a different order. A field on which the two answers differ gets the status `review`.
 
 | Operation | Properties |
@@ -170,6 +171,7 @@ These functions also take `timeoutMs`, `maxMemoryMb` and `signal`, except `appro
 | `pages` | Reads only these pages |
 | `concurrency` | Provider calls at the same time. The default is 4. |
 | `onProgress` | Gets `{ stage: 'read' \| 'split' \| 'extract', done, total }` |
+| `onUsage` | Gets the tokens of each provider call. See [Tokens and models](#tokens-and-models). |
 | `limits`, `signal` | See [Limits](#limits) |
 
 | Result | Meaning |
@@ -182,7 +184,7 @@ These functions also take `timeoutMs`, `maxMemoryMb` and `signal`, except `appro
 | `records[].pages`, `records[].ready` | The pages of the record, and true if nothing needs a review |
 | `pages` | The use of each page: `record`, `blank`, `cover`, `terms`, `other`, `duplicate`, `unassigned` or `failed` |
 | `failed` | Parts that gave no result: `{ pages, stage, code, message }` |
-| `ready`, `usage`, `warnings` | True if every page and record is ready, the calls and tokens, and notes |
+| `ready`, `usage`, `warnings` | True if every page and record is ready, the calls and [tokens](#tokens-and-models), and notes |
 
 A value in `data` can still have an entry in `review`, for example if a total does not agree with its lines.
 Use a record without a person only if `ready` is true.
@@ -202,13 +204,41 @@ Use a record without a person only if `ready` is true.
 ```ts
 interface ModelProvider {
   name: string;
-  complete(request: ModelRequest): Promise<{ output: unknown; usage?: { inputTokens: number; outputTokens: number } }>;
+  complete(request: ModelRequest): Promise<{ output: unknown; usage?: TokenUsage; model?: string }>;
 }
+interface TokenUsage { inputTokens: number; cachedInputTokens?: number; cacheWriteTokens?: number; outputTokens: number; reasoningTokens?: number }
 ```
 
 A request has `task`, `instructions`, `input`, `images?` (`{ mediaType: 'image/png', data }[]`), `responseSchema` (JSON Schema) and `signal?`. `output` is the parsed JSON. The library validates it.
 The tasks for documents are `split` (where each record starts), `extract` (the values), `look` (a closer look at a value that did not pass) and `label` (the meaning of a label that the library does not know). The last two cause calls only if they are needed.
 The library does not retry. Put retries, logs and spending limits in your provider.
+
+### Tokens and models
+
+`readDocument`, `proposeSchema`, `suggestMapping` and `extractRecords` return `usage`:
+
+| Property | Meaning |
+|---|---|
+| `calls` | The provider calls that ended, also those that failed or whose answer could not be used |
+| `inputTokens` | All input tokens. `cachedInputTokens` (read from the cache of the service) and `cacheWriteTokens` (written to it) are separate parts of this number. |
+| `outputTokens` | All output tokens. `reasoningTokens` is a part of this number. |
+| `unreported` | The calls for which the provider gave no number of tokens, such as a request that failed. If it is not 0, the real number of tokens can be higher. |
+| `models` | The same numbers for each `model`, because models have different prices |
+
+The input at the full price is `inputTokens - cachedInputTokens - cacheWriteTokens`. All numbers are 0 if no model was called. A part that the provider does not report is 0.
+`model` is the name that the service reports. It can be more exact than the name in the request. Without it, `model` is the `name` of the provider.
+
+These functions also take `onUsage`. It gets `{ task, provider, model, tokens }` when a call ends, and `tokens` is null if the provider gave no number. Use it to record the tokens of work that fails or is canceled: the function then throws, and there is no result with `usage`. `onUsage` must not throw, and the library does not wait for it.
+
+```js
+const { tables, usage: read } = await readDocument(file, { readSheets: { provider, sendDocument: true }, onUsage: call => log(tenant, call) });
+const { usage: mapped } = await suggestMapping({ schema, table: tables[0], provider, onUsage: call => log(tenant, call) });
+const total = sumUsage(read, mapped);
+```
+
+`sumUsage(...parts)` adds results, or the calls that `onUsage` got, and keeps the numbers of each model apart. The `usage` of `proposeSchema` already has the calls that read the file.
+
+In your own provider, count the cached tokens as a part of `inputTokens`. Some services report them next to the input, so add them. If a call fails after the model did its work, put `usage` and `model` on the error that you throw. If your provider tries again, return the sum of all tries.
 
 ### `openai({ apiKey, model?, baseUrl?, timeoutMs?, reasoningEffort?, fetch? })`
 

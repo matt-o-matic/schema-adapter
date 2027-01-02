@@ -3,7 +3,7 @@
 // read again in another way. `askAgain` asks the model about single values, and does not show it the first answer.
 import { AdapterError, throwIfAborted } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
-import type { ModelProvider, ModelResponse, TableSchema } from '../types.js';
+import type { ModelProvider, TableSchema } from '../types.js';
 import { amountsIn, conceptOf, labelIn, newMemory, readAmounts, remembering } from './labels.js';
 import { foldLine, type Line, type Page } from './pages.js';
 import { joinReadings, lettersIn, rowsOf, visualLines, wantedWords, withParts, type AloneReading, type JoinedLine } from './reading.js';
@@ -385,7 +385,7 @@ const KINDS: Record<Question['kind'], string> = { money: 'an amount', number: 'a
 const TOGETHER = 12;
 
 /** Asks the model about single values, independent of its first answer. A question without an answer gives null. */
-export async function askAgain(provider: ModelProvider, questions: Question[], { signal, onUsage }: { signal?: AbortSignal; onUsage?: (usage: ModelResponse['usage']) => void } = {}): Promise<(Look | null)[]> {
+export async function askAgain(provider: ModelProvider, questions: Question[], { signal }: { signal?: AbortSignal } = {}): Promise<(Look | null)[]> {
   const looks: (Look | null)[] = questions.map(() => null);
   for (let from = 0; from < questions.length; from += TOGETHER) {
     const images: Uint8Array[] = [];
@@ -408,12 +408,11 @@ export async function askAgain(provider: ModelProvider, questions: Question[], {
     }
     const nullable = { type: ['string', 'null'] };
     try {
-      const { output, usage } = await ask<{ answers: ({ question: number } & Look)[] }>(provider, {
+      const { output } = await ask<{ answers: ({ question: number } & Look)[] }>(provider, {
         task: 'look', instructions: LOOK, input: [`Questions:\n${asked.join('\n')}`, ...texts].join('\n\n'),
         ...(images.length ? { images: images.map(data => ({ mediaType: 'image/png' as const, data })) } : {}),
         responseSchema: object({ answers: listOf(object({ question: { type: 'integer' }, value: nullable, label: nullable })) }), signal
       });
-      onUsage?.(usage);
       for (const { question, value, label } of output.answers) if (questions[from + question - 1] && question >= 1 && question <= asked.length) looks[from + question - 1] = { value: value?.trim() || null, label: label?.trim() || null };
     } catch (error) {
       // The first answer stays, and its values stay in the review.

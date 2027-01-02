@@ -11,7 +11,8 @@ import type { PagePieces } from './pdf-tables.js';
 import { readSheetTables, type ReadSheets } from './sheet-reader.js';
 import type { Sheet } from './sheet-tables.js';
 import { buildTables, checkTableLimits, joinPages, type HeaderRows, type RawTable } from './tables.js';
-import type { Limits, Table } from './types.js';
+import type { Limits, ModelProvider, Table, Usage } from './types.js';
+import { Meter, type OnUsage } from './usage.js';
 
 /** A path, or the bytes of an upload with its file name. */
 export type FileInput = string | { bytes: Uint8Array; fileName: string; contentType?: string };
@@ -29,6 +30,8 @@ export interface ReadOptions {
   readPages?: ReadPages;
   /** Reads the layout of the sheets of XLSX, XLSM, CSV and TSV files together with a provider. The provider tells what each row and column is, and every value comes from the file. */
   readSheets?: ReadSheets;
+  /** Gets the tokens of each provider call when it ends, also if this function throws later. It must not throw. */
+  onUsage?: OnUsage;
   signal?: AbortSignal;
 }
 
@@ -44,6 +47,8 @@ export interface DocumentResult {
   warnings: string[];
   /** Why `tables` is empty, or null. */
   noRecordsReason: string | null;
+  /** The tokens of every provider call, also of the calls that failed. */
+  usage: Usage;
 }
 
 export interface LoadedFile { bytes: Uint8Array; fileName: string; format: string }
@@ -110,6 +115,8 @@ export async function readDocument(input: FileInput, options: ReadOptions = {}):
   if (options.readImages) requireConsent(options.readImages.provider, options.readImages.sendDocument);
   if (options.readPages) requireConsent(options.readPages.provider, options.readPages.sendDocument);
   if (options.readSheets) requireConsent(options.readSheets.provider, options.readSheets.sendDocument);
+  const meter = new Meter(options.onUsage);
+  const metered = <T extends { provider: ModelProvider }>(reader: T): T => ({ ...reader, provider: meter.wrap(reader.provider) });
   throwIfAborted(options.signal);
   const file = await loadFile(input, limits);
   const warnings: string[] = [];
@@ -123,7 +130,7 @@ export async function readDocument(input: FileInput, options: ReadOptions = {}):
     imagePages = extracted.blankPages;
   }
   if (options.readPages && extracted?.pieces.length) {
-    const read = await readPageTables(file, extracted.pieces, extracted.single, limits, options.readPages, options.signal);
+    const read = await readPageTables(file, extracted.pieces, extracted.single, limits, metered(options.readPages), options.signal);
     if (read.tables) {
       checkTableLimits(read.tables, limits);
       const scanned = new Set<number | null | undefined>(extracted.scannedPages);
@@ -134,7 +141,7 @@ export async function readDocument(input: FileInput, options: ReadOptions = {}):
     warnings.push(...read.warnings);
   }
   if (options.readSheets && extracted?.sheets.length) {
-    const read = await readSheetTables(extracted.sheets.map(({ sheet }) => sheet), extracted.sheets.map(({ tables }) => tables), options.readSheets, limits, options.headerRows, options.signal);
+    const read = await readSheetTables(extracted.sheets.map(({ sheet }) => sheet), extracted.sheets.map(({ tables }) => tables), metered(options.readSheets), limits, options.headerRows, options.signal);
     extracted = { ...extracted, ...joinSheets(extracted.sheets, read, limits) };
     warnings.push(...read.warnings);
   }
@@ -142,7 +149,7 @@ export async function readDocument(input: FileInput, options: ReadOptions = {}):
   const skipped = [...extracted?.skipped ?? []];
   const readable = isImage(file.format) || imagePages.length > 0;
   if (options.readImages && readable) {
-    const read = await readImageTables(file, isImage(file.format) ? [1] : imagePages, limits, options.readImages, options.signal);
+    const read = await readImageTables(file, isImage(file.format) ? [1] : imagePages, limits, metered(options.readImages), options.signal);
     const built = buildTables(read.tables, options.headerRows, extracted?.found ?? 0);
     tables.push(...built.tables);
     skipped.push(...built.skipped);
@@ -167,5 +174,5 @@ export async function readDocument(input: FileInput, options: ReadOptions = {}):
       : isImage(file.format) || (imagePages.length && imagePages.length === extracted?.pageCount) ? 'OCR gives text and not tables. Use readImages to read tables from an image.'
         : extracted?.listReason ?? 'No table and no steady list was found in this file.';
   for (const { message } of tables.filter(table => table.review && table.kind !== 'image').map(table => table.review!)) if (!warnings.includes(message)) warnings.push(message);
-  return { fileName: file.fileName, format: file.format, tables, skipped, markdown, warnings, noRecordsReason };
+  return { fileName: file.fileName, format: file.format, tables, skipped, markdown, warnings, noRecordsReason, usage: meter.total };
 }

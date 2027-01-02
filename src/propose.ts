@@ -12,7 +12,8 @@ import type { ColumnProfile } from './profile.js';
 import { ask, listOf, maskedLabel, maskValue, object, resolveShare } from './provider.js';
 import { readDocument, type FileInput, type ReadOptions } from './read.js';
 import { COLUMN_TYPES, requireSchema } from './schema.js';
-import type { ChildSchema, ColumnType, ModelProvider, SchemaColumn, Share, Table, TableSchema } from './types.js';
+import type { ChildSchema, ColumnType, ModelProvider, SchemaColumn, Share, Table, TableSchema, Usage } from './types.js';
+import { Meter } from './usage.js';
 
 export interface ProposedColumn extends SchemaColumn {
   /** The cells or the definition that the proposal comes from. */
@@ -37,7 +38,7 @@ export interface SchemaProposal {
   leftOut: { table: string; column: string; reason: string }[];
   warnings: string[];
 }
-export interface ProposeOptions extends Pick<ReadOptions, 'limits' | 'headerRows' | 'readImages' | 'readPages' | 'readSheets' | 'signal'> {
+export interface ProposeOptions extends Pick<ReadOptions, 'limits' | 'headerRows' | 'readImages' | 'readPages' | 'readSheets' | 'onUsage' | 'signal'> {
   /** The name for a table whose source has no name. */
   name?: string;
   provider?: ModelProvider;
@@ -74,9 +75,10 @@ function unique(name: string, taken: Set<string>): string {
 }
 const round = (value: number): number => Math.round(value * 100) / 100;
 
-export async function proposeSchema(input: FileInput | { sql: string } | { definition: unknown }, options: ProposeOptions = {}): Promise<SchemaProposal> {
+export async function proposeSchema(input: FileInput | { sql: string } | { definition: unknown }, options: ProposeOptions = {}): Promise<SchemaProposal & { usage: Usage }> {
   const limits = resolveLimits(options.limits);
   const share = resolveShare(options.provider, options.share);
+  const meter = new Meter(options.onUsage);
   let source: SchemaProposal['source'] = 'workbook';
   let drafts: Draft[] = [];
   let warnings: string[] = [];
@@ -106,7 +108,7 @@ export async function proposeSchema(input: FileInput | { sql: string } | { defin
     } else fromDefinition(parseSql(text), 'sql');
   }
   if (!drafts.length) {
-    const document = await readDocument(input as FileInput, { limits: options.limits, headerRows: options.headerRows, readImages: options.readImages, readPages: options.readPages, readSheets: options.readSheets, signal: options.signal });
+    const document = await readDocument(input as FileInput, { limits: options.limits, headerRows: options.headerRows, readImages: options.readImages, readPages: options.readPages, readSheets: options.readSheets, onUsage: meter.add, signal: options.signal });
     if (!document.tables.length) throw new AdapterError('INVALID_DEFINITION', `No table was found, so there is nothing to propose. ${document.noRecordsReason ?? ''}`.trim());
     warnings = [...document.warnings, ...document.skipped.map(item => `${item.label}: ${item.reason}`)];
     const profiles = await runTask<ColumnProfile[][]>('profile', { tables: document.tables }, { timeoutMs: limits.timeoutMs, maxMemoryMb: limits.maxMemoryMb, signal: options.signal });
@@ -116,7 +118,7 @@ export async function proposeSchema(input: FileInput | { sql: string } | { defin
   let engine = 'rules';
   if (options.provider && share !== 'nothing') {
     engine = options.provider.name;
-    await improve(drafts, options.provider, share, source === 'workbook', options.signal);
+    await improve(drafts, meter.wrap(options.provider), share, source === 'workbook', options.signal);
   }
   const tables = nestLines(drafts);
   let count = 0;
@@ -124,7 +126,7 @@ export async function proposeSchema(input: FileInput | { sql: string } | { defin
     format: 'schema-proposal', version: 1, source, engine, tables,
     questions: drafts.flatMap(draft => draft.questions.map(({ column, text }) => ({ id: `q${++count}`, table: draft.table.name, ...(column ? { column } : {}), text }))),
     leftOut: drafts.flatMap(draft => draft.leftOut.map(item => ({ table: draft.table.name, ...item }))),
-    warnings
+    warnings, usage: meter.total
   };
 }
 

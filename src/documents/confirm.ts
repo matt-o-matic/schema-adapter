@@ -5,7 +5,7 @@ import { distance, fitsSeries, hasOtherDigits, hasSameForm, hasUnknownLetters, l
 import { amountsIn, codeSpots, conceptOf, datesIn, isSlipTitle, labelFor, labelIn, remembering, withoutWeekday, type Kind } from './labels.js';
 import { throwIfAborted } from '../errors.js';
 import { normalizeName } from '../names.js';
-import type { ModelProvider, ModelResponse, SchemaColumn, TableSchema } from '../types.js';
+import type { ModelProvider, SchemaColumn, TableSchema } from '../types.js';
 import { LabelMeanings, type PrintedLabel } from './label-meaning.js';
 import type { Line, Page } from './pages.js';
 import { DOCUMENT_TITLE, isAddress, isCustomerHeading, isPlace, isScrap } from './parties.js';
@@ -594,14 +594,14 @@ function settle({ target, look: answer, meanings }: Answered, item: Reading, pag
 /** The open entries of a record. The order of the day and the month can still come from other documents of the vendor. */
 const left = ({ review }: CheckedRecord): number => review.filter(({ message }) => !DAY_ORDER.test(message)).length;
 
-export interface ConfirmOptions { provider: ModelProvider; concurrency: number; signal?: AbortSignal; onUsage: (usage: ModelResponse['usage']) => void }
+export interface ConfirmOptions { provider: ModelProvider; concurrency: number; signal?: AbortSignal }
 
 /** In many fonts "I539913" and "1539913" look the same on a complete page, for OCR and for the model. */
 const LEADING_ONE = /^1\d{3,}$/;
 /** "PO91015" and "P091015" too. "PO" is the usual start of the number of a purchase order. */
 const LEADING_PO = /^P0\d{3,}$/;
 /** Looks closer at the numbers of documents that start with "1", and at the order numbers that start with "P0". If the enlarged line shows a letter there, a person must look. */
-async function lookForLetters(schema: TableSchema, item: Reading, pages: Map<number, Page>, assume: Assume, orders: ReadonlyMap<string, number>, { provider, signal, onUsage }: ConfirmOptions): Promise<void> {
+async function lookForLetters(schema: TableSchema, item: Reading, pages: Map<number, Page>, assume: Assume, orders: ReadonlyMap<string, number>, { provider, signal }: ConfirmOptions): Promise<void> {
   const asked = schema.columns.flatMap(column => {
     const value = item.checked.data[column.name];
     const concept = kindOf(column) === 'code' ? conceptOf([column.name, ...(column.aliases ?? [])], 'code') : null;
@@ -611,7 +611,7 @@ async function lookForLetters(schema: TableSchema, item: Reading, pages: Map<num
     return question?.place ? [{ value, name: column.name, target, question }] : [];
   });
   if (!asked.length) return;
-  const looks = await askAgain(provider, asked.map(({ question }) => question), { signal, onUsage });
+  const looks = await askAgain(provider, asked.map(({ question }) => question), { signal });
   for (const [at, { value, name, target }] of asked.entries()) {
     const seen = looks[at]?.value;
     if (target.concept === 'order') lookForPO(item, target, value, seen ? compact(seen) : null, orders, assume);
@@ -625,7 +625,7 @@ async function lookForLetters(schema: TableSchema, item: Reading, pages: Map<num
 /** Signs of currencies that OCR does not know, so it leaves them out or reads a digit or a bracket. */
 const UNKNOWN_SIGN = /^[₹₱₦₫₺₴₪₽฿]$/u;
 /** OCR saw no sign of a currency, and the model copied "₹" with its amounts. A closer look at the total alone must show the same sign. */
-async function lookForSign(schema: TableSchema, item: Reading, pages: Map<number, Page>, assume: Assume, { provider, signal, onUsage }: ConfirmOptions): Promise<void> {
+async function lookForSign(schema: TableSchema, item: Reading, pages: Map<number, Page>, assume: Assume, { provider, signal }: ConfirmOptions): Promise<void> {
   const currency = schema.columns.find(({ name }) => /\bcurrency\b/.test(normalizeName(name)));
   if (!currency || !item.lines.every(line => line.fromImage) || !item.checked.review.some(({ path, reason }) => path === currency.name && reason === 'not-found')) return;
   const signs = new Set([...Object.values(item.raw.fields).flat(), ...Object.values(item.raw.children).flat().flatMap(({ cells }) => Object.values(cells).map(value => ({ value })))].flatMap(({ value }) => amountsIn(value ?? '').flatMap(({ symbol, money }) => symbol && money ? [symbol] : [])));
@@ -636,7 +636,7 @@ async function lookForSign(schema: TableSchema, item: Reading, pages: Map<number
   if (!number || at < 0 || typeof item.checked.data[column.name] !== 'number') return;
   const question = questionFor({ path: column.name, column, kind: 'money', concept: 'total', reasons: new Set(['not-found']), candidate: value }, item, pages, false);
   if (!question?.place) return;
-  const [look] = await askAgain(provider, [{ ...question, what: `${question.what}. Copy the sign or the code of its currency too, if one is printed` }], { signal, onUsage });
+  const [look] = await askAgain(provider, [{ ...question, what: `${question.what}. Copy the sign or the code of its currency too, if one is printed` }], { signal });
   const [seen, ...others] = amountsIn(look?.value ?? '');
   if (seen?.symbol !== sign || others.length || digits(seen!.number) !== digits(number)) return;
   const withSign = (text: string): string => { const place = text.lastIndexOf(number); return place < 0 ? text : `${text.slice(0, place)}${sign}${text.slice(place)}`; };
@@ -764,8 +764,8 @@ async function findMissed(schema: TableSchema, found: Reading[], assume: Assume,
 
 /** Gives the values that did not pass the checks a second look of the model. A record changes only if fewer values need a review. */
 export async function confirmValues(schema: TableSchema, found: (Reading | null)[], pages: Map<number, Page>, assume: Assume, options: ConfirmOptions): Promise<void> {
-  const { provider, concurrency, signal, onUsage } = options;
-  const labels = new LabelMeanings({ provider, signal, onUsage });
+  const { provider, concurrency, signal } = options;
+  const labels = new LabelMeanings({ provider, signal });
   await findMissed(schema, found.filter((item): item is Reading => item !== null), assume, labels);
   const open = found.filter((item): item is Reading => Boolean(item && targetsOf(schema, item).length));
   const [formsOf, numbersOf] = [formsOfVendors(schema, found), numbersOfVendors(schema, found)];
@@ -779,7 +779,7 @@ export async function confirmValues(schema: TableSchema, found: (Reading | null)
       const chosen = chooseCells(targetsOf(schema, item).filter(({ path }) => !seen.has(path) || again.has(path)));
       const asked = remembering(() => chosen.flatMap(target => { seen.add(target.path); const question = questionFor(target, item, pages, again.has(target.path)); return question ? [{ target, question }] : []; }));
       again.clear();
-      const looks = asked.length ? await askAgain(provider, asked.map(({ question }) => question), { signal, onUsage }) : [];
+      const looks = asked.length ? await askAgain(provider, asked.map(({ question }) => question), { signal }) : [];
       for (const [at, { target, question }] of asked.entries()) if (question.place && !target.child && !looks[at]?.value) again.add(target.path);
       looked[index] = asked.flatMap(({ target }, at) => looks[at] ? [{ target, look: looks[at]!, label: unknownLabel(target, looks[at]!, item) }] : []);
     });

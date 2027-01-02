@@ -3,7 +3,7 @@
 // A value on which the readings do not agree goes to a person.
 import { AdapterError } from '../errors.js';
 import { normalizeName } from '../names.js';
-import type { ModelProvider, ModelResponse, SchemaColumn, TableSchema } from '../types.js';
+import type { ModelProvider, SchemaColumn, TableSchema } from '../types.js';
 import { amountsIn, conceptOf, datesIn, decimalMark, labelIn, plainNumber, readAmounts } from './labels.js';
 import { distance } from './lookalike.js';
 import type { Line, Page } from './pages.js';
@@ -323,13 +323,13 @@ function merged(schema: TableSchema, first: CheckedRecord, second: CheckedRecord
   return out;
 }
 
-export interface AgreementOptions { provider: ModelProvider; concurrency: number; signal?: AbortSignal; onUsage: (usage: ModelResponse['usage']) => void }
+export interface AgreementOptions { provider: ModelProvider; concurrency: number; signal?: AbortSignal }
 
 /** `settled` are the records that have more than one reading. `absorbed` are the positions of records that are a part of another one. */
 export interface Agreement { settled: Set<Reading>; absorbed: Set<number> }
 
 /** Reads the picture of each receipt again and compares the readings. */
-export async function compareReadings(schema: TableSchema, found: (Reading | null)[], pages: Map<number, Page>, assume: Assume, { provider, concurrency, signal, onUsage }: AgreementOptions): Promise<Agreement> {
+export async function compareReadings(schema: TableSchema, found: (Reading | null)[], pages: Map<number, Page>, assume: Assume, { provider, concurrency, signal }: AgreementOptions): Promise<Agreement> {
   const settled = new Set<Reading>(), absorbed = new Set<number>();
   const columns = schema.columns.filter(column => !isCurrency(column));
   const vendor = columns.find(column => !isExact(column) && isNamed(column, 'vendor', 'party'))?.name;
@@ -339,7 +339,7 @@ export async function compareReadings(schema: TableSchema, found: (Reading | nul
   await pool(picturesOf(found, pages), concurrency, async ({ page, items }) => {
     if (items.length === 1 && isProven(items[0]!)) return;
     try {
-      const second = await readTranscript(provider, page, schema.columns, { signal, onUsage });
+      const second = await readTranscript(provider, page, schema.columns, { signal });
       if (!second.lines.length || (items.length > 1 && second.receipts !== 1)) return;
       const item = joined(items);
       const own = item.check;
@@ -360,7 +360,7 @@ export async function compareReadings(schema: TableSchema, found: (Reading | nul
       const money = columns.some(column => isNumeric(column) && isOpen(column));
       const open = columns.filter(column => isOpen(column) || (money && isNumeric(column)));
       if (open.length) {
-        const { answers, names } = await readFields(provider, page, open, { signal, onUsage });
+        const { answers, names } = await readFields(provider, page, open, { signal });
         for (const { name } of open) readings.get(name)!.push({ value: answers.get(name) ?? null, names: name === vendor ? names : [] });
         state = compare(columns, readings, item, page, second.lines, assume);
       }

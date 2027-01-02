@@ -59,7 +59,7 @@ function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
-export async function ask<T>(provider: ModelProvider, request: ModelRequest): Promise<{ output: T; usage: ModelResponse['usage'] }> {
+export async function ask<T>(provider: ModelProvider, request: ModelRequest): Promise<{ output: T }> {
   throwIfAborted(request.signal);
   let response: ModelResponse;
   try {
@@ -71,7 +71,7 @@ export async function ask<T>(provider: ModelProvider, request: ModelRequest): Pr
   throwIfAborted(request.signal);
   const problem = checkShape(response?.output, request.responseSchema);
   if (problem) throw new AdapterError('PROVIDER_INVALID_RESPONSE', `The provider "${provider.name}" returned a response with the wrong shape: ${problem}.`);
-  return { output: response.output as T, usage: response.usage };
+  return { output: response.output as T };
 }
 
 /** Keeps the shape of a value and hides its content, in every script. */

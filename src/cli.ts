@@ -12,7 +12,8 @@ import { readDocument, type DocumentResult } from './read.js';
 import { requireSchema } from './schema.js';
 import { startDemo } from './demo.js';
 import { tableNames } from './table-names.js';
-import type { ApprovedMapping, Mapping, ModelProvider, Share, SuggestedField, Table, TableSchema } from './types.js';
+import type { ApprovedMapping, Mapping, ModelProvider, Share, SuggestedField, Table, TableSchema, Usage } from './types.js';
+import { Meter } from './usage.js';
 
 const HELP = `Usage: schema-adapter <command> [file] [options]
 
@@ -95,12 +96,20 @@ function printTable(rows: unknown[][], limits: number[]): void {
   for (const row of cells) say(`  ${row.map((cell, index) => cell.padEnd(widths[index]!)).join('  ').trimEnd()}`);
 }
 
-export function providerFrom(values: { ai?: string; model?: string }): ModelProvider | undefined {
+export function providerFrom(values: { ai?: string; model?: string }, meter?: Meter): ModelProvider | undefined {
   if (values.ai === undefined) return undefined;
   if (values.ai !== 'openai') throw usage('The only built-in provider is "openai". To use a different provider, call the library.');
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) throw usage('Set OPENAI_API_KEY to use --ai openai.');
-  return openai({ apiKey, ...(values.model ? { model: values.model } : {}) });
+  const provider = openai({ apiKey, ...(values.model ? { model: values.model } : {}) });
+  return meter ? meter.wrap(provider) : provider;
+}
+
+function tellUsage({ models }: Usage): void {
+  const count = (value: number): string => value.toLocaleString('en-US');
+  for (const { model, calls, unreported, ...tokens } of models) {
+    say(`${shown(model, 60)}: ${plural(calls, 'call')}, ${count(tokens.inputTokens)} input tokens (${count(tokens.cachedInputTokens)} from the cache, ${count(tokens.cacheWriteTokens)} written to it), ${count(tokens.outputTokens)} output tokens (${count(tokens.reasoningTokens)} for reasoning).${unreported ? ` ${plural(unreported, 'call')} gave no number of tokens.` : ''}`);
+  }
 }
 
 function headersFrom(values: Values): Record<string, number | 'none'> | undefined {
@@ -168,19 +177,19 @@ function pagesFrom(text: string | undefined): number[] | undefined {
   });
 }
 
-type Command = (file: string, values: Values, signal: AbortSignal) => Promise<number>;
+type Command = (file: string, values: Values, signal: AbortSignal, meter: Meter) => Promise<number>;
 
 const COMMANDS: Record<string, Command> = {
-  async tables(file, values, signal) {
-    const document = await readDocument(file, { ...readOptions(values, providerFrom(values)), signal });
+  async tables(file, values, signal, meter) {
+    const document = await readDocument(file, { ...readOptions(values, providerFrom(values, meter)), signal });
     warn(document);
     if (!document.tables.length) say(document.noRecordsReason ?? 'The file has no table.');
     await write(document.tables.map(({ id, label, kind, headerRow, headerSuspect, columns, rows, review, notes }) => ({ id, label, kind, headerRow, headerSuspect, columns, rows: rows.length, needsReview: review?.reason ?? null, notes })), values.out);
     return document.tables.length ? 0 : 2;
   },
 
-  async propose(file, values, signal) {
-    const provider = providerFrom(values);
+  async propose(file, values, signal, meter) {
+    const provider = providerFrom(values, meter);
     const { headerRows, readImages, readPages, readSheets } = { readImages: undefined, readPages: undefined, readSheets: undefined, ...readOptions(values, provider) };
     const proposal = await proposeSchema(file, { name: values.name, provider, share: values.share as Share, headerRows, readImages, readPages, readSheets, signal });
     for (const warning of proposal.warnings) say(`Note: ${shown(warning, 400)}`);
@@ -208,9 +217,9 @@ const COMMANDS: Record<string, Command> = {
     return 0;
   },
 
-  async map(file, values, signal) {
+  async map(file, values, signal, meter) {
     const schema = await schemaFrom(values);
-    const provider = providerFrom(values);
+    const provider = providerFrom(values, meter);
     const document = await readDocument(file, { ...readOptions(values, provider), signal });
     warn(document);
     const table = await pickTable(document, values, schema);
@@ -221,20 +230,20 @@ const COMMANDS: Record<string, Command> = {
     return Object.values(mapping.fields).some(field => field.status !== 'ok') ? 2 : 0;
   },
 
-  async approve(file, values, signal) {
+  async approve(file, values, signal, meter) {
     const [mapping, schema] = [await readJson<Mapping>(file, '<draft.json>'), await schemaFrom(values)];
     if (!values.file) throw usage('Add --file with the source file of the draft.');
     if (!values.reviewed) throw usage('Check every column of the draft, then add --reviewed all, or --reviewed with the names of the columns.');
-    const document = await readDocument(values.file, { ...readOptions(values, providerFrom(values)), signal });
+    const document = await readDocument(values.file, { ...readOptions(values, providerFrom(values, meter)), signal });
     const table = await pickTable(document, values, schema);
     const reviewed = values.reviewed === 'all' ? schema.columns.map(column => column.name) : values.reviewed.split(',').map(name => name.trim());
     await write(approveMapping({ schema, table, mapping, reviewed }), values.out);
     return 0;
   },
 
-  async convert(file, values, signal) {
+  async convert(file, values, signal, meter) {
     const [schema, saved] = [await schemaFrom(values), await readJson<ApprovedMapping | Mapping>(values.mapping, '--mapping')];
-    const document = await readDocument(file, { ...readOptions(values, providerFrom(values)), signal });
+    const document = await readDocument(file, { ...readOptions(values, providerFrom(values, meter)), signal });
     warn(document);
     const table = await pickTable(document, values, schema);
     if (values.draft && values.move) throw usage('Use --draft or --move, and not both.');
@@ -254,8 +263,8 @@ const COMMANDS: Record<string, Command> = {
     return result.ready ? 0 : 2;
   },
 
-  async extract(file, values, signal) {
-    const [schema, provider] = [await schemaFrom(values), providerFrom(values)];
+  async extract(file, values, signal, meter) {
+    const [schema, provider] = [await schemaFrom(values), providerFrom(values, meter)];
     if (!provider) throw new AdapterError('PROVIDER_REQUIRED', 'Reading receipts, quotes and invoices needs a model. Add --ai openai.');
     const order = values['date-order'];
     if (order !== undefined && order !== 'MDY' && order !== 'DMY') throw usage('Write --date-order as MDY or DMY.');
@@ -285,6 +294,7 @@ export async function main(args: string[]): Promise<number> {
   const stop = new AbortController();
   const cancel = (): void => stop.abort(new Error('Stopped by the user.'));
   process.once('SIGINT', cancel);
+  const meter = new Meter();
   try {
     let parsed: ReturnType<typeof parse>;
     try { parsed = parse(args); } catch (error) { throw usage(`${(error as Error).message.split('. ')[0]}. Run schema-adapter --help.`); }
@@ -305,10 +315,13 @@ export async function main(args: string[]): Promise<number> {
     if (!file) throw usage(`Add a file: schema-adapter ${command} <file>.`);
     if (rest.length) throw usage(`Too many files. ${command} takes one file.`);
     if (command !== 'accept' && command !== 'approve') await stat(file).catch(() => { throw usage(`The file ${file} cannot be opened.`); });
-    return await run(file, values, stop.signal);
+    return await run(file, values, stop.signal, meter);
   } catch (error) {
     if (!(error instanceof AdapterError)) throw error;
     say(`${error.code}: ${shown(error.message, 2000)}`);
     return 1;
-  } finally { process.removeListener('SIGINT', cancel); }
+  } finally {
+    process.removeListener('SIGINT', cancel);
+    tellUsage(meter.total);
+  }
 }

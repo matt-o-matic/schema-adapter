@@ -160,7 +160,7 @@ test('nothing is sent without consent, and an image goes without its OCR text', 
   assert.equal(provider.requests.length, 0);
   const stages = new Set();
   const { records, usage } = await extractRecords(file('receipt-scan.png'), { schema: schemaOf('receipt'), provider, sendDocument: true, onProgress: ({ stage }) => stages.add(stage) });
-  assert.deepEqual([[...stages], usage.calls, records.length], [['read', 'split', 'extract'], 3, 1]);
+  assert.deepEqual([[...stages], usage.calls, records.length], [['read', 'split', 'extract'], 4, 1]);
   assert.deepEqual(provider.requests.map(({ task }) => task), ['split', 'extract', 'extract', 'look']);
   // The second reading of a receipt also gets larger parts of the picture.
   assert.deepEqual(provider.requests.map(({ images }) => images.length > 1), [false, false, true, false]);

@@ -242,6 +242,8 @@ With `readPages` and `readSheets`, the model answers only with places in the fil
 
 A different provider is one object with a `name` and a `complete(request)` function. See [the API reference](docs/api.md#providers).
 
+Every result has `usage`: the calls and the input, cached, output and reasoning tokens, for each model. To record each call when it ends, pass `onUsage`. See [Tokens and models](docs/api.md#tokens-and-models).
+
 ## Receipts, quotes and invoices
 
 ```js

@@ -3,7 +3,7 @@
 // answer is independent of the first answer of the model, and a value counts only if both agree.
 import { AdapterError } from '../errors.js';
 import { ask, listOf, object } from '../provider.js';
-import type { ModelProvider, ModelResponse } from '../types.js';
+import type { ModelProvider } from '../types.js';
 import { amountsIn, datesIn, type Kind } from './labels.js';
 import { nameKey } from './label-names.js';
 import type { Line } from './pages.js';
@@ -84,7 +84,7 @@ function shown(lines: Line[], { index, segment, start, end }: PrintedLabel): str
 
 /** Questions in one request. */
 const TOGETHER = 20;
-export interface MeaningOptions { provider: ModelProvider; signal?: AbortSignal; onUsage: (usage: ModelResponse['usage']) => void }
+export interface MeaningOptions { provider: ModelProvider; signal?: AbortSignal }
 
 /** The meanings of the labels of one file. Each label is asked once. */
 export class LabelMeanings {
@@ -103,17 +103,16 @@ export class LabelMeanings {
   }
 
   private async ask(labels: { lines: Line[]; label: PrintedLabel }[]): Promise<(string | null)[]> {
-    const { provider, signal, onUsage } = this.options;
+    const { provider, signal } = this.options;
     const kinds = [...new Set(labels.map(({ label }) => label.kind))];
     const lists = kinds.map(kind => `Meanings of ${VALUES[kind]}:\n${MEANINGS[kind].map(([name, description]) => `- ${name}: ${description}`).join('\n')}\n- ${OTHER}`);
     const questions = labels.map(({ lines, label }, at) => `${at + 1}. The label ${JSON.stringify(label.text)} names ${VALUES[label.kind]}.\n${shown(lines, label)}`);
     const found: (string | null)[] = labels.map(() => null);
     try {
-      const { output, usage } = await ask<{ answers: { question: number; meaning: string }[] }>(provider, {
+      const { output } = await ask<{ answers: { question: number; meaning: string }[] }>(provider, {
         task: 'label', instructions: INSTRUCTIONS, input: [...lists, `Questions:\n${questions.join('\n\n')}`].join('\n\n'),
         responseSchema: object({ answers: listOf(object({ question: { type: 'integer' }, meaning: { type: 'string', enum: [...new Set(kinds.flatMap(kind => MEANINGS[kind].map(([name]) => name))), OTHER] } })) }), signal
       });
-      onUsage(usage);
       for (const { question, meaning } of output.answers) if (question >= 1 && question <= found.length) found[question - 1] = meaning;
     } catch (error) {
       // Without an answer, the values stay in the review.

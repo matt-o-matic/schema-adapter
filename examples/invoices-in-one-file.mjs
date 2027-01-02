@@ -1,14 +1,16 @@
 // One PDF with many invoices into one record for each invoice, with progress and a rerun of failed pages.
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { extractRecords } from '@matt-o-matic/schema-adapter';
+import { extractRecords, sumUsage } from '@matt-o-matic/schema-adapter';
 import { openai } from '@matt-o-matic/schema-adapter/openai';
 
 const here = name => fileURLToPath(new URL(name, import.meta.url));
 const schema = JSON.parse(await readFile(here('schemas/invoice.json'), 'utf8'));
 
 export async function readInvoices(file, provider, signal) {
-  const options = { schema, provider, sendDocument: true, signal, assume: { dollar: 'USD' }, onProgress: ({ stage, done, total }) => console.error(`${stage} ${done}/${total}`) };
+  // Every call costs tokens, also in a run that fails.
+  const calls = [];
+  const options = { schema, provider, sendDocument: true, signal, onUsage: call => { calls.push(call); }, assume: { dollar: 'USD' }, onProgress: ({ stage, done, total }) => console.error(`${stage} ${done}/${total}`) };
   const result = await extractRecords(file, options);
   const records = [...result.records];
   // Every page has a role. A page that is not part of an invoice needs a look.
@@ -16,7 +18,6 @@ export async function readInvoices(file, provider, signal) {
   const open = loose(result.pages);
   // One failed call does not lose the other invoices. Read only its pages again.
   const failed = [];
-  const usage = { ...result.usage };
   // Two failed invoices can share a page. Their pages are read again together, once.
   const parts = [];
   for (const part of result.failed) {
@@ -32,13 +33,12 @@ export async function readInvoices(file, provider, signal) {
       records.push(...again.records);
       failed.push(...(again.records.length || again.failed.length ? again.failed : [part]));
       open.push(...loose(again.pages));
-      for (const key of Object.keys(usage)) usage[key] += again.usage[key];
     } catch (error) {
       if (signal?.aborted) throw error;
       failed.push({ ...part, message: error.message });
     }
   }
-  return { records, failed, loose: open, usage };
+  return { records, failed, loose: open, usage: sumUsage(...calls) };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

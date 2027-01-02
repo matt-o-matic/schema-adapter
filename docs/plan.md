@@ -72,7 +72,7 @@ A provider is one function, so a caller can log, block, or replace it:
 ```ts
 interface ModelProvider {
   name: string;
-  complete(request: ModelRequest): Promise<{ output: unknown; usage?: { inputTokens: number; outputTokens: number } }>;
+  complete(request: ModelRequest): Promise<{ output: unknown; usage?: TokenUsage; model?: string }>;
 }
 interface ModelRequest {
   task: 'mapping' | 'schema' | 'read-table' | 'split' | 'extract';
@@ -182,7 +182,7 @@ One file returns a list of records. Finding the boundaries is a separate stage, 
 `pages` lists every segment of every page, as part of a record or as `blank`, `cover`, `terms`, `duplicate`, `unassigned` or `failed`. `unassigned` and `failed` pages make `ready` false.
 A failed call does not lose the other records. The unit of failure is a complete record: if one part of a long record fails, the record is not returned, and `failed` lists all of its pages.
 The caller runs `extractRecords` again with `pages: failed[0].pages`. If a split window fails, its pages are `failed` and the records next to it are marked for review.
-`result.usage` gives the number of calls and the tokens. `concurrency` sets the number of calls at one time (default 4).
+`result.usage` gives the number of calls and the tokens, for each model. `readDocument`, `proposeSchema` and `suggestMapping` return the same. One meter around the provider counts every call, also a call that fails. `concurrency` sets the number of calls at one time (default 4).
 
 ### Applications with their own normalization
 
