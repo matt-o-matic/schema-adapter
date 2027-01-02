@@ -8,7 +8,8 @@ const SYNONYMS: Record<string, string> = {
   cust: 'customer', desc: 'description', mail: 'email', emp: 'employee', ee: 'employee', dept: 'department', org: 'organization',
   yr: 'year', mth: 'month', mo: 'month', mos: 'month', months: 'month', acct: 'account', bal: 'balance', mgr: 'manager',
   fname: 'first', lname: 'last', surname: 'last', forename: 'first', given: 'first', family: 'last', ref: 'reference', pct: 'percent',
-  dt: 'date', cd: 'code', st: 'state', rgn: 'region', nm: 'name', mbr: 'member', stat: 'status', inv: 'invoice', po: 'purchaseorder'
+  dt: 'date', cd: 'code', st: 'state', rgn: 'region', nm: 'name', mbr: 'member', stat: 'status', inv: 'invoice', po: 'purchaseorder',
+  empl: 'employee', hrs: 'hours', tot: 'total', orig: 'original', beg: 'start', begin: 'start', beginning: 'start', reg: 'regular', ot: 'overtime', fed: 'federal', wk: 'week'
 };
 const MONTHS: Record<string, string> = Object.create(null);
 ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'].forEach((name, index) => {
@@ -127,7 +128,7 @@ function compareWords(a: Name, b: Name): number {
 
 // Words for who a column is about. "Employee covered" and "Spouse covered" are different columns.
 const ROLES: Record<string, string> = Object.assign(Object.create(null), Object.fromEntries(Object.entries({
-  main: 'employee ee emp member mbr subscriber insured self worker staff associate policyholder',
+  main: 'employee ee emp empl member mbr subscriber insured self worker staff associate policyholder',
   spouse: 'spouse sp partner husband wife', dependent: 'dependent dependents dep child children ch kid son daughter',
   parent: 'parent mother father guardian', emergency: 'emergency', beneficiary: 'beneficiary',
   manager: 'manager mgr supervisor', customer: 'customer cust client buyer', vendor: 'vendor supplier seller', employer: 'employer', patient: 'patient', provider: 'provider'

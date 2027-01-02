@@ -19,6 +19,9 @@ The first version.
 - Reads dates with a time behind them, such as "2019 Jul 29 12:00:00 AM", and month names in several languages. Reads the empty words of a database, such as `NULL` and `\N`, as blank.
 - Leaves out an optional field that most rows cannot fill, for review, so that it does not set aside those rows.
 - Keeps all digits of a long serial number in a spreadsheet.
+- Keeps a number in one cell if a PDF breaks it at its hyphen or slash, such as "555-" over "0100". The row stays one row.
+- Reads codes of one digit and one capital letter, such as 1A and 2F, as codes and not as one ampere or two farads. In a table that is not about goods, values like those of a parts list send an answer of the model to a person and no longer remove it.
+- Matches more short forms in column names without a model, such as "Empl", "Hrs", "Reg", "OT", "Orig" and "Begin".
 - Reads words that mean "no value", such as "sold out" or "Call for price", as blank in an optional field. The suggestion lists the words in `noValue`, for review. Each other text still sets its row aside.
 - Reads a number with a unit for one piece, such as "$100 ea", "5.00/each" and "12 pcs", and a number with spaces between the thousands, such as "1 886".
 - Marks a field for review if its column is blank in rows in which another price, quantity, name or section title has a value.

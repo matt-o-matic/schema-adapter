@@ -30,6 +30,8 @@ const SHORT_CASE_NAME = /(?:^|[^A-Za-z])(?:DO|TO|SC|HC|SO)[-_]?\d/;
 const COMPONENT_VALUE = /^[<±~]?\d+(?:[.,]\d+)?\s?(?:(?:[pnuµμm]|Meg|[kKMG])\s?(?:F|H|Hz|Ω|Ω|ohms?|R|V|A|W)?|(?:Hz|Ω|Ω|ohms?|R|V|A|W)|[pnuµμkKMRrV]\d{1,2})(?![A-Za-z0-9])/;
 /** 27 and 3G fit the form of a value too, so a column needs some with a unit of electronics. */
 const SURE_VALUE = /^[<±~]?\d+(?:[.,]\d+)?\s?(?:[pnuµμ]|[pnuµμmkKM]?(?:F|H|Hz|Ω|Ω|ohms?)|[kK]|R)(?![A-Za-z0-9])|^\d+[pnuµμkKRr]\d{1,2}$/;
+/** 1A, 2F and 1H are codes of a form or a class. They would also be one ampere, two farads and one henry, but a list of parts has longer values too. */
+const SHORT_CODE = /^\d[A-Z](?![A-Za-z0-9])/;
 const DATE_OR_YEAR = /^\d{1,4}[-/.](?:\d{1,2}|[A-Za-z]{3,9})(?:[-/.]\d{2,4})?(?:$|[T ])/;
 const WEB_ADDRESS = /^(?:https?:\/\/|www\.)\S|^[a-z0-9-]+(?:\.[a-z0-9-]+){1,3}\/\S/i;
 const FILE_NAME = /[^\s.]\.(?:stl|step|stp|igs|iges|3mf|obj|amf|dxf|dwg|dwf|pdf|svg|png|jpe?g|gif|webp|tiff?|bmp|eps|psd|sldprt|sldasm|slddrw|ipt|iam|idw|prt|asm|drw|catpart|catproduct|f3d|fcstd|scad|skp|3dm|x_t|gcode|gbr|brd|sch|lbr|kicad_\w{3}|docx?|xlsx?|pptx?|csv|txt|zip|rar|7z|html?|json|xml|mp[34]|mov)$/i;
@@ -138,7 +140,7 @@ export function looksOf(distinct: Map<Cell, number>, inOrder: Cell[]): Look[] {
   if (share(values, value => UNIT.test(value)) >= 0.7) found.push('units of measure');
   else if ((rows < 10 || rows >= values.length * 1.2 || share(values, value => CASE_NAME.test(value) || LAND_PATTERN.test(value)) >= 0.5) && share(values, value => value.length <= 120 && wordsIn(value) <= 3 && (CHIP_SIZE.test(value) || CASE_NAME.test(value) || SHORT_CASE_NAME.test(value) || LAND_PATTERN.test(value))) >= 0.4) found.push('package codes');
   else if (share(values, value => ORDER_CODE.test(value)) >= 0.5 && share(values, value => /[A-Za-z]/.test(value)) >= 0.3) found.push('order codes of a distributor');
-  else if (share(values, value => COMPONENT_VALUE.test(value)) >= 0.3 && share(values, value => SURE_VALUE.test(value)) >= 0.1) found.push('component values');
+  else if (!values.every(value => SHORT_CODE.test(value)) && share(values, value => COMPONENT_VALUE.test(value)) >= 0.3 && share(values, value => SURE_VALUE.test(value)) >= 0.1) found.push('component values');
   else {
     const [shops, makers] = [SHOPS, MAKERS].map(list => share(values, value => isCompany(value, list))) as [number, number];
     // IR and TI are also other things, so one name must be longer.

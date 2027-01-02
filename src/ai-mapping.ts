@@ -290,10 +290,13 @@ function dropCopies(schema: TableSchema, table: Table, profiles: ColumnProfile[]
 
 const CODE_NAME = /\b(?:number|no|nr|code|id|sku|pn|mpn|position)\b/;
 const isCode = ({ name, description }: SchemaColumn): boolean => CODE_NAME.test(normalizeName(`${name} ${description ?? ''}`));
+const GOODS = /\b(?:parts?|items?|components?|products?|articles?|materials?|goods|sku|mpn|pn|upc|ean|gtin|bom|inventory|stock|catalog(?:ue)?|manufacturers?|suppliers?|vendors?|price)\b/;
+/** True if the table is about parts or other goods. In a list of people or accounts, "H102" is no part on a board. */
+const isAboutGoods = (schema: TableSchema): boolean => [schema.name, schema.description ?? '', ...schema.columns.flatMap(({ name, description }) => [name, description ?? ''])].some(text => GOODS.test(normalizeName(text)));
 
 /** True if the reader repeated a value of this column in the rows below it, and two rows, one below the other, have the same number. */
 function repeatsAbove(table: Table, label: string): boolean {
-  const index = table.columns.indexOf(label), place = table.columnIndexes[index] ?? -1;
+  const index = table.columns.indexOf(label), place = table.columnIndexes?.[index] ?? -1;
   const filled = place >= 0 && table.notes.some(note => /^\d+ blank cells in the columns ([A-Z, ]+) were filled/.exec(note)?.[1]!.split(', ').includes(letters(place)));
   if (!filled && !table.notes.some(note => note.startsWith('Cells that are merged down'))) return false;
   return table.rows.some((row, at) => at > 0 && !isBlank(row.cells[index]) && row.cells[index] === table.rows[at - 1]!.cells[index]);
@@ -314,12 +317,16 @@ function goesOnBeside(table: Table, label: string): boolean {
 const PICTURE = /\b(?:images?|img|pictures?|photos?|thumbnails?)\b/;
 /** Compares the answer with what the values look like. A person checks each field that this changes. */
 function checkLooks(schema: TableSchema, table: Table, profiles: ColumnProfile[], fields: Mapping['fields']): void {
+  const goods = isAboutGoods(schema);
   for (const column of schema.columns) {
     const field = fields[column.name]!;
     if (column.type !== 'string' || !SIMPLE.has(field.op) || !('source' in field) || !isCode(column) || lookFor(column) || CODE_NAME.test(normalizeName(field.source))) continue;
     const other = profiles.find(item => item.label === field.source)?.looks.find(look => look === 'names of files' || (APART.has(look) && look !== 'order codes of a distributor' && look !== 'row numbers'));
+    if (!other || column.required) continue;
+    const why = `The values of the column "${field.source}" look like ${other}.`;
     // "Pattern" with 0402 and 0603 is a package, and no part number.
-    if (other && !column.required) fields[column.name] = { op: 'skip', confidence: 0, status: 'review', why: `The values of the column "${field.source}" look like ${other}.` };
+    if (goods) fields[column.name] = { op: 'skip', confidence: 0, status: 'review', why };
+    else Object.assign(field, { confidence: Math.min(field.confidence ?? 0, 0.6), status: 'review', why: `${field.why ?? ''} ${why}`.trim() });
   }
   const used = new Set(Object.values(fields).flatMap(sourcesOf));
   for (const column of schema.columns) {

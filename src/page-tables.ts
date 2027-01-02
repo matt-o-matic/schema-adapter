@@ -1,7 +1,7 @@
 // Reads the tables of a PDF page with text together with a provider. The model sees the picture of
 // the page and its numbered pieces of text, and answers with numbers only. The code here builds each
 // cell from the text of the file, and checks that the answer fits the page.
-import type { Drawn, PagePieces, Piece } from './pdf-tables.js';
+import { goesOnBelow, type Drawn, type PagePieces, type Piece } from './pdf-tables.js';
 import { listOf, object } from './provider.js';
 import type { RawTable } from './tables.js';
 
@@ -94,7 +94,8 @@ function joinParts(parts: Part[]): string {
   return parts.reduce((text, { piece, from, to }, index) => {
     const last = parts[index - 1], h = piece.y1 - piece.y0;
     const close = last && last.piece !== piece && from === 0 && last.to === last.piece.text.length && onOneLine(last.piece, piece) && Math.abs(piece.x0 - last.piece.x1) <= h * 0.1;
-    return text + (text && !close ? ' ' : '') + piece.text.slice(from, to).trim();
+    const own = piece.text.slice(from, to).trim(), cut = last && !onOneLine(last.piece, piece) && goesOnBelow(text, own);
+    return text + (text && !close && !cut ? ' ' : '') + own;
   }, '');
 }
 

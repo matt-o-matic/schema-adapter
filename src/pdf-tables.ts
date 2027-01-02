@@ -268,6 +268,9 @@ function percentile(numbers: number[], share: number): number {
 
 // ---------------------------------------------------------------- Cells between drawn borders
 
+/** A number goes on in the next line, such as "555-" over "0100". */
+export const goesOnBelow = (upper: string, lower: string): boolean => /\d[-/]$/.test(upper) && /^\d/.test(lower);
+
 /** Text in reading order. Pieces on one baseline join without a space if they touch. */
 function joinText(fragments: Fragment[]): string {
   let text = '';
@@ -275,7 +278,8 @@ function joinText(fragments: Fragment[]): string {
   const lines = groupLines(fragments);
   for (const line of lines) for (const fragment of line.fragments) {
     const close = last && line.fragments.includes(last) && touches(last, fragment, line.h);
-    text += (text && !close ? ' ' : '') + fragment.text;
+    const cut = last && !line.fragments.includes(last) && goesOnBelow(text, fragment.text);
+    text += (text && !close && !cut ? ' ' : '') + fragment.text;
     last = fragment;
   }
   return text;
@@ -369,7 +373,7 @@ function sharedName(cells: Fragment[][], h: number): Fragment[][][] | null {
   const isShort = (lines: Line[]): boolean => lines.every(line => joinText(line.fragments).length <= MAX_VALUE_CHARS);
   const codes = columns.find(lines => {
     const texts = lines.map(line => joinText(line.fragments));
-    return lines.length > 1 && lines.length <= 12 && new Set(texts).size === texts.length && texts.every(text => ITEM_CODE.test(text) && !DATE_LIKE.test(text));
+    return lines.length > 1 && lines.length <= 12 && new Set(texts).size === texts.length && texts.every((text, index) => ITEM_CODE.test(text) && !DATE_LIKE.test(text) && !goesOnBelow(text, texts[index + 1] ?? ''));
   });
   if (!codes) return null;
   const own = columns.map(lines => isShort(lines) && aligned(lines, codes));
@@ -1019,8 +1023,13 @@ function joinWrappedLines(rows: Row[], columnCount: number, divided: (a: number,
   // The first column can hold only marks.
   const several = rows.filter(row => count.get(row)! >= 2);
   const lead = several.filter(row => values(row.cells)).length < 2 ? 0 : Math.max(0, Array.from({ length: columnCount }, (_, column) => column).findIndex(column => several.filter(row => row.cells[column]).length >= several.length * 0.5));
-  const isAnchor = (row: Row): boolean => count.get(row)! >= 2 && Boolean(row.cells[0] || row.cells[lead]);
   const maxFilled = Math.max(1, Math.floor(columnCount / 3));
+  // A line with the end of a number from the line above is no row of its own.
+  const isRest = (row: Row): boolean => {
+    const above = rows[place.get(row)! - 1];
+    return above !== undefined && count.get(row)! <= maxFilled && row.cells.some((cell, column) => goesOnBelow(above.cells[column]!, cell)) && row.cells.every((cell, column) => !cell || above.cells[column]);
+  };
+  const isAnchor = (row: Row): boolean => count.get(row)! >= 2 && Boolean(row.cells[0] || row.cells[lead]) && !isRest(row);
   const distance = (row: Row, anchor: Row): number => row.top > anchor.top ? row.top - anchor.top : anchor.bottom - row.top;
   const pending = rows.filter(row => !isAnchor(row) && count.get(row)! <= maxFilled);
   const firstData = rows.findIndex(row => count.get(row)! >= 2 && values(row.cells) > 0);
@@ -1049,7 +1058,7 @@ function joinWrappedLines(rows: Row[], columnCount: number, divided: (a: number,
       if (!nearest || !row.cells.every((cell, index) => !cell || nearest!.cells[index])) continue;
       const target = nearest;
       row.cells.forEach((cell, index) => {
-        if (cell) target.cells[index] = row.top > target.top ? `${cell} ${target.cells[index]}` : `${target.cells[index]} ${cell}`;
+        if (cell) target.cells[index] = row.top > target.top ? `${cell} ${target.cells[index]}` : `${target.cells[index]}${goesOnBelow(target.cells[index]!, cell) ? '' : ' '}${cell}`;
       });
       target.top = Math.max(target.top, row.top);
       if (row.top < target.bottom) target.ends = target.ends?.map((end, column) => row.ends?.[column] ?? end);
