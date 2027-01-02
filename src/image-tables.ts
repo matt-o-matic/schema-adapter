@@ -16,6 +16,8 @@ export interface ReadImages {
 }
 
 export const IMAGE_REVIEW: ValueReview = { reason: 'read-from-image', message: 'A model read these values from an image. Compare each one with the original.' };
+/** A number that is broken at its hyphen or slash, such as "555-" over "0100". */
+const CUT_NUMBER = /(\d[-/])[ \t]*\r?\n[ \t]*(?=\d)/g;
 const UNREADABLE = 'The row has a cell that could not be read in the image.';
 
 const RESPONSE = object({
@@ -45,14 +47,16 @@ export function requireConsent(provider: unknown, sendDocument: unknown): assert
   if (sendDocument !== true) throw new AdapterError('CONSENT_REQUIRED', 'The content of the document goes to the provider. Pass sendDocument: true to agree.');
 }
 
-function toRaw({ title, columns, rows, complete }: Answer['tables'][number], page: number | null, limits: Limits): RawTable {
-  if (columns.length > limits.maxColumns || rows.some(cells => cells.length > limits.maxColumns)) throw new AdapterError('LIMIT_EXCEEDED', `A table has more than ${limits.maxColumns} columns.`);
+function toRaw({ title, columns: names, rows, complete }: Answer['tables'][number], page: number | null, limits: Limits): RawTable {
+  // A page on which a table goes on has no names. Some answers then give a blank name for each column, and the first record is no header.
+  const columns = names.some(name => name.trim()) ? names : [];
+  if (names.length > limits.maxColumns || rows.some(cells => cells.length > limits.maxColumns)) throw new AdapterError('LIMIT_EXCEEDED', `A table has more than ${limits.maxColumns} columns.`);
   const all = columns.length ? [columns, ...rows] : rows;
   return {
     heading: title?.trim() || (page === null ? null : `Page ${page}`),
     kind: 'image', page, review: IMAGE_REVIEW,
     header: columns.length ? 'first' : 'none',
-    rows: all.map(cells => cells.map(cell => cell === '' ? null : cell)),
+    rows: all.map(cells => cells.map(cell => cell === '' || cell === null ? null : cell.replace(CUT_NUMBER, '$1'))),
     rowNumbers: all.map((_, index) => index + (columns.length ? 0 : 1)),
     problems: all.map((cells, index) => index >= Number(columns.length > 0) && cells.includes(null) ? UNREADABLE : undefined),
     notes: complete ? [] : [`The model left out rows${page === null ? '' : ` on page ${page}`}.`]

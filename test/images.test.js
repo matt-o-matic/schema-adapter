@@ -46,6 +46,20 @@ test('scanned PDF pages are read, and rows left out are reported', async () => {
   assert.ok(tables[0].notes.some(note => note.includes('left out rows')));
 });
 
+test('blank names for all columns are no header, so the first record stays', async () => {
+  const rows = [['Avery', '8'], ['Quinn', '7'], ['Riley', '6']];
+  const { tables: [table] } = await read('scanned-page.png', one(['', ' '], rows));
+  assert.deepEqual([table.columns, table.rows.map(row => row.cells)], [['Column 1', 'Column 2'], rows]);
+  // One name is enough for a header.
+  const { tables: [named] } = await read('scanned-page.png', one(['Name', ''], rows));
+  assert.deepEqual([named.columns, named.rows.length], [['Name', 'Column 2'], 3]);
+});
+
+test('a number that is broken over two lines of an image is one number', async () => {
+  const { tables: [table] } = await read('scanned-page.png', one(['Name', 'Phone', 'Note'], [['Avery', '555-\n0100', 'late\nshift'], ['Quinn', '555-0101', '2 -\n3']]));
+  assert.deepEqual(table.rows.map(row => row.cells), [['Avery', '555-0100', 'late\nshift'], ['Quinn', '555-0101', '2 -\n3']]);
+});
+
 test('an image without a table gives a reason', async () => {
   const { tables, noRecordsReason } = await read('scanned-page.png', { tables: [] });
   assert.deepEqual(tables, []);
